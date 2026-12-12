@@ -28,6 +28,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.updater.ApkInstallStatus
 import dev.hermes.android.core.updater.ApkInstaller
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateDownloadState
@@ -76,10 +79,19 @@ fun UpdateBottomSheet(
     var canInstallPackages by remember {
         mutableStateOf(ApkInstaller.canRequestPackageInstalls(context))
     }
-    var isInstalling by remember(downloadState) { mutableStateOf(false) }
+    val installStatus by ApkInstaller.installStatus.collectAsState()
+
+    DisposableEffect(Unit) {
+        onDispose { ApkInstaller.resetInstallStatus() }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         canInstallPackages = ApkInstaller.canRequestPackageInstalls(context)
+        if (installStatus is ApkInstallStatus.AwaitingUserConfirmation ||
+            installStatus is ApkInstallStatus.Cancelled
+        ) {
+            ApkInstaller.resetInstallStatus()
+        }
     }
 
     ModalBottomSheet(
@@ -320,6 +332,10 @@ fun UpdateBottomSheet(
                     }
 
                     is UpdateDownloadState.ReadyToInstall -> {
+                        val isBusyInstalling = installStatus is ApkInstallStatus.Installing ||
+                            installStatus is ApkInstallStatus.AwaitingUserConfirmation
+                        val installFailure = (installStatus as? ApkInstallStatus.Failed)?.reason
+
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -336,17 +352,50 @@ fun UpdateBottomSheet(
                                 color = MintPrimary,
                             )
                         }
+                        if (installFailure != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AmberSurface, RoundedCornerShape(MintShapes.md))
+                                    .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.md))
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = AmberApproval,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = installFailure,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkPrimary,
+                                )
+                            }
+                        }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Button(
                                 onClick = {
-                                    isInstalling = true
                                     MintHaptics.confirm(view)
-                                    ApkInstaller.installApk(context, File(downloadState.apkPath))
+                                    val apkFile = File(downloadState.apkPath)
+                                    if (installFailure != null) {
+                                        runCatching { ApkInstaller.installWithFileProviderFallback(context, apkFile) }
+                                            .onSuccess { ApkInstaller.onInstallStatus(ApkInstallStatus.AwaitingUserConfirmation) }
+                                            .onFailure { err ->
+                                                ApkInstaller.onInstallStatus(
+                                                    ApkInstallStatus.Failed(err.message ?: "Unable to open package installer"),
+                                                )
+                                            }
+                                    } else {
+                                        ApkInstaller.installApk(context, apkFile)
+                                    }
                                 },
-                                enabled = !isInstalling,
+                                enabled = !isBusyInstalling,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(MintTouch.key),
@@ -358,7 +407,7 @@ fun UpdateBottomSheet(
                                     disabledContentColor = MintOnPrimary,
                                 ),
                             ) {
-                                if (isInstalling) {
+                                if (isBusyInstalling) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -368,21 +417,34 @@ fun UpdateBottomSheet(
                                             strokeWidth = 2.2.dp,
                                             color = MintOnPrimary,
                                         )
-                                        Text("Installing", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = if (installStatus is ApkInstallStatus.AwaitingUserConfirmation) {
+                                                "Opening installer"
+                                            } else {
+                                                "Installing"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
                                     }
                                 } else {
-                                    Text("Install ${release.versionTag}", style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = if (installFailure != null) {
+                                            "Retry install ${release.versionTag}"
+                                        } else {
+                                            "Install ${release.versionTag}"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
                                 }
                             }
-                            if (!isInstalling) {
-                                SecondarySheetButton(
-                                    label = "Not now",
-                                    onClick = {
-                                        MintHaptics.tap(view)
-                                        onDismiss()
-                                    },
-                                )
-                            }
+                            SecondarySheetButton(
+                                label = "Not now",
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    ApkInstaller.resetInstallStatus()
+                                    onDismiss()
+                                },
+                            )
                         }
                     }
 

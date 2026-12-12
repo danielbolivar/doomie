@@ -12,5 +12,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/updater_file_paths" />
         </provider>
+
+        <receiver
+            android:name=".ApkInstallReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.hermes.android.core.updater.INSTALL_COMPLETE" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

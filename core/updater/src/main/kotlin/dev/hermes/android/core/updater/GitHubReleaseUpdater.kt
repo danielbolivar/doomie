@@ -69,8 +69,20 @@ class GitHubReleaseUpdater(
 
         val notes = dto.body
             .lineSequence()
-            .map { it.trim().removePrefix("- ").removePrefix("* ").trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { raw ->
+                raw.trim()
+                    .removePrefix("- ")
+                    .removePrefix("* ")
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace("`", "")
+                    .trim()
+            }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.startsWith("#") &&
+                    !line.startsWith("Full Changelog:", ignoreCase = true)
+            }
             .take(5)
             .toList()
             .ifEmpty { listOf("Stability improvements and bug fixes.") }

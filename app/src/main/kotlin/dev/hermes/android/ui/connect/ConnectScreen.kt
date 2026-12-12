@@ -134,7 +134,7 @@ fun ConnectScreen(
 
     var showManualSheet by remember { mutableStateOf(false) }
     var manualUrl by remember(settings.serverUrl) {
-        mutableStateOf(settings.serverUrl.ifBlank { "https://your-hermes-host:9120" })
+        mutableStateOf(settings.serverUrl)
     }
 
     var authTargetUrl by remember { mutableStateOf<String?>(null) }
@@ -146,7 +146,6 @@ fun ConnectScreen(
     var showConnectingSheet by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
-        onStartDiscovery()
         onDispose { onStopDiscovery() }
     }
 
@@ -276,58 +275,49 @@ fun ConnectScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = "On your network",
-                style = MaterialTheme.typography.labelMedium,
-                color = InkMuted,
+            Button(
+                onClick = {
+                    MintHaptics.tap(view)
+                    showManualSheet = true
+                },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-            )
+                    .height(MintTouch.std)
+                    .testTag("enter_address_button"),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MidnightSurfaceElevated,
+                    contentColor = InkPrimary,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.size(10.dp))
+                Text(
+                    text = "Enter address",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            if (discoveredServers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(22.dp))
 
-            if (discoveredServers.isEmpty()) {
-                Row(
+                Text(
+                    text = "On your network",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkMuted,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(MintShapes.lg))
-                        .background(MidnightSurface)
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.lg))
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MidnightSurfaceElevated),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Wifi,
-                            contentDescription = null,
-                            tint = InkMuted,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Searching your network",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = InkPrimary,
-                        )
-                        Text(
-                            text = "Servers on Wi-Fi or Tailscale appear here automatically.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = InkMuted,
-                        )
-                    }
-                }
-            } else {
+                        .padding(horizontal = 4.dp),
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -389,35 +379,6 @@ fun ConnectScreen(
                         }
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Button(
-                onClick = {
-                    MintHaptics.tap(view)
-                    showManualSheet = true
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(MintTouch.std)
-                    .testTag("enter_address_button"),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MidnightSurfaceElevated,
-                    contentColor = InkPrimary,
-                ),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.size(10.dp))
-                Text(
-                    text = "Enter address",
-                    style = MaterialTheme.typography.labelLarge,
-                )
             }
 
             if (connectorAvailable || settings.serverUrl.isNotBlank()) {

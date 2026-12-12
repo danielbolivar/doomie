@@ -224,4 +224,43 @@ class UpdaterTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `strips markdown markers and auto-generated Full Changelog URL lines from release notes`() = runTest {
+        val engine = MockEngine {
+            respond(
+                content = """
+                    {
+                      "tag_name": "v0.2.2",
+                      "name": "v0.2.2",
+                      "body": "**Full Changelog**: https://github.com/danielbolivar/hermes-android/compare/v0.2.1...v0.2.2",
+                      "html_url": "https://github.com/danielbolivar/hermes-android/releases/tag/v0.2.2",
+                      "assets": [
+                        {
+                          "name": "doomie-0.2.2-release.apk",
+                          "browser_download_url": "https://example.invalid/doomie-0.2.2-release.apk",
+                          "size": 6500000
+                        }
+                      ]
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+        val result = updater.checkLatestRelease(currentVersionName = "0.2.1")
+        assertTrue(result is UpdateCheckResult.UpdateAvailable)
+        val notes = (result as UpdateCheckResult.UpdateAvailable).release.changelogNotes
+        assertEquals(listOf("Stability improvements and bug fixes."), notes)
+        assertTrue(notes.none { it.contains("**") || it.contains("Full Changelog") })
+
+        ApkInstaller.resetInstallStatus()
+        assertEquals(ApkInstallStatus.Idle, ApkInstaller.installStatus.value)
+        ApkInstaller.onInstallStatus(ApkInstallStatus.AwaitingUserConfirmation)
+        assertEquals(ApkInstallStatus.AwaitingUserConfirmation, ApkInstaller.installStatus.value)
+        ApkInstaller.resetInstallStatus()
+        assertEquals(ApkInstallStatus.Idle, ApkInstaller.installStatus.value)
+    }
 }

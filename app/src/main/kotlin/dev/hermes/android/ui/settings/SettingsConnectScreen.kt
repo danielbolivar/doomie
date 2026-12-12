@@ -319,9 +319,9 @@ fun SettingsConnectScreen(
                     }
                 }
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Button(
                         onClick = {
@@ -329,7 +329,7 @@ fun SettingsConnectScreen(
                             onOpenConnect()
                         },
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(MintTouch.std),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
@@ -337,7 +337,12 @@ fun SettingsConnectScreen(
                             contentColor = InkPrimary,
                         ),
                     ) {
-                        Text("Manage connection", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Manage connection",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                     Button(
                         onClick = {
@@ -345,6 +350,7 @@ fun SettingsConnectScreen(
                             onOpenQrScanner()
                         },
                         modifier = Modifier
+                            .fillMaxWidth()
                             .height(MintTouch.std),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
@@ -357,8 +363,13 @@ fun SettingsConnectScreen(
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Scan QR code", style = MaterialTheme.typography.labelLarge)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Scan QR code",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
 
