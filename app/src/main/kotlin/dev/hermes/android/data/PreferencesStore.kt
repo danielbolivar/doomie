@@ -2,58 +2,116 @@ package dev.hermes.android.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.hermes.android.core.model.AuthMode
+import dev.hermes.android.core.model.PhoneCapabilityKind
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.hermesDataStore: DataStore<Preferences> by preferencesDataStore(name = "hermes_prefs")
 
+/**
+ * Non-secret user preferences persisted in DataStore Preferences.
+ * Secrets (access tokens, refresh tokens, preview keys, device tokens) live exclusively in [dev.hermes.android.security.TokenVault].
+ */
 data class StoredSettings(
-    val serverUrl: String = "https://your-hermes-host:9120",
-    val bearerToken: String = "",
-    val pinnedKeys: Set<String> = setOf("agent:hermes", "project:hermes-android"),
-    val defaultTalkAgentId: String = "hermes",
-    val demoMode: Boolean = true,
+    val serverUrl: String = "",
+    val authMode: AuthMode = AuthMode.NONE,
+    val pinnedKeys: Set<String> = emptySet(),
+    val defaultTalkAgentId: String = "",
+    val defaultTalkAgentName: String = "",
     val lastReleaseEtag: String? = null,
+    val lastUpdateCheckAtMillis: Long = 0L,
+    val privateNotificationsEnabled: Boolean = false,
+    val enabledCapabilities: Set<PhoneCapabilityKind> = emptySet(),
+    val pushRelayUrl: String = "",
 )
 
-class PreferencesStore(private val context: Context) {
+class PreferencesStore(
+    private val dataStore: DataStore<Preferences>,
+) {
+    constructor(context: Context) : this(context.applicationContext.hermesDataStore)
+
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
-        val BEARER_TOKEN = stringPreferencesKey("bearer_token")
+        val AUTH_MODE = stringPreferencesKey("auth_mode")
         val PINNED_KEYS = stringSetPreferencesKey("pinned_keys")
         val DEFAULT_TALK_AGENT_ID = stringPreferencesKey("default_talk_agent_id")
-        val DEMO_MODE = booleanPreferencesKey("demo_mode")
+        val DEFAULT_TALK_AGENT_NAME = stringPreferencesKey("default_talk_agent_name")
         val LAST_RELEASE_ETAG = stringPreferencesKey("last_release_etag")
+        val LAST_UPDATE_CHECK_AT_MILLIS = longPreferencesKey("last_update_check_at_millis")
+        val PRIVATE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("private_notifications_enabled")
+        val ENABLED_CAPABILITIES = stringSetPreferencesKey("enabled_capabilities")
+        val PUSH_RELAY_URL = stringPreferencesKey("push_relay_url")
+
+        // Legacy keys stripped unconditionally during reads/writes
+        val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
+        val LEGACY_DEMO_MODE = booleanPreferencesKey("demo_mode")
     }
 
-    val settingsFlow: Flow<StoredSettings> = context.hermesDataStore.data.map { prefs ->
+    val settingsFlow: Flow<StoredSettings> = dataStore.data.map { prefs ->
+        val parsedAuthMode = prefs[Keys.AUTH_MODE]
+            ?.let { raw -> AuthMode.entries.firstOrNull { it.name == raw } }
+            ?: AuthMode.NONE
+
+        val parsedCapabilities = prefs[Keys.ENABLED_CAPABILITIES]
+            .orEmpty()
+            .mapNotNull { raw -> PhoneCapabilityKind.entries.firstOrNull { it.name == raw } }
+            .toSet()
+
         StoredSettings(
-            serverUrl = prefs[Keys.SERVER_URL] ?: "https://your-hermes-host:9120",
-            bearerToken = prefs[Keys.BEARER_TOKEN] ?: "",
-            pinnedKeys = prefs[Keys.PINNED_KEYS] ?: setOf("agent:hermes", "project:hermes-android"),
-            defaultTalkAgentId = prefs[Keys.DEFAULT_TALK_AGENT_ID] ?: "hermes",
-            demoMode = prefs[Keys.DEMO_MODE] ?: true,
+            serverUrl = prefs[Keys.SERVER_URL]?.trim().orEmpty(),
+            authMode = parsedAuthMode,
+            pinnedKeys = prefs[Keys.PINNED_KEYS] ?: emptySet(),
+            defaultTalkAgentId = prefs[Keys.DEFAULT_TALK_AGENT_ID].orEmpty(),
+            defaultTalkAgentName = prefs[Keys.DEFAULT_TALK_AGENT_NAME].orEmpty(),
             lastReleaseEtag = prefs[Keys.LAST_RELEASE_ETAG],
+            lastUpdateCheckAtMillis = prefs[Keys.LAST_UPDATE_CHECK_AT_MILLIS] ?: 0L,
+            privateNotificationsEnabled = prefs[Keys.PRIVATE_NOTIFICATIONS_ENABLED] ?: false,
+            enabledCapabilities = parsedCapabilities,
+            pushRelayUrl = prefs[Keys.PUSH_RELAY_URL].orEmpty(),
         )
     }
 
-    suspend fun saveConnection(serverUrl: String, bearerToken: String) {
-        context.hermesDataStore.edit { prefs ->
+    suspend fun stripLegacyKeys() {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+        }
+    }
+
+    suspend fun saveServerUrl(serverUrl: String) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
             prefs[Keys.SERVER_URL] = serverUrl.trim()
-            prefs[Keys.BEARER_TOKEN] = bearerToken.trim()
+        }
+    }
+
+    suspend fun saveAuthMode(authMode: AuthMode) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.AUTH_MODE] = authMode.name
+        }
+    }
+
+    suspend fun saveServerConnection(serverUrl: String, authMode: AuthMode) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SERVER_URL] = serverUrl.trim()
+            prefs[Keys.AUTH_MODE] = authMode.name
         }
     }
 
     suspend fun togglePin(itemKey: String) {
-        context.hermesDataStore.edit { prefs ->
-            val current = prefs[Keys.PINNED_KEYS]?.toMutableSet()
-                ?: mutableSetOf("agent:hermes", "project:hermes-android")
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val current = prefs[Keys.PINNED_KEYS]?.toMutableSet() ?: mutableSetOf()
             if (!current.add(itemKey)) {
                 current.remove(itemKey)
             }
@@ -61,22 +119,78 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun setDefaultTalkAgent(agentId: String) {
-        context.hermesDataStore.edit { prefs ->
-            prefs[Keys.DEFAULT_TALK_AGENT_ID] = agentId
-        }
-    }
-
-    suspend fun setDemoMode(enabled: Boolean) {
-        context.hermesDataStore.edit { prefs ->
-            prefs[Keys.DEMO_MODE] = enabled
+    suspend fun setDefaultTalkAgent(agentId: String, agentName: String = "") {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.DEFAULT_TALK_AGENT_ID] = agentId.trim()
+            if (agentName.isNotBlank()) {
+                prefs[Keys.DEFAULT_TALK_AGENT_NAME] = agentName.trim()
+            } else if (agentId.isBlank()) {
+                prefs.remove(Keys.DEFAULT_TALK_AGENT_NAME)
+            }
         }
     }
 
     suspend fun saveReleaseEtag(etag: String?) {
         if (etag.isNullOrBlank()) return
-        context.hermesDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
             prefs[Keys.LAST_RELEASE_ETAG] = etag
         }
+    }
+
+    suspend fun saveLastUpdateCheckAt(timestampMillis: Long) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.LAST_UPDATE_CHECK_AT_MILLIS] = timestampMillis
+        }
+    }
+
+    suspend fun setPrivateNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.PRIVATE_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setEnabledCapabilities(capabilities: Set<PhoneCapabilityKind>) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.ENABLED_CAPABILITIES] = capabilities.map { it.name }.toSet()
+        }
+    }
+
+    suspend fun setCapabilityEnabled(capability: PhoneCapabilityKind, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val current = prefs[Keys.ENABLED_CAPABILITIES]?.toMutableSet() ?: mutableSetOf()
+            if (enabled) {
+                current.add(capability.name)
+            } else {
+                current.remove(capability.name)
+            }
+            prefs[Keys.ENABLED_CAPABILITIES] = current
+        }
+    }
+
+    suspend fun savePushRelayUrl(relayUrl: String) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.PUSH_RELAY_URL] = relayUrl.trim()
+        }
+    }
+
+    suspend fun clearConnectionSettings() {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs.remove(Keys.SERVER_URL)
+            prefs.remove(Keys.AUTH_MODE)
+            prefs.remove(Keys.PUSH_RELAY_URL)
+        }
+    }
+
+    private fun MutablePreferences.stripLegacy() {
+        remove(Keys.LEGACY_BEARER_TOKEN)
+        remove(Keys.LEGACY_DEMO_MODE)
     }
 }

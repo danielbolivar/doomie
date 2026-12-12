@@ -2,16 +2,23 @@ package dev.hermes.android.core.protocol
 
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
+import dev.hermes.android.core.model.ClarifyOption
+import dev.hermes.android.core.model.ClarifyQuestion
+import dev.hermes.android.core.model.ClarifyQuestionKind
+import dev.hermes.android.core.model.ClarifyRequest
 import dev.hermes.android.core.model.RiskLevel
+import dev.hermes.android.core.model.SensitivePromptKind
+import dev.hermes.android.core.model.SensitivePromptRequest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 sealed interface HermesGatewayEvent {
     data class GatewayReady(
@@ -21,27 +28,32 @@ sealed interface HermesGatewayEvent {
 
     data class MessageStart(
         val sessionId: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class ReasoningDelta(
         val sessionId: String,
         val delta: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class MessageDelta(
         val sessionId: String,
         val delta: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class MessageInterim(
         val sessionId: String,
         val text: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class MessageComplete(
         val sessionId: String,
         val text: String,
         val error: String? = null,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class ToolStart(
@@ -49,12 +61,14 @@ sealed interface HermesGatewayEvent {
         val toolId: String,
         val name: String,
         val preview: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class ToolProgress(
         val sessionId: String,
         val toolId: String,
         val progressText: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class ToolComplete(
@@ -62,35 +76,141 @@ sealed interface HermesGatewayEvent {
         val toolId: String,
         val summary: String,
         val durationSeconds: Double? = null,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class ToolOutputRisk(
         val sessionId: String,
         val toolId: String,
         val reason: String,
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
+    data class SubagentStart(
+        val sessionId: String,
+        val subagentId: String,
+        val title: String = "",
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
+    data class SubagentProgress(
+        val sessionId: String,
+        val subagentId: String,
+        val message: String = "",
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
+    data class SubagentComplete(
+        val sessionId: String,
+        val subagentId: String,
+        val summary: String = "",
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class ApprovalRequested(
         val request: ApprovalRequest,
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
+    data class ClarifyRequested(
+        val request: ClarifyRequest,
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
+    data class SensitivePromptRequested(
+        val request: SensitivePromptRequest,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class RequestCancelled(
         val requestId: String,
+        val sessionId: String? = null,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
     data class SessionTitle(
         val sessionId: String,
         val title: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 
-    data object ProjectsChanged : HermesGatewayEvent
+    data class StatusUpdate(
+        val sessionId: String,
+        val status: String,
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
 
-    data object GroupsChanged : HermesGatewayEvent
+    data class SessionsChanged(
+        val profile: String? = null,
+    ) : HermesGatewayEvent
+
+    data class SessionResumed(
+        val result: SessionResumeResult,
+    ) : HermesGatewayEvent
+
+    data class ProjectsChanged(
+        val profiles: List<String> = emptyList(),
+        val fullRefresh: Boolean = false,
+        val broadcastId: String? = null,
+    ) : HermesGatewayEvent
+
+    data class GroupsChanged(
+        val roomIds: List<String> = emptyList(),
+        val broadcastId: String? = null,
+    ) : HermesGatewayEvent
 
     data class Unknown(
         val type: String,
+        val seq: Long? = null,
     ) : HermesGatewayEvent
 }
+
+val HermesGatewayEvent.eventSessionId: String?
+    get() = when (this) {
+        is HermesGatewayEvent.MessageStart -> sessionId
+        is HermesGatewayEvent.ReasoningDelta -> sessionId
+        is HermesGatewayEvent.MessageDelta -> sessionId
+        is HermesGatewayEvent.MessageInterim -> sessionId
+        is HermesGatewayEvent.MessageComplete -> sessionId
+        is HermesGatewayEvent.ToolStart -> sessionId
+        is HermesGatewayEvent.ToolProgress -> sessionId
+        is HermesGatewayEvent.ToolComplete -> sessionId
+        is HermesGatewayEvent.ToolOutputRisk -> sessionId
+        is HermesGatewayEvent.SubagentStart -> sessionId
+        is HermesGatewayEvent.SubagentProgress -> sessionId
+        is HermesGatewayEvent.SubagentComplete -> sessionId
+        is HermesGatewayEvent.ApprovalRequested -> request.sessionId
+        is HermesGatewayEvent.ClarifyRequested -> request.sessionId
+        is HermesGatewayEvent.SensitivePromptRequested -> request.sessionId
+        is HermesGatewayEvent.RequestCancelled -> sessionId
+        is HermesGatewayEvent.SessionTitle -> sessionId
+        is HermesGatewayEvent.StatusUpdate -> sessionId
+        else -> null
+    }?.takeIf { it.isNotBlank() }
+
+val HermesGatewayEvent.eventSeq: Long?
+    get() = when (this) {
+        is HermesGatewayEvent.MessageStart -> seq
+        is HermesGatewayEvent.ReasoningDelta -> seq
+        is HermesGatewayEvent.MessageDelta -> seq
+        is HermesGatewayEvent.MessageInterim -> seq
+        is HermesGatewayEvent.MessageComplete -> seq
+        is HermesGatewayEvent.ToolStart -> seq
+        is HermesGatewayEvent.ToolProgress -> seq
+        is HermesGatewayEvent.ToolComplete -> seq
+        is HermesGatewayEvent.ToolOutputRisk -> seq
+        is HermesGatewayEvent.SubagentStart -> seq
+        is HermesGatewayEvent.SubagentProgress -> seq
+        is HermesGatewayEvent.SubagentComplete -> seq
+        is HermesGatewayEvent.ApprovalRequested -> seq
+        is HermesGatewayEvent.ClarifyRequested -> seq
+        is HermesGatewayEvent.SensitivePromptRequested -> seq
+        is HermesGatewayEvent.RequestCancelled -> seq
+        is HermesGatewayEvent.SessionTitle -> seq
+        is HermesGatewayEvent.StatusUpdate -> seq
+        is HermesGatewayEvent.Unknown -> seq
+        else -> null
+    }
 
 object HermesEventParser {
     fun parseFrame(rawJson: String): HermesGatewayEvent? {
@@ -100,17 +220,43 @@ object HermesEventParser {
 
         val method = envelope.method ?: return null
         val paramsObj = envelope.params as? JsonObject ?: JsonObject(emptyMap())
+        val rpcId = envelope.id?.asStringId()
 
         // Server -> Client bidirectional JSON-RPC request (carries both id and method)
-        if (envelope.id != null && method == "approval") {
-            val rpcId = envelope.id.asStringId()
-            return HermesGatewayEvent.ApprovalRequested(parseApproval(paramsObj, rpcId))
+        if (rpcId != null) {
+            when (method) {
+                "approval" -> return HermesGatewayEvent.ApprovalRequested(
+                    request = parseApproval(paramsObj, rpcId),
+                    seq = paramsObj.longField("seq"),
+                )
+                "clarify" -> return HermesGatewayEvent.ClarifyRequested(
+                    request = parseClarify(paramsObj, rpcId),
+                    seq = paramsObj.longField("seq"),
+                )
+                "sudo" -> return HermesGatewayEvent.SensitivePromptRequested(
+                    request = parseSensitivePrompt(paramsObj, rpcId, SensitivePromptKind.SUDO),
+                    seq = paramsObj.longField("seq"),
+                )
+                "secret" -> return HermesGatewayEvent.SensitivePromptRequested(
+                    request = parseSensitivePrompt(paramsObj, rpcId, SensitivePromptKind.SECRET),
+                    seq = paramsObj.longField("seq"),
+                )
+            }
         }
 
-        // Canonical event envelope: { session_id, seq, type, payload } OR direct method name
-        val eventType = paramsObj.stringField("type") ?: method
-        val payload = (paramsObj["payload"] as? JsonObject) ?: paramsObj
-        val sessionId = paramsObj.stringField("session_id")
+        return parseEventObject(paramsObj, rpcId = rpcId, fallbackMethod = method)
+    }
+
+    fun parseEventObject(
+        obj: JsonObject,
+        rpcId: String? = null,
+        fallbackMethod: String? = null,
+    ): HermesGatewayEvent {
+        // Canonical event envelope: { session_id, seq, type, payload } OR direct method params
+        val eventType = obj.stringField("type") ?: fallbackMethod ?: "unknown"
+        val payload = (obj["payload"] as? JsonObject) ?: obj
+        val seq = obj.longField("seq") ?: payload.longField("seq")
+        val sessionId = obj.stringField("session_id")
             ?: payload.stringField("session_id")
             ?: ""
 
@@ -120,27 +266,31 @@ object HermesEventParser {
                 replayEpoch = payload.stringField("replay_epoch"),
             )
 
-            "message.start" -> HermesGatewayEvent.MessageStart(sessionId)
+            "message.start" -> HermesGatewayEvent.MessageStart(sessionId = sessionId, seq = seq)
 
             "reasoning.delta", "thinking.delta" -> HermesGatewayEvent.ReasoningDelta(
                 sessionId = sessionId,
                 delta = payload.stringField("delta") ?: payload.stringField("text") ?: "",
+                seq = seq,
             )
 
             "message.delta" -> HermesGatewayEvent.MessageDelta(
                 sessionId = sessionId,
                 delta = payload.stringField("delta") ?: payload.stringField("text") ?: "",
+                seq = seq,
             )
 
             "message.interim" -> HermesGatewayEvent.MessageInterim(
                 sessionId = sessionId,
                 text = payload.stringField("text") ?: "",
+                seq = seq,
             )
 
             "message.complete" -> HermesGatewayEvent.MessageComplete(
                 sessionId = sessionId,
                 text = payload.stringField("text") ?: "",
                 error = payload.stringField("error"),
+                seq = seq,
             )
 
             "tool.generating", "tool.start" -> HermesGatewayEvent.ToolStart(
@@ -148,6 +298,7 @@ object HermesEventParser {
                 toolId = payload.stringField("tool_id") ?: payload.stringField("id") ?: "tool",
                 name = payload.stringField("name") ?: "tool",
                 preview = payload.stringField("preview") ?: "",
+                seq = seq,
             )
 
             "tool.progress" -> HermesGatewayEvent.ToolProgress(
@@ -156,41 +307,162 @@ object HermesEventParser {
                 progressText = payload.stringField("message")
                     ?: payload.stringField("preview")
                     ?: "",
+                seq = seq,
             )
 
             "tool.complete" -> HermesGatewayEvent.ToolComplete(
                 sessionId = sessionId,
                 toolId = payload.stringField("tool_id") ?: payload.stringField("id") ?: "tool",
                 summary = payload.stringField("summary") ?: "",
-                durationSeconds = payload["duration_s"]?.jsonPrimitive?.doubleOrNull,
+                durationSeconds = (payload["duration_s"] as? JsonPrimitive)?.doubleOrNull,
+                seq = seq,
             )
 
             "tool.output_risk" -> HermesGatewayEvent.ToolOutputRisk(
                 sessionId = sessionId,
                 toolId = payload.stringField("tool_id") ?: payload.stringField("id") ?: "tool",
                 reason = payload.stringField("reason") ?: "Flagged output",
+                seq = seq,
+            )
+
+            "subagent.start" -> HermesGatewayEvent.SubagentStart(
+                sessionId = sessionId,
+                subagentId = payload.stringField("subagent_id")
+                    ?: payload.stringField("id")
+                    ?: "subagent",
+                title = payload.stringField("title")
+                    ?: payload.stringField("name")
+                    ?: "",
+                seq = seq,
+            )
+
+            "subagent.progress" -> HermesGatewayEvent.SubagentProgress(
+                sessionId = sessionId,
+                subagentId = payload.stringField("subagent_id")
+                    ?: payload.stringField("id")
+                    ?: "subagent",
+                message = payload.stringField("message")
+                    ?: payload.stringField("preview")
+                    ?: "",
+                seq = seq,
+            )
+
+            "subagent.complete" -> HermesGatewayEvent.SubagentComplete(
+                sessionId = sessionId,
+                subagentId = payload.stringField("subagent_id")
+                    ?: payload.stringField("id")
+                    ?: "subagent",
+                summary = payload.stringField("summary")
+                    ?: payload.stringField("result")
+                    ?: "",
+                seq = seq,
             )
 
             "approval.request", "approval" -> HermesGatewayEvent.ApprovalRequested(
-                request = parseApproval(payload, envelope.id?.asStringId()),
+                request = parseApproval(payload, rpcId, sessionId),
+                seq = seq,
+            )
+
+            "clarify.request", "clarify" -> HermesGatewayEvent.ClarifyRequested(
+                request = parseClarify(payload, rpcId, sessionId),
+                seq = seq,
+            )
+
+            "sudo.request", "sudo" -> HermesGatewayEvent.SensitivePromptRequested(
+                request = parseSensitivePrompt(payload, rpcId, SensitivePromptKind.SUDO, sessionId),
+                seq = seq,
+            )
+
+            "secret.request", "secret" -> HermesGatewayEvent.SensitivePromptRequested(
+                request = parseSensitivePrompt(payload, rpcId, SensitivePromptKind.SECRET, sessionId),
+                seq = seq,
             )
 
             "request.cancel" -> HermesGatewayEvent.RequestCancelled(
                 requestId = payload.stringField("request_id") ?: "",
+                sessionId = sessionId.takeIf { it.isNotBlank() },
+                seq = seq,
             )
 
             "session.title" -> HermesGatewayEvent.SessionTitle(
                 sessionId = sessionId,
                 title = payload.stringField("title") ?: "",
+                seq = seq,
             )
 
-            "projects.changed" -> HermesGatewayEvent.ProjectsChanged
-            "groups.changed" -> HermesGatewayEvent.GroupsChanged
-            else -> HermesGatewayEvent.Unknown(eventType)
+            "status.update" -> HermesGatewayEvent.StatusUpdate(
+                sessionId = sessionId,
+                status = payload.stringField("status") ?: "",
+                seq = seq,
+            )
+
+            "sessions.changed" -> HermesGatewayEvent.SessionsChanged(
+                profile = payload.stringField("profile"),
+            )
+
+            "projects.changed" -> HermesGatewayEvent.ProjectsChanged(
+                profiles = payload.stringListField("profiles"),
+                fullRefresh = (payload["full_refresh"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                broadcastId = payload.stringField("broadcast_id"),
+            )
+
+            "groups.changed" -> HermesGatewayEvent.GroupsChanged(
+                roomIds = payload.stringListField("room_ids").ifEmpty { payload.stringListField("group_ids") },
+                broadcastId = payload.stringField("broadcast_id"),
+            )
+
+            else -> HermesGatewayEvent.Unknown(eventType, seq = seq)
         }
     }
 
-    private fun parseApproval(obj: JsonObject, rpcId: String?): ApprovalRequest {
+    fun parseSessionResume(result: JsonObject, fallbackSessionId: String = ""): SessionResumeResult {
+        val sessionId = result.stringField("session_id") ?: fallbackSessionId
+        val messagesArray = (result["messages"] ?: result["history"]) as? JsonArray ?: JsonArray(emptyList())
+        val messages = messagesArray.mapNotNull { elem ->
+            runCatching { HermesJson.decodeFromJsonElement<ResumedMessageDto>(elem) }.getOrNull()
+        }
+
+        val approvals = mutableListOf<ApprovalRequest>()
+        val clarifies = mutableListOf<ClarifyRequest>()
+        val sensitives = mutableListOf<SensitivePromptRequest>()
+
+        val openRequests = result["open_requests"] as? JsonArray ?: JsonArray(emptyList())
+        for (elem in openRequests) {
+            val obj = elem as? JsonObject ?: continue
+            val kind = obj.stringField("kind")
+                ?: obj.stringField("type")
+                ?: obj.stringField("method")
+                ?: "approval"
+            val rpcId = obj.stringField("rpc_id") ?: obj.stringField("id")
+            val payload = (obj["payload"] as? JsonObject) ?: (obj["params"] as? JsonObject) ?: obj
+            when (kind.lowercase()) {
+                "clarify", "clarify.request" -> clarifies += parseClarify(payload, rpcId, sessionId)
+                "sudo", "sudo.request" -> sensitives += parseSensitivePrompt(payload, rpcId, SensitivePromptKind.SUDO, sessionId)
+                "secret", "secret.request" -> sensitives += parseSensitivePrompt(payload, rpcId, SensitivePromptKind.SECRET, sessionId)
+                else -> approvals += parseApproval(payload, rpcId, sessionId)
+            }
+        }
+
+        val lastSeq = result.longField("last_seq")
+            ?: result.longField("seq")
+            ?: messages.maxOfOrNull { it.seq }
+            ?: 0L
+
+        return SessionResumeResult(
+            sessionId = sessionId,
+            messages = messages,
+            openApprovals = approvals,
+            openClarifies = clarifies,
+            openSensitivePrompts = sensitives,
+            lastSeq = lastSeq,
+        )
+    }
+
+    private fun parseApproval(
+        obj: JsonObject,
+        rpcId: String?,
+        fallbackSessionId: String = "",
+    ): ApprovalRequest {
         val rawChoices = (obj["choices"] as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull?.let(ApprovalChoice::fromWire) }
             .orEmpty()
@@ -200,7 +472,7 @@ object HermesEventParser {
         return ApprovalRequest(
             requestId = obj.stringField("request_id") ?: rpcId ?: "req-unknown",
             rpcId = rpcId,
-            sessionId = obj.stringField("session_id") ?: "",
+            sessionId = obj.stringField("session_id") ?: fallbackSessionId,
             toolName = obj.stringField("tool_name") ?: obj.stringField("kind") ?: "command",
             command = obj.stringField("command") ?: obj.stringField("description") ?: "",
             description = obj.stringField("description") ?: "",
@@ -208,11 +480,101 @@ object HermesEventParser {
             host = obj.stringField("host"),
             risk = RiskLevel.fromWire(obj.stringField("risk")),
             choices = choices,
+            memberId = obj.stringField("member_id"),
+            riskReason = obj.stringField("risk_reason") ?: obj.stringField("reason"),
+        )
+    }
+
+    private fun parseClarify(
+        obj: JsonObject,
+        rpcId: String?,
+        fallbackSessionId: String = "",
+    ): ClarifyRequest {
+        val questionsArr = obj["questions"] as? JsonArray ?: JsonArray(emptyList())
+        val questions = questionsArr.mapIndexedNotNull { idx, elem ->
+            val qObj = elem as? JsonObject ?: return@mapIndexedNotNull null
+            val optionsArr = qObj["options"] as? JsonArray ?: JsonArray(emptyList())
+            val options = optionsArr.mapIndexedNotNull { oIdx, oElem ->
+                when (oElem) {
+                    is JsonPrimitive -> {
+                        val label = oElem.contentOrNull ?: return@mapIndexedNotNull null
+                        ClarifyOption(id = label, label = label)
+                    }
+                    is JsonObject -> {
+                        val id = oElem.stringField("id")
+                            ?: oElem.stringField("value")
+                            ?: "opt-$oIdx"
+                        val label = oElem.stringField("label")
+                            ?: oElem.stringField("title")
+                            ?: id
+                        ClarifyOption(
+                            id = id,
+                            label = label,
+                            description = oElem.stringField("description") ?: "",
+                        )
+                    }
+                    else -> null
+                }
+            }
+            val rawKind = (qObj.stringField("kind") ?: qObj.stringField("type"))?.lowercase()
+            val kind = when (rawKind) {
+                "multi", "multi_choice", "multiple", "checkbox" -> ClarifyQuestionKind.MULTI_CHOICE
+                "text", "free_text", "input" -> ClarifyQuestionKind.FREE_TEXT
+                else -> if (options.isEmpty()) ClarifyQuestionKind.FREE_TEXT else ClarifyQuestionKind.SINGLE_CHOICE
+            }
+            ClarifyQuestion(
+                id = qObj.stringField("id") ?: "q-$idx",
+                prompt = qObj.stringField("prompt")
+                    ?: qObj.stringField("question")
+                    ?: qObj.stringField("text")
+                    ?: "",
+                kind = kind,
+                options = options,
+                lockedAnswer = qObj.stringField("locked_answer") ?: qObj.stringField("lockedAnswer"),
+            )
+        }
+        return ClarifyRequest(
+            requestId = obj.stringField("request_id") ?: rpcId ?: "clarify-unknown",
+            rpcId = rpcId,
+            sessionId = obj.stringField("session_id") ?: fallbackSessionId,
+            questions = questions,
+        )
+    }
+
+    private fun parseSensitivePrompt(
+        obj: JsonObject,
+        rpcId: String?,
+        kind: SensitivePromptKind,
+        fallbackSessionId: String = "",
+    ): SensitivePromptRequest {
+        val defaultTitle = if (kind == SensitivePromptKind.SUDO) "Administrator password" else "Secret required"
+        val defaultLabel = if (kind == SensitivePromptKind.SUDO) "Password" else "Secret"
+        return SensitivePromptRequest(
+            requestId = obj.stringField("request_id") ?: rpcId ?: "sensitive-unknown",
+            rpcId = rpcId,
+            sessionId = obj.stringField("session_id") ?: fallbackSessionId,
+            kind = kind,
+            title = obj.stringField("title") ?: defaultTitle,
+            prompt = obj.stringField("prompt")
+                ?: obj.stringField("message")
+                ?: obj.stringField("description")
+                ?: "",
+            fieldLabel = obj.stringField("field_label")
+                ?: obj.stringField("label")
+                ?: defaultLabel,
         )
     }
 
     private fun JsonObject.stringField(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonObject.longField(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.longOrNull
+
+    private fun JsonObject.stringListField(key: String): List<String> =
+        (this[key] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
 
     private fun JsonElement.asStringId(): String =
         (this as? JsonPrimitive)?.contentOrNull ?: toString()

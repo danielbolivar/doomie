@@ -1,4 +1,4 @@
-# Investigación de Hermes Agent 1.0.x y Estrategia de Conectividad para `hermes-android`
+# Investigación de Hermes Agent 1.0.x y Estrategia de Conectividad para **Doomie** (`hermes-android`)
 
 > **Documento técnico público (01)** — Análisis exhaustivo de la versión actual de Hermes Agent (`1.0.x`), todos sus protocolos de red, autenticación, capacidades en tiempo real y recomendación oficial de conectividad para una app Android nativa.
 
@@ -27,7 +27,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Android["App Nativa Android (hermes-android)"]
+    subgraph Android["App Nativa Android — Doomie (hermes-android)"]
         UI["UI / Chat / Voz / Mascotas"]
         WS["Cliente JSON-RPC 2.0 (WSS)"]
         HTTP["Cliente REST (HTTPS)"]
@@ -61,7 +61,7 @@ flowchart LR
 
 ### Comparativa de las 5 vías de conexión existentes en Hermes 1.0.x
 
-| Vía / Protocolo | Puerto / Ruta típica | Streaming & Tools | Aprobaciones & Clarify | Multi-Bot (Perfiles) | Voz (STT/TTS) | Push & Device Tools | Veredicto para `hermes-android` |
+| Vía / Protocolo | Puerto / Ruta típica | Streaming & Tools | Aprobaciones & Clarify | Multi-Bot (Perfiles) | Voz (STT/TTS) | Push & Device Tools | Veredicto para Doomie |
 |---|---|---|---|---|---|---|---|
 | **1. Gateway Webapp API + JSON-RPC WS** *(Protocolo nativo de Desktop/Webapp)* | `:9120` (`/api/ws`, `/api/*`, `/api/audio/*`) | Completo (deltas ~30fps, reasoning, `tool.start/progress/complete`, subagentes, replay sin pérdida) | Completo bidireccional (`approval`, `clarify`, `sudo`, `secret`) | Nativo (`profiles.list`, avatares, `pet.info`, `groups.*`) | Nativo (WS live STT/TTS, HTTP fallback, WebRTC Live) | Nativo vía rutas del plugin `/api/plugins/...` | **GANADOR — Protocolo principal** |
 | **2. Plugin `hermes-mobile-app-connector` (v2.0.3)** | Montado bajo `:9120/api/plugins/hermes-mobile-app-connector/*` | No transporta chat | Envía push de alerta cuando hay aprobación pendiente | Por perfil (`?profile=`) | No | Push E2EE + 16 tools del teléfono | **COMPLEMENTO OPCIONAL** sobre la vía 1 (nunca sustituto) |
@@ -353,7 +353,7 @@ Cuando el servidor tiene instalado el plugin oficial (`hermes plugins install he
 
 ---
 
-## 5. Estrategia recomendada para `hermes-android`
+## 5. Estrategia recomendada para Doomie (`hermes-android`)
 
 ### Recomendación clara: **Directo al Gateway `:9120` (JSON-RPC WS + REST + Audio WS) + Plugin móvil opcional**
 

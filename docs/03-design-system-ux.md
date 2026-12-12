@@ -1,7 +1,7 @@
-# Design system and UX spec: `hermes-android`
+# Design system and UX spec: **Doomie** (`hermes-android`)
 
 > **Public design document 03 · v1.0 “Midnight Mint”**
-> The canonical visual and interaction spec for the native Android app that talks to your **Hermes Agent 1.0.x** bots.
+> The canonical visual and interaction spec for **Doomie — the Android companion for Hermes Agent** (`danielbolivar/hermes-android`), talking to your **Hermes Agent 1.0.x** bots.
 > Interactive prototype: [`docs/prototype/index.html`](prototype/index.html). The three directions we compared before choosing are archived in [`docs/prototype/directions.html`](prototype/directions.html).
 > Protocol and stack references: [01 · Hermes connectivity](01-hermes-connectivity.md), [02 · Tech stack and architecture](02-tech-stack-architecture.md).
 
@@ -105,7 +105,7 @@ Rules:
 
 | Style | Size / line | Weight | Use |
 |---|---|---|---|
-| `display` | 28 / 32 sp | 800 | “Hermes” app bar, Connect title |
+| `display` | 28 / 32 sp | 800 | “Doomie” app bar, Connect title |
 | `title` | 24 / 28 sp | 800 | Sheet titles, voice captions (24 sp, 700) |
 | `rowName` | 17 / 22 sp | 700 | Chat row name, chat header name (18 sp) |
 | `body` | 17 / 27 sp | 400 | Bot replies |
@@ -173,7 +173,7 @@ Five places, reached in one or two taps, keeping navigation shallow without a ta
 
 ```mermaid
 flowchart TD
-    Launch["Open hermes-android"] --> Saved{"Saved server reachable?"}
+    Launch["Open Doomie"] --> Saved{"Saved server reachable?"}
     Saved -- "No" --> Connect["Connect: QR, Tailscale/LAN or address"]
     Connect -- "GET /api/health + auth + client.capabilities" --> Home
     Saved -- "Yes, silent reconnect" --> Home["Home: chat list (Agents, Groups, Projects)"]
@@ -195,7 +195,7 @@ flowchart TD
 
 ### 6.1. Home: the chat list
 
-**App bar** (64 dp): “Hermes” on the left; **Search** and **Settings** on the right. Nothing else.
+**App bar** (64 dp): “Doomie” on the left; **Search** and **Settings** on the right. Nothing else.
 
 **Filters** (one row of 44 dp chips): `All · Agents · Groups · Projects`. The active chip is a soft mint tint with mint text.
 
@@ -229,7 +229,7 @@ Preview line states:
 
 **Search** (magnifier): a 48 dp field slides in under the app bar and filters rows by name as you type.
 
-**Talk FAB** (bottom right, 64 dp pill, mint): shows the **default Talk agent's buddy** and the word “Talk”. Tap starts Voice with that agent. **Long-press** opens the Default Talk agent picker. Its accessible name says both: “Talk to Hermes. Long-press to choose your default Talk agent.”
+**Talk FAB** (bottom right, 64 dp pill, mint): shows the **default Talk agent's buddy** and the word “Talk”. Tap starts Voice with that agent. **Long-press** opens the Default Talk agent picker. Its accessible name says both: “Talk with Doomie. Long-press to choose your default Talk agent.”
 
 **Long-press a row** (also right-click or Shift+F10 / Menu key): a small sheet with the item's avatar and name, then:
 
@@ -293,10 +293,10 @@ App bar with Back, the project name and “3 chats · Hermes project”. Below, 
 
 A sheet, one row each:
 
-- **Default Talk agent** · “Hermes answers when you tap Talk” → the picker (radio list of agents with their buddies).
+- **Default Talk agent** · “Answers when you tap Talk” → the picker (radio list of agents with their buddies).
 - **Server** · “Home server · Hermes 1.0.2” → Connect.
 - **Private notifications** · switch.
-- **App version** · “Updates from GitHub Releases” · `1.1.0`.
+- **App version** · “Updates from GitHub Releases” · `Doomie v1.1.0`.
 
 ### 6.7. In-app updates (GitHub Releases)
 
@@ -320,7 +320,7 @@ Friendly, short and plain; the charm comes from the buddies, and the copy stays 
 
 | Moment | Copy |
 |---|---|
-| App bar | “Hermes” |
+| App bar | “Doomie” |
 | Pending approval preview | “Wants to run npm test” + **OK** |
 | Approval card | “Spark wants to run the tests” · “To check whether the change breaks anything.” |
 | Resolved | “Approved once · `npm test`” / “You said no · `npm test`” / “Resolved on another device” |

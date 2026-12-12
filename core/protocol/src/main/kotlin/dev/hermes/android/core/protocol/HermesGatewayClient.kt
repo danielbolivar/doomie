@@ -4,17 +4,24 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.GroupRoom
+import dev.hermes.android.core.model.GroupRoomEvent
 import dev.hermes.android.core.model.HermesProject
-import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
+import dev.hermes.android.core.model.ProjectSessionSummary
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.websocket.Frame
+import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,31 +30,66 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 /**
- * OpenRPC 2.0 WebSocket client for Hermes Gateway (:9120 /api/ws).
+ * OpenRPC 2.0 WebSocket client for Hermes Gateway (:9120 /api/ws) with lossless
+ * `replay_epoch` / watermark reconciliation and jittered exponential backoff reconnect.
  */
 class HermesGatewayClient(
     private val httpClient: HermesHttpClient = HermesHttpClient(),
     private val appVersion: String = "0.1.0",
+    private val tokenProvider: TokenProvider? = null,
+    private val autoReconnect: Boolean = true,
+    private val readyTimeoutMs: Long = 1_500L,
+    private val baseReconnectDelayMs: Long = 1_000L,
+    private val maxReconnectDelayMs: Long = 30_000L,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val socketOpener: (suspend (wsUrl: String) -> WebSocketSession)? = null,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val watermarkDispatcher = ioDispatcher.limitedParallelism(1)
     private val rpcIdCounter = AtomicLong(1L)
+    private val connectionGeneration = AtomicLong(0L)
+    private val manualDisconnect = AtomicBoolean(false)
     private val pendingRpc = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
+    private val trackedSessions = ConcurrentHashMap<String, String>()
+    private val networkSignal = Channel<Unit>(Channel.CONFLATED)
 
-    private var socketSession: DefaultClientWebSocketSession? = null
+    @Volatile
+    private var socketSession: WebSocketSession? = null
     private var readerJob: Job? = null
+    private var reconnectJob: Job? = null
+    @Volatile
+    private var readyDeferred: CompletableDeferred<HermesGatewayEvent.GatewayReady>? = null
+    @Volatile
+    private var lastServerUrl: String? = null
+    @Volatile
+    private var lastBearerToken: String? = null
+
+    private var watermarkProvider: (suspend () -> Map<String, Long>)? = null
+    private var cachedReplayEpochProvider: (suspend () -> String?)? = null
+    private var onReplayEpochChanged: (suspend (newEpoch: String?) -> Unit)? = null
+    private var onWatermarkUpdated: (suspend (sessionId: String, seq: Long, replayEpoch: String?) -> Unit)? = null
+    private var onReconnectRehydrate: (suspend (replayEpochChanged: Boolean) -> Unit)? = null
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -55,18 +97,63 @@ class HermesGatewayClient(
     private val _events = MutableSharedFlow<HermesGatewayEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<HermesGatewayEvent> = _events.asSharedFlow()
 
+    fun configureSyncHooks(
+        watermarkProvider: (suspend () -> Map<String, Long>)? = null,
+        cachedReplayEpochProvider: (suspend () -> String?)? = null,
+        onReplayEpochChanged: (suspend (newEpoch: String?) -> Unit)? = null,
+        onWatermarkUpdated: (suspend (sessionId: String, seq: Long, replayEpoch: String?) -> Unit)? = null,
+        onReconnectRehydrate: (suspend (replayEpochChanged: Boolean) -> Unit)? = null,
+    ) {
+        this.watermarkProvider = watermarkProvider
+        this.cachedReplayEpochProvider = cachedReplayEpochProvider
+        this.onReplayEpochChanged = onReplayEpochChanged
+        this.onWatermarkUpdated = onWatermarkUpdated
+        this.onReconnectRehydrate = onReconnectRehydrate
+    }
+
     suspend fun connect(
         serverUrl: String,
+        bearerToken: String? = null,
+    ): Result<HealthResponse> {
+        manualDisconnect.set(false)
+        reconnectJob?.cancel()
+        reconnectJob = null
+        lastServerUrl = serverUrl
+        lastBearerToken = bearerToken
+        val gen = connectionGeneration.incrementAndGet()
+        return connectInternal(
+            serverUrl = serverUrl,
+            bearerToken = bearerToken,
+            isReconnect = false,
+            gen = gen,
+        )
+    }
+
+    private suspend fun connectInternal(
+        serverUrl: String,
         bearerToken: String?,
+        isReconnect: Boolean,
+        gen: Long,
     ): Result<HealthResponse> = runCatching {
-        disconnect()
+        if (connectionGeneration.get() != gen || manualDisconnect.get()) {
+            throw CancellationException("Connection attempt superseded")
+        }
+        closeActiveSocketOnly()
         _connectionState.value = ConnectionState.Connecting
 
         val normalizedUrl = HermesHttpClient.normalizeBaseUrl(serverUrl)
         val health = httpClient.fetchHealth(normalizedUrl)
+        val effectiveToken = bearerToken?.takeIf { it.isNotBlank() }
+            ?: tokenProvider?.currentAccessToken()?.takeIf { it.isNotBlank() }
 
-        val ticket = if (!bearerToken.isNullOrBlank()) {
-            runCatching { httpClient.requestWsTicket(normalizedUrl, bearerToken).ticket }.getOrNull()
+        val ticket = if (!effectiveToken.isNullOrBlank()) {
+            runCatching {
+                httpClient.requestSocketTickets(
+                    baseUrl = normalizedUrl,
+                    bearerToken = effectiveToken,
+                    sockets = listOf("gateway"),
+                )["gateway"]
+            }.getOrNull()
         } else {
             null
         }
@@ -75,44 +162,195 @@ class HermesGatewayClient(
             baseUrl = normalizedUrl,
             path = "/api/ws",
             ticket = ticket,
-            token = if (ticket.isNullOrBlank()) bearerToken else null,
+            token = if (ticket.isNullOrBlank()) effectiveToken else null,
         )
 
-        val session = httpClient.httpClient.webSocketSession(wsUrl)
+        val session = socketOpener?.invoke(wsUrl)
+            ?: httpClient.httpClient.webSocketSession(wsUrl)
+        if (connectionGeneration.get() != gen || manualDisconnect.get()) {
+            runCatching { session.close() }
+            throw CancellationException("Connection attempt superseded")
+        }
         socketSession = session
 
+        val readySignal = CompletableDeferred<HermesGatewayEvent.GatewayReady>()
+        readyDeferred = readySignal
+
         readerJob = scope.launch {
-            runCatching {
+            var disconnectReason: String? = null
+            try {
                 for (frame in session.incoming) {
                     if (frame is Frame.Text) {
                         handleIncomingText(frame.readText())
                     }
                 }
-            }.onFailure { err ->
-                _connectionState.value = ConnectionState.Error(err.message ?: "Connection closed")
+                disconnectReason = "Connection closed"
+            } catch (err: Throwable) {
+                disconnectReason = err.message ?: "Connection closed"
+            } finally {
+                if (connectionGeneration.get() == gen) {
+                    pendingRpc.values.forEach {
+                        it.completeExceptionally(IllegalStateException(disconnectReason ?: "Disconnected"))
+                    }
+                    pendingRpc.clear()
+                    if (!manualDisconnect.get()) {
+                        _connectionState.value = ConnectionState.Error(disconnectReason ?: "Connection closed")
+                        if (autoReconnect) {
+                            scheduleReconnect(normalizedUrl, gen)
+                        }
+                    }
+                }
             }
         }
 
-        // Send required Hermes 1.0.x capabilities handshake
+        val readyEvent = withTimeoutOrNull(readyTimeoutMs) { readySignal.await() }
+        readyDeferred = null
+
+        // Send mandatory Hermes 1.0.x capabilities handshake with server_requests = true
         sendCapabilities()
 
+        val newEpoch = readyEvent?.replayEpoch
         _connectionState.value = ConnectionState.Connected(
             serverUrl = normalizedUrl,
-            serverVersion = health.displayVersion.ifBlank { health.version.ifBlank { "1.0.x" } },
+            serverVersion = readyEvent?.version?.ifBlank { null }
+                ?: health.displayVersion.ifBlank { health.version.ifBlank { "1.0.x" } },
+            replayEpoch = newEpoch,
         )
+
+        reconcileOnReady(newEpoch = newEpoch, isReconnect = isReconnect)
         health
     }.onFailure { err ->
-        _connectionState.value = ConnectionState.Error(err.message ?: "Unable to connect")
+        if (!manualDisconnect.get() && connectionGeneration.get() == gen) {
+            _connectionState.value = ConnectionState.Error(err.message ?: "Unable to connect")
+        }
     }
 
-    suspend fun disconnect() {
+    private suspend fun reconcileOnReady(
+        newEpoch: String?,
+        isReconnect: Boolean,
+    ) {
+        val cachedEpoch = cachedReplayEpochProvider?.invoke()
+        val watermarks = watermarkProvider?.invoke().orEmpty()
+        val epochChanged = newEpoch != null && cachedEpoch != null && newEpoch != cachedEpoch
+
+        if (epochChanged) {
+            try { onReplayEpochChanged?.invoke(newEpoch) } catch (_: Throwable) {}
+            trackedSessions.forEach { (sessionId, profile) ->
+                try {
+                    val resumed = resumeSession(sessionId = sessionId, profile = profile, lazy = true)
+                    _events.tryEmit(HermesGatewayEvent.SessionResumed(resumed))
+                } catch (_: Throwable) {}
+            }
+            try { onReconnectRehydrate?.invoke(true) } catch (_: Throwable) {}
+            return
+        }
+
+        if (watermarks.isNotEmpty()) {
+            try { sendClientHello(replayEpoch = newEpoch, watermarks = watermarks) } catch (_: Throwable) {}
+            watermarks.forEach { (sessionId, lastSeq) ->
+                val missed = runCatching { getEventsSince(sessionId, lastSeq) }.getOrDefault(emptyList())
+                missed.forEach { evt ->
+                    val evtSeq = evt.eventSeq
+                    if (evtSeq != null) {
+                        try { onWatermarkUpdated?.invoke(sessionId, evtSeq, newEpoch) } catch (_: Throwable) {}
+                    }
+                    _events.tryEmit(evt)
+                }
+            }
+            try { onReconnectRehydrate?.invoke(false) } catch (_: Throwable) {}
+        } else if (isReconnect) {
+            trackedSessions.forEach { (sessionId, profile) ->
+                try {
+                    val resumed = resumeSession(sessionId = sessionId, profile = profile, lazy = true)
+                    _events.tryEmit(HermesGatewayEvent.SessionResumed(resumed))
+                } catch (_: Throwable) {}
+            }
+            try { onReconnectRehydrate?.invoke(false) } catch (_: Throwable) {}
+        }
+    }
+
+    private fun scheduleReconnect(
+        serverUrl: String,
+        failedGeneration: Long,
+    ) {
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch {
+            var attempt = 0
+            while (!manualDisconnect.get() && connectionGeneration.get() == failedGeneration) {
+                val delayMs = computeBackoffDelayMs(attempt)
+                // Drain any stale network signal before waiting
+                while (networkSignal.tryReceive().isSuccess) { /* drained */ }
+                withTimeoutOrNull(delayMs) {
+                    networkSignal.receive()
+                }
+                if (manualDisconnect.get() || connectionGeneration.get() != failedGeneration) break
+
+                val result = connectInternal(
+                    serverUrl = serverUrl,
+                    bearerToken = lastBearerToken,
+                    isReconnect = true,
+                    gen = failedGeneration,
+                )
+                if (result.isSuccess) {
+                    break
+                }
+                attempt++
+            }
+        }
+    }
+
+    fun notifyNetworkAvailable() {
+        if (manualDisconnect.get()) return
+        val signaled = networkSignal.trySend(Unit).isSuccess
+        val currentState = _connectionState.value
+        val url = lastServerUrl
+        if (autoReconnect && url != null && currentState is ConnectionState.Error && reconnectJob?.isActive != true) {
+            val gen = connectionGeneration.get()
+            scheduleReconnect(HermesHttpClient.normalizeBaseUrl(url), gen)
+        } else if (!signaled) {
+            networkSignal.trySend(Unit)
+        }
+    }
+
+    internal fun computeBackoffDelayMs(
+        attempt: Int,
+        jitterRatio: Double = Random.nextDouble(0.0, 0.2),
+    ): Long {
+        val shift = attempt.coerceIn(0, 5)
+        val raw = (baseReconnectDelayMs shl shift).coerceAtMost(maxReconnectDelayMs)
+        val jitter = (raw * jitterRatio.coerceIn(0.0, 0.25)).toLong()
+        return (raw + jitter).coerceAtMost(maxReconnectDelayMs)
+    }
+
+    private suspend fun closeActiveSocketOnly() {
         readerJob?.cancel()
         readerJob = null
-        runCatching { socketSession?.close() }.getOrNull()
+        readyDeferred?.cancel()
+        readyDeferred = null
+        try {
+            socketSession?.close()
+        } catch (_: Throwable) {
+        }
         socketSession = null
         pendingRpc.values.forEach { it.cancel() }
         pendingRpc.clear()
+    }
+
+    suspend fun disconnect() {
+        manualDisconnect.set(true)
+        connectionGeneration.incrementAndGet()
+        reconnectJob?.cancel()
+        reconnectJob = null
+        closeActiveSocketOnly()
         _connectionState.value = ConnectionState.Disconnected
+    }
+
+    fun close() {
+        manualDisconnect.set(true)
+        connectionGeneration.incrementAndGet()
+        reconnectJob?.cancel()
+        readerJob?.cancel()
+        scope.cancel()
     }
 
     suspend fun sendCapabilities(): JsonElement =
@@ -122,7 +360,27 @@ class HermesGatewayClient(
                 ClientCapabilitiesParams(
                     serverRequests = true,
                     client = ClientInfoDto(
-                        name = "hermes-android",
+                        name = "doomie-android",
+                        version = appVersion,
+                        kind = "android",
+                    ),
+                ),
+            ),
+        )
+
+    suspend fun sendClientHello(
+        replayEpoch: String?,
+        watermarks: Map<String, Long>,
+    ): JsonElement =
+        callRpc(
+            method = "client.hello",
+            params = HermesJson.encodeToJsonElement(
+                ClientHelloParams(
+                    replayEpoch = replayEpoch,
+                    watermarks = watermarks,
+                    serverRequests = true,
+                    client = ClientInfoDto(
+                        name = "doomie-android",
                         version = appVersion,
                         kind = "android",
                     ),
@@ -142,11 +400,32 @@ class HermesGatewayClient(
         }
     }
 
-    suspend fun listGroups(): List<GroupRoom> {
-        val result = callRpc("groups.list")
+    suspend fun fetchProfileAsset(profile: String): String? {
+        val result = callRpc(
+            method = "profiles.get_asset",
+            params = buildJsonObject { put("profile", profile) },
+        )
+        val obj = result as? JsonObject ?: return null
+        return listOf("data_url", "dataUrl", "url", "asset")
+            .firstNotNullOfOrNull { k -> (obj[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } }
+    }
+
+    suspend fun listGroups(
+        profile: String? = null,
+        includeDisbanded: Boolean = false,
+        limit: Int? = null,
+        offset: Int? = null,
+    ): List<GroupRoom> {
+        val params = buildJsonObject {
+            if (!profile.isNullOrBlank()) put("profile", profile)
+            if (includeDisbanded) put("include_disbanded", true)
+            if (limit != null) put("limit", limit)
+            if (offset != null) put("offset", offset)
+        }
+        val result = callRpc("groups.list", params.takeIf { it.isNotEmpty() })
         val array = when (result) {
             is JsonArray -> result
-            is JsonObject -> result["groups"] as? JsonArray ?: JsonArray(emptyList())
+            is JsonObject -> (result["rooms"] ?: result["groups"]) as? JsonArray ?: JsonArray(emptyList())
             else -> JsonArray(emptyList())
         }
         return array.mapNotNull { elem ->
@@ -154,11 +433,123 @@ class HermesGatewayClient(
         }
     }
 
-    suspend fun getGroupState(groupId: String): JsonElement =
-        callRpc("groups.state", buildJsonObject { put("group_id", groupId) })
+    suspend fun getGroupState(roomId: String, profile: String? = null): JsonElement =
+        callRpc(
+            method = "groups.state",
+            params = buildJsonObject {
+                put("room_id", roomId)
+                if (!profile.isNullOrBlank()) put("profile", profile)
+            },
+        )
 
-    suspend fun sendGroupMessage(groupId: String, text: String): JsonElement =
-        callRpc("groups.send", HermesJson.encodeToJsonElement(GroupSendParams(groupId, text)))
+    suspend fun getGroupLog(
+        roomId: String,
+        sinceSeq: Long? = null,
+        limit: Int = 50,
+    ): List<GroupRoomEvent> {
+        val result = callRpc(
+            method = "groups.log",
+            params = buildJsonObject {
+                put("room_id", roomId)
+                if (sinceSeq != null) put("since_seq", sinceSeq)
+                put("limit", limit)
+            },
+        )
+        val array = when (result) {
+            is JsonArray -> result
+            is JsonObject -> (result["events"] ?: result["log"]) as? JsonArray ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return array.mapNotNull { elem ->
+            runCatching { HermesJson.decodeFromJsonElement<GroupRoomEventDto>(elem).toDomain() }.getOrNull()
+        }
+    }
+
+    suspend fun sendGroupMessage(
+        roomId: String,
+        text: String,
+        mentions: List<String> = emptyList(),
+        eventId: String? = null,
+    ): JsonElement =
+        callRpc(
+            method = "groups.send",
+            params = HermesJson.encodeToJsonElement(
+                GroupSendParams(
+                    roomId = roomId,
+                    eventId = eventId ?: UUID.randomUUID().toString(),
+                    payload = GroupMessagePayloadDto(
+                        text = text,
+                        mentions = mentions,
+                    ),
+                ),
+            ),
+        )
+
+    suspend fun approveGroupMember(
+        roomId: String,
+        memberId: String,
+        taskId: String,
+        executionGeneration: Long,
+        choice: ApprovalChoice,
+        requestId: String,
+    ): JsonElement =
+        callRpc(
+            method = "groups.approve",
+            params = buildJsonObject {
+                put("room_id", roomId)
+                put("member_id", memberId)
+                put("task_id", taskId)
+                put("execution_generation", executionGeneration)
+                put("choice", choice.wireValue)
+                put("request_id", requestId)
+            },
+        )
+
+    suspend fun createGroup(
+        name: String,
+        members: List<String>,
+        context: String? = null,
+    ): GroupRoom {
+        val result = callRpc(
+            method = "groups.create",
+            params = buildJsonObject {
+                put("name", name)
+                put("members", HermesJson.encodeToJsonElement(members))
+                if (!context.isNullOrBlank()) put("context", context)
+            },
+        )
+        val target = (result as? JsonObject)?.let { obj ->
+            (obj["room"] ?: obj["group"]) as? JsonObject ?: obj
+        } ?: result
+        return HermesJson.decodeFromJsonElement<GroupSummaryDto>(target).toDomain()
+    }
+
+    suspend fun renameGroup(roomId: String, name: String): JsonElement =
+        callRpc(
+            method = "groups.rename",
+            params = buildJsonObject {
+                put("room_id", roomId)
+                put("name", name)
+            },
+        )
+
+    suspend fun updateGroupMembers(roomId: String, members: List<String>): JsonElement =
+        callRpc(
+            method = "groups.members.update",
+            params = buildJsonObject {
+                put("room_id", roomId)
+                put("members", HermesJson.encodeToJsonElement(members))
+            },
+        )
+
+    suspend fun stopGroup(roomId: String): JsonElement =
+        callRpc("groups.stop", buildJsonObject { put("room_id", roomId) })
+
+    suspend fun continueGroup(roomId: String): JsonElement =
+        callRpc("groups.continue", buildJsonObject { put("room_id", roomId) })
+
+    suspend fun retryGroup(roomId: String): JsonElement =
+        callRpc("groups.retry", buildJsonObject { put("room_id", roomId) })
 
     suspend fun getProjectsTree(
         profile: String? = null,
@@ -184,21 +575,157 @@ class HermesGatewayClient(
         projectId: String,
         cursor: String? = null,
         pinnedIds: List<String> = emptyList(),
+        profile: String? = null,
+        sessionLimit: Int = 50,
     ): JsonElement =
         callRpc(
             method = "projects.project_sessions",
             params = HermesJson.encodeToJsonElement(
-                ProjectSessionsParams(projectId = projectId, cursor = cursor, pinnedIds = pinnedIds),
+                ProjectSessionsParams(
+                    projectId = projectId,
+                    profile = profile,
+                    sessionLimit = sessionLimit,
+                    cursor = cursor,
+                    pinnedIds = pinnedIds,
+                ),
             ),
         )
+
+    suspend fun getProjectSessionsList(
+        projectId: String,
+        profile: String? = null,
+        sessionLimit: Int = 50,
+        cursor: String? = null,
+        pinnedIds: List<String> = emptyList(),
+    ): List<ProjectSessionSummary> {
+        val raw = getProjectSessions(
+            projectId = projectId,
+            cursor = cursor,
+            pinnedIds = pinnedIds,
+            profile = profile,
+            sessionLimit = sessionLimit,
+        )
+        val fallbackProfile = profile ?: "default"
+        val array = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> {
+                val proj = raw["project"] as? JsonObject
+                (proj?.get("previewSessions")
+                    ?: proj?.get("preview_sessions")
+                    ?: proj?.get("sessions")
+                    ?: raw["previewSessions"]
+                    ?: raw["preview_sessions"]
+                    ?: raw["sessions"]) as? JsonArray ?: JsonArray(emptyList())
+            }
+            else -> JsonArray(emptyList())
+        }
+        return array.mapNotNull { elem ->
+            runCatching {
+                HermesJson.decodeFromJsonElement<ProjectSessionPreviewDto>(elem).toSummary(fallbackProfile)
+            }.getOrNull()
+        }
+    }
+
+    suspend fun createProject(
+        name: String,
+        path: String? = null,
+        profile: String? = null,
+        description: String? = null,
+        icon: String? = null,
+        color: String? = null,
+    ): HermesProject {
+        val result = callRpc(
+            method = "projects.create",
+            params = buildJsonObject {
+                put("name", name)
+                if (!path.isNullOrBlank()) put("path", path)
+                if (!profile.isNullOrBlank()) put("profile", profile)
+                if (!description.isNullOrBlank()) put("description", description)
+                if (!icon.isNullOrBlank()) put("icon", icon)
+                if (!color.isNullOrBlank()) put("color", color)
+            },
+        )
+        val target = (result as? JsonObject)?.let { obj ->
+            (obj["project"] as? JsonObject) ?: obj
+        } ?: result
+        return HermesJson.decodeFromJsonElement<ProjectTreeNodeDto>(target).toDomain(0)
+    }
+
+    suspend fun updateProject(
+        projectId: String,
+        name: String? = null,
+        description: String? = null,
+        icon: String? = null,
+        color: String? = null,
+        boardSlug: String? = null,
+    ): JsonElement =
+        callRpc(
+            method = "projects.update",
+            params = buildJsonObject {
+                put("project_id", projectId)
+                if (!name.isNullOrBlank()) put("name", name)
+                if (description != null) put("description", description)
+                if (icon != null) put("icon", icon)
+                if (color != null) put("color", color)
+                if (boardSlug != null) put("board_slug", boardSlug)
+            },
+        )
+
+    fun trackSession(sessionId: String, profile: String) {
+        if (sessionId.isNotBlank()) {
+            trackedSessions[sessionId] = profile.ifBlank { "default" }
+        }
+    }
 
     suspend fun createSession(profile: String, title: String? = null): String {
         val res = callRpc(
             method = "session.create",
             params = HermesJson.encodeToJsonElement(SessionCreateParams(profile = profile, title = title)),
         )
-        return (res as? JsonObject)?.get("session_id")?.jsonPrimitive?.content
+        val sessionId = (res as? JsonObject)?.get("session_id")?.jsonPrimitive?.content
             ?: "sess-${System.currentTimeMillis()}"
+        trackedSessions[sessionId] = profile
+        return sessionId
+    }
+
+    suspend fun resumeSession(
+        sessionId: String,
+        profile: String = "default",
+        lazy: Boolean = true,
+    ): SessionResumeResult {
+        trackedSessions[sessionId] = profile
+        val result = callRpc(
+            method = "session.resume",
+            params = buildJsonObject {
+                put("session_id", sessionId)
+                put("profile", profile)
+                put("lazy", lazy)
+            },
+        )
+        val obj = result as? JsonObject ?: JsonObject(emptyMap())
+        return HermesEventParser.parseSessionResume(obj, fallbackSessionId = sessionId)
+    }
+
+    suspend fun getEventsSince(
+        sessionId: String,
+        sinceSeq: Long,
+    ): List<HermesGatewayEvent> {
+        val result = callRpc(
+            method = "session.events.since",
+            params = buildJsonObject {
+                put("session_id", sessionId)
+                put("since_seq", sinceSeq)
+            },
+        )
+        val array = when (result) {
+            is JsonArray -> result
+            is JsonObject -> result["events"] as? JsonArray ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return array.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            HermesEventParser.parseEventObject(obj)
+        }
     }
 
     suspend fun submitPrompt(
@@ -206,8 +733,9 @@ class HermesGatewayClient(
         profile: String,
         text: String,
         voiceTurn: Boolean = false,
-    ): JsonElement =
-        callRpc(
+    ): JsonElement {
+        trackedSessions[sessionId] = profile
+        return callRpc(
             method = "prompt.submit",
             params = HermesJson.encodeToJsonElement(
                 PromptSubmitParams(
@@ -218,6 +746,7 @@ class HermesGatewayClient(
                 ),
             ),
         )
+    }
 
     suspend fun interruptSession(sessionId: String): JsonElement =
         callRpc(
@@ -231,12 +760,48 @@ class HermesGatewayClient(
             params = HermesJson.encodeToJsonElement(SessionControlParams(sessionId = sessionId, text = text)),
         )
 
+    suspend fun attachImageBytes(
+        sessionId: String,
+        profile: String,
+        bytes: ByteArray,
+        mimeType: String = "image/jpeg",
+        filename: String = "image.jpg",
+    ): JsonElement =
+        callRpc(
+            method = "image.attach_bytes",
+            params = buildJsonObject {
+                put("session_id", sessionId)
+                put("profile", profile)
+                put("data", Base64.getEncoder().encodeToString(bytes))
+                put("mime_type", mimeType)
+                put("filename", filename)
+            },
+        )
+
+    suspend fun attachFile(
+        sessionId: String,
+        profile: String,
+        stagedPath: String,
+        name: String? = null,
+        mimeType: String? = null,
+    ): JsonElement =
+        callRpc(
+            method = "file.attach",
+            params = buildJsonObject {
+                put("session_id", sessionId)
+                put("profile", profile)
+                put("path", stagedPath)
+                if (!name.isNullOrBlank()) put("name", name)
+                if (!mimeType.isNullOrBlank()) put("mime_type", mimeType)
+            },
+        )
+
     suspend fun respondApproval(
         requestId: String,
         choice: ApprovalChoice,
         rpcId: String? = null,
     ) {
-        val session = socketSession ?: return
+        val session = socketSession ?: error("Not connected to Hermes Gateway")
         if (!rpcId.isNullOrBlank()) {
             val reply = JsonRpcClientReply(
                 id = rpcId,
@@ -252,6 +817,75 @@ class HermesGatewayClient(
                 params = HermesJson.encodeToJsonElement(
                     ApprovalRespondParams(requestId = requestId, decision = choice.wireValue),
                 ),
+            )
+        }
+    }
+
+    suspend fun lockClarifyAnswer(
+        requestId: String,
+        questionId: String,
+        answer: String,
+        sessionId: String? = null,
+    ): JsonElement =
+        callRpc(
+            method = "clarify.lock",
+            params = buildJsonObject {
+                put("request_id", requestId)
+                put("question_id", questionId)
+                put("answer", answer)
+                if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+            },
+        )
+
+    suspend fun respondClarify(
+        requestId: String,
+        answers: Map<String, String>,
+        rpcId: String? = null,
+    ) {
+        val session = socketSession ?: error("Not connected to Hermes Gateway")
+        if (!rpcId.isNullOrBlank()) {
+            val reply = JsonRpcClientReply(
+                id = rpcId,
+                result = buildJsonObject {
+                    put("answers", HermesJson.encodeToJsonElement(answers))
+                },
+            )
+            session.send(Frame.Text(HermesJson.encodeToString(reply)))
+        } else {
+            callRpc(
+                method = "clarify.respond",
+                params = buildJsonObject {
+                    put("request_id", requestId)
+                    put("answers", HermesJson.encodeToJsonElement(answers))
+                },
+            )
+        }
+    }
+
+    suspend fun respondSensitivePrompt(
+        requestId: String,
+        value: String,
+        cancelled: Boolean = false,
+        rpcId: String? = null,
+    ) {
+        val session = socketSession ?: error("Not connected to Hermes Gateway")
+        if (!rpcId.isNullOrBlank()) {
+            val reply = JsonRpcClientReply(
+                id = rpcId,
+                result = buildJsonObject {
+                    put("cancelled", cancelled)
+                    if (!cancelled) put("value", value)
+                },
+            )
+            session.send(Frame.Text(HermesJson.encodeToString(reply)))
+        } else {
+            callRpc(
+                method = "sensitive.respond",
+                params = buildJsonObject {
+                    put("request_id", requestId)
+                    put("cancelled", cancelled)
+                    if (!cancelled) put("value", value)
+                },
             )
         }
     }
@@ -283,7 +917,7 @@ class HermesGatewayClient(
             ?: return
 
         // Response to an outbound client RPC call
-        val numericId = envelope.id?.jsonPrimitive?.content?.toLongOrNull()
+        val numericId = (envelope.id as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
         if (numericId != null && envelope.method == null) {
             val pending = pendingRpc.remove(numericId) ?: return
             if (envelope.error != null) {
@@ -297,12 +931,22 @@ class HermesGatewayClient(
         // Server event or Server -> Client request
         val event = HermesEventParser.parseFrame(raw) ?: return
         if (event is HermesGatewayEvent.GatewayReady) {
+            readyDeferred?.complete(event)
             val current = _connectionState.value
             if (current is ConnectionState.Connected) {
                 _connectionState.value = current.copy(
                     serverVersion = event.version.ifBlank { current.serverVersion },
                     replayEpoch = event.replayEpoch,
                 )
+            }
+        } else {
+            val sessionId = event.eventSessionId
+            val seq = event.eventSeq
+            if (sessionId != null && seq != null) {
+                val epoch = (_connectionState.value as? ConnectionState.Connected)?.replayEpoch
+                scope.launch(watermarkDispatcher) {
+                    try { onWatermarkUpdated?.invoke(sessionId, seq, epoch) } catch (_: Throwable) {}
+                }
             }
         }
         _events.tryEmit(event)

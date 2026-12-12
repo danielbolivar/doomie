@@ -1,3 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Hermes</string>
+    <string name="app_name">Doomie</string>
+    <string name="tile_talk_label">Talk · Doomie</string>
+    <string name="widget_description">Quick voice and chat access to your pinned Doomie agent</string>
+    <string name="widget_talk_button">Talk</string>
+    <string name="widget_chat_button">Chat</string>
 </resources>

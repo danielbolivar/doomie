@@ -20,6 +20,7 @@ data class CachedAgentEntity(
     val unreadCount: Int,
     val hasPendingApproval: Boolean,
     val sortOrder: Int,
+    val hasAvatar: Boolean = false,
 )
 
 @Entity(tableName = "cached_groups")
@@ -33,6 +34,10 @@ data class CachedGroupEntity(
     val unreadCount: Int,
     val isActive: Boolean,
     val sortOrder: Int,
+    val latestSeq: Long = 0L,
+    val authorityEpoch: String? = null,
+    val driverStatus: String = "",
+    val memberStatusesJson: String = "[]",
 )
 
 @Entity(tableName = "cached_projects")
@@ -48,6 +53,11 @@ data class CachedProjectEntity(
     val accentHex: Long,
     val unreadCount: Int,
     val sortOrder: Int,
+    val path: String = "",
+    val isAuto: Boolean = false,
+    val isNoProject: Boolean = false,
+    val totalTokens: Long = 0L,
+    val totalCostUsd: Double = 0.0,
 )
 
 @Entity(tableName = "cached_sessions")
@@ -63,6 +73,8 @@ data class CachedSessionEntity(
     val groupId: String?,
     val activeMoodName: String,
     val pendingApprovalJson: String?,
+    val lastSeq: Long = 0L,
+    val groupMembersJson: String = "[]",
 )
 
 @Entity(
@@ -81,6 +93,10 @@ data class CachedMessageEntity(
     val toolStepsJson: String,
     val resolvedApprovalSummary: String?,
     val sequenceOrder: Int,
+    val attachmentsJson: String = "[]",
+    val isSteer: Boolean = false,
+    val senderId: String = "",
+    val seq: Long = 0L,
 )
 
 @Entity(tableName = "pinned_entries")
@@ -89,4 +105,12 @@ data class PinnedEntryEntity(
     val kindName: String,
     val targetId: String,
     val pinnedAtMillis: Long,
+)
+
+@Entity(tableName = "sync_watermarks")
+data class SyncWatermarkEntity(
+    @PrimaryKey val sessionId: String,
+    val lastSeq: Long,
+    val replayEpoch: String?,
+    val updatedAtMillis: Long,
 )

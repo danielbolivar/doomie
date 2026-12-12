@@ -1,6 +1,6 @@
-# Stack Tecnológico, Arquitectura y Pipeline de Build para `hermes-android`
+# Stack Tecnológico, Arquitectura y Pipeline de Build para **Doomie** (`hermes-android`)
 
-> **Documento técnico público (02)** — Evaluación de stack móvil (estándares finales de 2026), arquitectura modular alineada 1:1 con el protocolo real de **Hermes Agent `1.0.x`** (ver [01-hermes-connectivity.md](./01-hermes-connectivity.md)), pipeline de audio/voz en tiempo real y guía de compilación headless en Linux + CI/CD en GitHub Actions.
+> **Documento técnico público (02)** — Evaluación de stack móvil (estándares finales de 2026) para **Doomie — the Android companion for Hermes Agent** (`danielbolivar/hermes-android`), arquitectura modular alineada 1:1 con el protocolo real de **Hermes Agent `1.0.x`** (ver [01-hermes-connectivity.md](./01-hermes-connectivity.md)), pipeline de audio/voz en tiempo real y guía de compilación headless en Linux + CI/CD en GitHub Actions.
 
 ---
 
@@ -21,11 +21,11 @@
 
 ## 2. Evaluación de Stack: ¿Por qué Android Nativo vence para *esta* UX?
 
-El objetivo de `hermes-android` no es "mostrar un chat web en una caja", sino lograr una experiencia táctil, inmediata y adorable (al nivel de **Openbot** o **Grok Bot**) que haga que usar Telegram o la web móvil se sienta torpe y anticuado.
+El objetivo de **Doomie** (`hermes-android`) no es "mostrar un chat web en una caja", sino lograr una experiencia táctil, inmediata y adorable (al nivel de **Openbot** o **Grok Bot**) que haga que usar Telegram o la web móvil se sienta torpe y anticuado.
 
 ### Comparativa técnica (ecosistema late-2026)
 
-| Criterio clave para `hermes-android` | **Android Nativo (Kotlin + Compose + M3 Expressive)** | **Compose Multiplatform (`v1.13.0`)** | **Flutter (`v3.50.x` / Dart `3.14`)** | **React Native / Expo (`SDK 58`)** |
+| Criterio clave para Doomie | **Android Nativo (Kotlin + Compose + M3 Expressive)** | **Compose Multiplatform (`v1.13.0`)** | **Flutter (`v3.50.x` / Dart `3.14`)** | **React Native / Expo (`SDK 58`)** |
 |---|---|---|---|---|
 | **Sensación táctil, resortes y Predictive Back** | **Excelente** — Material 3 Expressive (`1.5.0` estable) incluye `motionScheme` con física de resortes nativa, Predictive Back del SO y `VibrationEffect.Composition`. | Muy buena en Android, pero obliga a envolver/duplicar integraciones específicas del SO (`expect/actual`). | Buena (motor Impeller), pero renderiza su propia UI ajena a la física y gestos nativos de Android 15–17. | Regular — depende de librerías de terceros (Reanimated/Gesture Handler) para acercarse a 120 Hz. |
 | **Voz tiempo real (PCM 16/24 kHz + Barge-in + AEC)** | **Directo al metal** — `AudioRecord` (`VOICE_COMMUNICATION` + AEC/NS por hardware) → frames binarios WS → `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`). | Requiere escribir exactamente el mismo código Kotlin Android en `androidMain`. | **Fricción alta** — exige *Platform Channels* en Kotlin para PCM binario de baja latencia, AEC y `AudioTrack`. | **Peor encaje** — mover buffers PCM de 20 ms y cortes *barge-in* entre JS/JSI y nativo añade complejidad y jitter. |
@@ -62,7 +62,7 @@ minSdk = "26"                    # Android 8.0+ (AudioTrack low-latency, Notific
 # UI & Compose
 composeBom = "2026.12.00"        # Incluye Compose 1.13.x + Material 3 1.5.x (M3 Expressive estable)
 navigation3 = "1.3.0"            # Backstack declarativo en estado Compose
-glance = "1.1.0"                 # Widgets nativos de pantalla de inicio
+glance = "1.2.0"                 # Widgets nativos de pantalla de inicio
 coil = "3.7.0"                   # Avatares de bots e imágenes adjuntas
 markdownRenderer = "0.46.0"      # com.mikepenz:multiplatform-markdown-renderer-m3
 rive = "11.16.3"                 # Opcional: packs de mascotas vectoriales interactivas
@@ -83,16 +83,16 @@ koin = "4.2.2"                   # DI ligera con koin-compose-navigation3 (sin o
 media3 = "1.11.1"                # ExoPlayer para audios adjuntos y fallback HTTP TTS
 camerax = "1.6.0"                # CameraXViewfinder nativo para Compose (escanear QR y fotos)
 browser = "1.10.0"               # Chrome Custom Tabs para OAuth RFC 8252 (Nous / OIDC)
-work = "2.11.0"                  # WorkManager para sincronización/device bridge en segundo plano
+work = "2.11.2"                  # WorkManager para sincronización/device bridge en segundo plano
 ```
 
-> **Nota sobre `EncryptedSharedPreferences`**: `androidx.security:security-crypto` fue deprecado oficialmente por Google debido a bloqueos síncronos en hilo principal y corrupción de keysets ante cierres abruptos. `hermes-android` utiliza desde el día 1 **Proto DataStore (`1.3.0`) + Google Tink (`1.24.0`)** respaldado por **Android Keystore / StrongBox** (cifrando el stream completo en un `Serializer<T>` asíncrono).
+> **Nota sobre `EncryptedSharedPreferences`**: `androidx.security:security-crypto` fue deprecado oficialmente por Google debido a bloqueos síncronos en hilo principal y corrupción de keysets ante cierres abruptos. **Doomie** (`hermes-android`) utiliza desde el día 1 **Proto DataStore (`1.3.0`) + Google Tink (`1.24.0`)** respaldado por **Android Keystore / StrongBox** (cifrando el stream completo en un `Serializer<T>` asíncrono).
 
 > **Nota sobre DI (Koin `4.2.2` vs Hilt `2.59+`)**: Recomendamos **Koin `4.2.2`** por su integración directa con Navigation 3 (`koin-compose-navigation3`), soporte nativo en módulos Kotlin puros (`:core:protocol`) y compilaciones significativamente más rápidas en CI/Linux headless al evitar procesadores pesados de anotaciones. Si el equipo prefiere validación de grafo 100% en tiempo de compilación, **Hilt** sigue siendo una alternativa viable solo para los módulos Android.
 
 ---
 
-## 4. Arquitectura modular de `hermes-android`
+## 4. Arquitectura modular de Doomie (`hermes-android`)
 
 La aplicación adopta **Clean Architecture pragmática + UDF (Unidirectional Data Flow / MVI ligero)** con separación estricta entre el protocolo de red de Hermes `1.0.x`, el estado offline en Room, el pipeline de audio en tiempo real y la capa visual expresiva.
 
@@ -297,9 +297,9 @@ sequenceDiagram
    - **Opcional**: `rive-android:11.16.3` en módulo opcional si la comunidad aporta packs animados `.riv`.
 3. **Foreground Service conforme a Android 15–17 (API 35–37)**:
    - `HermesSessionService` solo se promueve a Foreground cuando hay una **sesión de voz activa** (`FOREGROUND_SERVICE_TYPE_MICROPHONE | FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`) o un **turno largo en curso con la app minimizada** (`FOREGROUND_SERVICE_TYPE_DATA_SYNC`), mostrando una notificación rica con progreso del bot y acción rápida *"Detener"*. Al terminar el turno (`message.complete`), el servicio se detiene automáticamente para ahorrar batería.
-4. **Widgets (`Glance 1.1.0`) y Quick Settings Tile**:
-   - **Widget 2x2 / 4x2**: muestra tu bot favorito con su mascota y 2 botones gigantes: *"Hablar"* (lanza directo `VoiceScreen` en modo escucha) y *"Chat"*.
-   - **Quick Settings `TileService`**: "Hablar con Hermes" accesible desde la barra de estado incluso sobre otras apps.
+4. **Widgets (`Glance 1.2.0`) y Quick Settings Tile**:
+   - **Widget 2x2 / 4x2 (`DoomieTalkWidget`)**: muestra tu bot favorito con su mascota y 2 botones gigantes: *"Talk"* (lanza directo `VoiceScreen` en modo escucha) y *"Chat"*.
+   - **Quick Settings `TileService` (`DoomieTalkTileService`)**: *"Talk · Doomie"* accesible desde la barra de estado incluso sobre otras apps.
 5. **Notificaciones Push en distribución 100% GitHub-only (Fase 2) y Device Tools (Fase 3)**:
    - Al distribuir **exclusivamente vía GitHub Releases (sin Play Store)**, evitamos depender obligatoriamente de un proyecto propietario de Google Firebase (`google-services.json`) en el binario público:
      - **Nivel 1 (Día 1 — Cero infraestructura externa)**: WebSocket `/api/ws` directo + `HermesSessionService` (Foreground Service opcional *"Mantener conexión viva"* cuando esperas respuestas/aprobaciones o en sesiones de voz). Funciona 100% por Tailscale/LAN sin ningún servidor tercero.
@@ -369,12 +369,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### 6.2. Distribución 100% GitHub Releases y Auto-Actualizador In-App (`:core:updater`)
 
-`hermes-android` se distribuye **exclusivamente por GitHub Releases (sin Google Play Store)**. Esto elimina las restricciones de Play sobre `REQUEST_INSTALL_PACKAGES`, permite iterar sin revisiones externas y mantiene el proyecto 100% abierto y verificable.
+**Doomie** (`danielbolivar/hermes-android`) se distribuye **exclusivamente por GitHub Releases (sin Google Play Store)**. Esto elimina las restricciones de Play sobre `REQUEST_INSTALL_PACKAGES`, permite iterar sin revisiones externas y mantiene el proyecto 100% abierto y verificable.
 
 ```mermaid
 sequenceDiagram
     actor User as Usuario
-    participant App as hermes-android (:core:updater)
+    participant App as Doomie (:core:updater)
     participant GH as GitHub Releases API
     participant PM as Android PackageInstaller
 
@@ -418,20 +418,20 @@ sequenceDiagram
      - `KEY_PASSWORD`
    - **Nunca** se commitea el keystore ni contraseñas al repositorio.
 5. **Compatibilidad con Obtainium**:
-   - Al mantener tags estándar `vX.Y.Z` y nombres deterministas de APK (`hermes-android-vX.Y.Z-arm64-v8a.apk` y `hermes-android-vX.Y.Z-universal.apk`), quienes prefieran gestionar sus apps open-source desde **Obtainium** pueden añadir la URL del repo de GitHub y recibir actualizaciones automáticas sin configuración adicional.
+   - Al mantener tags estándar `vX.Y.Z` y nombres deterministas de APK (`doomie-X.Y.Z-release.apk` / `doomie-X.Y.Z-unsigned.apk`, con soporte retrocompatible en el updater para `hermes-android-*.apk`), quienes prefieran gestionar sus apps open-source desde **Obtainium** pueden añadir la URL del repo `danielbolivar/hermes-android` y recibir actualizaciones automáticas sin configuración adicional.
 
 ### 6.3. Pipeline CI/CD en GitHub Actions
 
 1. **`.github/workflows/ci.yml`** (en cada push a `main` y Pull Request):
    - Runner `ubuntu-latest` con JDK 21 Temurin + `platforms;android-37.1` y `build-tools;37.0.0` (`gradle/actions/setup-gradle@v4` cachea dependencias y build cache).
-   - Ejecuta `./gradlew test :app:assembleDebug --stacktrace` (tests unitarios de `:core:model`, `:core:protocol` con `Ktor MockEngine` y `:core:updater` con `SHA256SUMS.txt` + ETag 304).
-   - Sube el APK debug como **Artifact del workflow** para pruebas rápidas por sideloading.
+   - Ejecuta `./gradlew test lintDebug :app:assembleDebug --stacktrace` (tests unitarios de `:core:model`, `:core:protocol` con `Ktor MockEngine` y `:core:updater` con `SHA256SUMS.txt` + ETag 304).
+   - Sube el APK debug como **Artifact del workflow** (`doomie-debug-apk`) para pruebas rápidas por sideloading.
 
 2. **`.github/workflows/release.yml`** (al publicar un tag `v*.*.*`):
    - Decodifica el keystore desde GitHub Secrets en `$RUNNER_TEMP/release.jks` (borrado automáticamente al terminar el job).
-   - Compila APKs release firmados con **R8/ProGuard** (`arm64-v8a` + `universal`).
-   - Genera `SHA256SUMS.txt` (`sha256sum hermes-android-*.apk > SHA256SUMS.txt`).
-   - Crea la **GitHub Release** con notas de cambio automáticas y adjunta los APKs + `SHA256SUMS.txt` — alimentando de inmediato tanto al **Auto-Actualizador In-App** como a **Obtainium**.
+   - Compila APKs release firmados con **R8/ProGuard**.
+   - Genera `SHA256SUMS.txt` (`sha256sum doomie-*.apk > SHA256SUMS.txt`).
+   - Crea la **GitHub Release** con notas de cambio automáticas y adjunta `doomie-*.apk` + `SHA256SUMS.txt` — alimentando de inmediato tanto al **Auto-Actualizador In-App** como a **Obtainium**.
 
 ---
 

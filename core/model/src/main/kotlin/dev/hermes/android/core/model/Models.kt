@@ -67,6 +67,54 @@ enum class ApprovalChoice(val wireValue: String) {
 }
 
 @Serializable
+enum class ClarifyQuestionKind {
+    SINGLE_CHOICE,
+    MULTI_CHOICE,
+    FREE_TEXT,
+}
+
+@Serializable
+data class ClarifyOption(
+    val id: String,
+    val label: String,
+    val description: String = "",
+)
+
+@Serializable
+data class ClarifyQuestion(
+    val id: String,
+    val prompt: String,
+    val kind: ClarifyQuestionKind = ClarifyQuestionKind.SINGLE_CHOICE,
+    val options: List<ClarifyOption> = emptyList(),
+    val lockedAnswer: String? = null,
+)
+
+@Serializable
+data class ClarifyRequest(
+    val requestId: String,
+    val rpcId: String? = null,
+    val sessionId: String,
+    val questions: List<ClarifyQuestion> = emptyList(),
+)
+
+@Serializable
+enum class SensitivePromptKind {
+    SUDO,
+    SECRET,
+}
+
+@Serializable
+data class SensitivePromptRequest(
+    val requestId: String,
+    val rpcId: String? = null,
+    val sessionId: String,
+    val kind: SensitivePromptKind,
+    val title: String,
+    val prompt: String,
+    val fieldLabel: String = "Secret",
+)
+
+@Serializable
 data class AgentProfile(
     val id: String,
     val displayName: String,
@@ -81,6 +129,16 @@ data class AgentProfile(
     val lastUpdatedLabel: String = "",
     val unreadCount: Int = 0,
     val hasPendingApproval: Boolean = false,
+    val hasAvatar: Boolean = false,
+    val avatarDataUrl: String? = null,
+)
+
+@Serializable
+data class GroupMemberStatus(
+    val agentId: String,
+    val displayName: String,
+    val accentHex: Long = 0xFF46DCA8,
+    val mood: BuddyMood = BuddyMood.IDLE,
 )
 
 @Serializable
@@ -93,6 +151,21 @@ data class GroupRoom(
     val lastUpdatedLabel: String = "",
     val unreadCount: Int = 0,
     val isActive: Boolean = false,
+    val latestSeq: Long = 0L,
+    val authorityEpoch: String? = null,
+    val driverStatus: String = "",
+    val memberStatuses: List<GroupMemberStatus> = emptyList(),
+)
+
+@Serializable
+data class GroupRoomEvent(
+    val seq: Long,
+    val eventId: String,
+    val kind: String,
+    val actor: String,
+    val text: String,
+    val createdAt: String,
+    val mentions: List<String> = emptyList(),
 )
 
 @Serializable
@@ -107,6 +180,23 @@ data class HermesProject(
     val lastUpdatedLabel: String = "",
     val accentHex: Long = 0xFF46DCA8,
     val unreadCount: Int = 0,
+    val path: String = "",
+    val isAuto: Boolean = false,
+    val isNoProject: Boolean = false,
+    val totalTokens: Long = 0L,
+    val totalCostUsd: Double = 0.0,
+)
+
+@Serializable
+data class ProjectSessionSummary(
+    val id: String,
+    val title: String,
+    val preview: String = "",
+    val agentProfileId: String = "default",
+    val lastActiveLabel: String = "",
+    val branch: String = "main",
+    val unreadCount: Int = 0,
+    val isPinned: Boolean = false,
 )
 
 @Serializable
@@ -127,6 +217,17 @@ data class TalkAgentPreference(
 )
 
 @Serializable
+data class ChatAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val isImage: Boolean,
+    val previewUri: String? = null,
+    val stagedServerPath: String? = null,
+)
+
+@Serializable
 data class ChatSession(
     val id: String,
     val kind: HomeItemKind,
@@ -142,6 +243,11 @@ data class ChatSession(
     val activeThinkingText: String = "",
     val activeToolLabel: String? = null,
     val pendingApproval: ApprovalRequest? = null,
+    val lastSeq: Long = 0L,
+    val pendingClarify: ClarifyRequest? = null,
+    val pendingSensitivePrompt: SensitivePromptRequest? = null,
+    val stagedAttachments: List<ChatAttachment> = emptyList(),
+    val groupMembers: List<GroupMemberStatus> = emptyList(),
 )
 
 @Serializable
@@ -174,6 +280,10 @@ data class ChatMessage(
     val toolSteps: List<ToolStep> = emptyList(),
     val resolvedApprovalSummary: String? = null,
     val isStreaming: Boolean = false,
+    val attachments: List<ChatAttachment> = emptyList(),
+    val isSteer: Boolean = false,
+    val senderId: String = "",
+    val seq: Long = 0L,
 )
 
 @Serializable
@@ -188,20 +298,60 @@ data class ApprovalRequest(
     val host: String? = null,
     val risk: RiskLevel = RiskLevel.LOW,
     val choices: List<ApprovalChoice> = listOf(ApprovalChoice.ONCE, ApprovalChoice.SESSION, ApprovalChoice.DENY),
+    val memberId: String? = null,
+    val riskReason: String? = null,
 ) {
     /**
-     * Safety guardrail: when risk == HIGH, NEVER offer "Always" so a quick thumb cannot
-     * rubber-stamp destructive commands permanently.
+     * Safety guardrail: when risk == HIGH, NEVER offer "This session" or "Always" so a quick thumb
+     * cannot rubber-stamp destructive commands. Only "Yes, this once" and "No" are exposed.
      */
     fun effectiveSecondaryChoices(): List<ApprovalChoice> =
-        choices.filter { choice ->
-            when (choice) {
-                ApprovalChoice.ONCE, ApprovalChoice.DENY -> false
-                ApprovalChoice.ALWAYS -> risk != RiskLevel.HIGH
-                ApprovalChoice.SESSION -> true
-            }
+        if (risk == RiskLevel.HIGH) {
+            emptyList()
+        } else {
+            choices.filter { it == ApprovalChoice.SESSION || it == ApprovalChoice.ALWAYS }
         }
 }
+
+@Serializable
+data class SyncWatermark(
+    val sessionId: String,
+    val lastSeq: Long,
+    val replayEpoch: String? = null,
+)
+
+@Serializable
+enum class AuthMode {
+    NONE,
+    SESSION_TOKEN,
+    BASIC_PASSWORD,
+    OAUTH_PKCE,
+}
+
+@Serializable
+data class AuthSession(
+    val serverUrl: String,
+    val mode: AuthMode,
+    val accessToken: String,
+    val refreshToken: String? = null,
+    val providerName: String? = null,
+    val expiresAtEpochSec: Long? = null,
+)
+
+@Serializable
+enum class PhoneCapabilityKind {
+    ALARMS,
+    TIMERS,
+    REMINDERS,
+    CALENDAR_QUERY,
+}
+
+@Serializable
+data class PhoneCapabilityConfig(
+    val enabledCapabilities: Set<PhoneCapabilityKind> = emptySet(),
+    val deviceId: String = "",
+    val pairedInstallId: String = "",
+)
 
 @Serializable
 sealed interface ConnectionState {

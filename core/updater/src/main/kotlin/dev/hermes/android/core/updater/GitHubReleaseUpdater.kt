@@ -38,7 +38,7 @@ class GitHubReleaseUpdater(
     ): UpdateCheckResult = runCatching {
         val response = client.get("https://api.github.com/repos/$owner/$repo/releases/latest") {
             header(HttpHeaders.Accept, "application/vnd.github+json")
-            header(HttpHeaders.UserAgent, "hermes-android/$currentVersionName")
+            header(HttpHeaders.UserAgent, "doomie-android/$currentVersionName")
             if (!previousEtag.isNullOrBlank()) {
                 header(HttpHeaders.IfNoneMatch, previousEtag)
             }
@@ -59,12 +59,7 @@ class GitHubReleaseUpdater(
             return UpdateCheckResult.UpToDate(etag)
         }
 
-        val apkAssets = dto.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
-        val signedApks = apkAssets.filterNot { it.name.contains("unsigned", ignoreCase = true) }
-        val candidates = signedApks.ifEmpty { apkAssets }
-        val apkAsset = candidates.firstOrNull { it.name.contains("arm64", ignoreCase = true) }
-            ?: candidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) }
-            ?: candidates.firstOrNull()
+        val apkAsset = selectApkAsset(dto.assets)
             ?: return UpdateCheckResult.Failed("No APK asset found in ${dto.tagName}")
 
         val sumsAsset = dto.assets.firstOrNull {
@@ -151,5 +146,21 @@ class GitHubReleaseUpdater(
     companion object {
         const val DEFAULT_REPO_OWNER = "danielbolivar"
         const val DEFAULT_REPO_NAME = "hermes-android"
+
+        internal fun selectApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
+            val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+            val signedApks = apkAssets.filterNot { it.name.contains("unsigned", ignoreCase = true) }
+            val candidates = signedApks.ifEmpty { apkAssets }
+            val isArm64: (String) -> Boolean = { name ->
+                name.contains("arm64-v8a", ignoreCase = true) || name.contains("arm64", ignoreCase = true)
+            }
+            return candidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) && isArm64(it.name) }
+                ?: candidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) && isArm64(it.name) }
+                ?: candidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) && it.name.contains("release", ignoreCase = true) }
+                ?: candidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) }
+                ?: candidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) }
+                ?: candidates.firstOrNull { isArm64(it.name) }
+                ?: candidates.firstOrNull()
+        }
     }
 }

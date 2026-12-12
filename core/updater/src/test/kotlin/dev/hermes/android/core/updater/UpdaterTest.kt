@@ -12,6 +12,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class UpdaterTest {
 
@@ -28,20 +29,20 @@ class UpdaterTest {
 
     @Test
     fun `parses SHA256SUMS and verifies file checksum`() {
-        val tempFile = File.createTempFile("hermes-test", ".apk")
+        val tempFile = File.createTempFile("doomie-test", ".apk")
         try {
-            val bytes = "hermes-android-release-binary".toByteArray()
+            val bytes = "doomie-release-binary".toByteArray()
             tempFile.writeBytes(bytes)
             val expectedHash = Sha256Verifier.sha256Hex(bytes)
 
             val sumsText = """
                 # Release checksums
-                $expectedHash  hermes-android-v0.2.0-arm64.apk
+                $expectedHash  doomie-v0.2.0-arm64-v8a.apk
                 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *dist/hermes-android-v0.2.0-universal.apk
             """.trimIndent()
 
             val parsed = Sha256Verifier.parseSha256Sums(sumsText)
-            assertEquals(expectedHash, parsed["hermes-android-v0.2.0-arm64.apk"])
+            assertEquals(expectedHash, parsed["doomie-v0.2.0-arm64-v8a.apk"])
             assertEquals(
                 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                 parsed["hermes-android-v0.2.0-universal.apk"],
@@ -55,10 +56,11 @@ class UpdaterTest {
     }
 
     @Test
-    fun `handles GitHub 304 Not Modified and newer release with ETag`() = runTest {
+    fun `handles GitHub 304 Not Modified and newer release with ETag and Doomie User-Agent`() = runTest {
         var callCount = 0
         val engine = MockEngine { req ->
             callCount++
+            assertEquals("doomie-android/0.1.0", req.headers[HttpHeaders.UserAgent])
             if (req.headers[HttpHeaders.IfNoneMatch] == "\"etag-123\"") {
                 respond(
                     content = "",
@@ -70,13 +72,18 @@ class UpdaterTest {
                     content = """
                         {
                           "tag_name": "v0.2.0",
-                          "name": "Hermes Android 0.2.0",
+                          "name": "Doomie 0.2.0",
                           "body": "- Faster voice barge-in\n- Pin chats and default Talk agent",
                           "html_url": "https://github.com/danielbolivar/hermes-android/releases/tag/v0.2.0",
                           "assets": [
                             {
-                              "name": "hermes-android-v0.2.0-arm64.apk",
-                              "browser_download_url": "https://example.invalid/hermes.apk",
+                              "name": "doomie-v0.2.0-unsigned.apk",
+                              "browser_download_url": "https://example.invalid/unsigned.apk",
+                              "size": 100000
+                            },
+                            {
+                              "name": "doomie-v0.2.0-arm64-v8a.apk",
+                              "browser_download_url": "https://example.invalid/doomie.apk",
                               "size": 123456
                             },
                             {
@@ -102,7 +109,7 @@ class UpdaterTest {
         assertTrue(first is UpdateCheckResult.UpdateAvailable)
         val release = (first as UpdateCheckResult.UpdateAvailable).release
         assertEquals("v0.2.0", release.versionTag)
-        assertEquals("hermes-android-v0.2.0-arm64.apk", release.apkAssetName)
+        assertEquals("doomie-v0.2.0-arm64-v8a.apk", release.apkAssetName)
         assertEquals(2, release.changelogNotes.size)
 
         val cached = updater.checkLatestRelease(
@@ -114,37 +121,41 @@ class UpdaterTest {
     }
 
     @Test
-    fun `matches release workflow naming hermes-android-v0_1_1_apk and compares 0_1_0 vs v0_1_1`() = runTest {
-        val engine = MockEngine { _ ->
-            respond(
-                content = """
-                    {
-                      "tag_name": "v0.1.1",
-                      "name": "v0.1.1",
-                      "body": "- Added FOSS QR scanner\n- Added Room offline cache",
-                      "html_url": "https://github.com/danielbolivar/hermes-android/releases/tag/v0.1.1",
-                      "assets": [
+    fun `matches both doomie release naming and legacy hermes-android apk naming`() = runTest {
+        val engine = MockEngine { req ->
+            when {
+                req.url.encodedPath.endsWith("/releases/latest") -> respond(
+                    content = """
                         {
-                          "name": "hermes-android-v0.1.1-unsigned.apk",
-                          "browser_download_url": "https://example.invalid/unsigned.apk",
-                          "size": 1000
-                        },
-                        {
-                          "name": "hermes-android-v0.1.1.apk",
-                          "browser_download_url": "https://example.invalid/hermes-android-v0.1.1.apk",
-                          "size": 9500000
-                        },
-                        {
-                          "name": "SHA256SUMS.txt",
-                          "browser_download_url": "https://example.invalid/SHA256SUMS.txt",
-                          "size": 100
+                          "tag_name": "v0.1.1",
+                          "name": "v0.1.1",
+                          "body": "- Added FOSS QR scanner\n- Added Room offline cache",
+                          "html_url": "https://github.com/danielbolivar/hermes-android/releases/tag/v0.1.1",
+                          "assets": [
+                            {
+                              "name": "hermes-android-v0.1.1-unsigned.apk",
+                              "browser_download_url": "https://example.invalid/unsigned.apk",
+                              "size": 1000
+                            },
+                            {
+                              "name": "hermes-android-v0.1.1.apk",
+                              "browser_download_url": "https://example.invalid/hermes-android-v0.1.1.apk",
+                              "size": 9500000
+                            },
+                            {
+                              "name": "SHA256SUMS.txt",
+                              "browser_download_url": "https://example.invalid/SHA256SUMS.txt",
+                              "size": 100
+                            }
+                          ]
                         }
-                      ]
-                    }
-                """.trimIndent(),
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-            )
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+
+                else -> respond("{}", HttpStatusCode.NotFound)
+            }
         }
 
         val updater = GitHubReleaseUpdater(engine = engine)
@@ -157,5 +168,60 @@ class UpdaterTest {
 
         val same = updater.checkLatestRelease(currentVersionName = "0.1.1")
         assertTrue(same is UpdateCheckResult.UpToDate)
+
+        // Verify Doomie release asset priority: arm64 > release > doomie > hermes-android > signed
+        val selectedRelease = GitHubReleaseUpdater.selectApkAsset(
+            listOf(
+                GitHubReleaseAssetDto("doomie-0.2.0-unsigned.apk", "https://example.invalid/u.apk"),
+                GitHubReleaseAssetDto("hermes-android-0.2.0.apk", "https://example.invalid/h.apk"),
+                GitHubReleaseAssetDto("doomie-0.2.0-release.apk", "https://example.invalid/r.apk"),
+            ),
+        )
+        assertEquals("doomie-0.2.0-release.apk", selectedRelease?.name)
+    }
+
+    @Test
+    fun `downloads and verifies doomie release apk against SHA256SUMS`() = runTest {
+        val apkBytes = "doomie-signed-apk-payload".toByteArray()
+        val expectedSha = Sha256Verifier.sha256Hex(apkBytes)
+        val engine = MockEngine { req ->
+            when {
+                req.url.encodedPath.endsWith("/SHA256SUMS.txt") -> respond(
+                    content = "$expectedSha  doomie-0.2.0-release.apk\n",
+                    status = HttpStatusCode.OK,
+                )
+
+                req.url.encodedPath.endsWith("/doomie-0.2.0-release.apk") -> respond(
+                    content = apkBytes,
+                    status = HttpStatusCode.OK,
+                )
+
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+        val tempDir = createTempDirectory("updater-dl-test").toFile()
+        try {
+            val release = ReleaseInfo(
+                versionTag = "v0.2.0",
+                title = "Doomie 0.2.0",
+                changelogNotes = listOf("Release"),
+                apkAssetName = "doomie-0.2.0-release.apk",
+                apkDownloadUrl = "https://example.invalid/doomie-0.2.0-release.apk",
+                apkSizeBytes = apkBytes.size.toLong(),
+                checksumsUrl = "https://example.invalid/SHA256SUMS.txt",
+                expectedSha256FromApi = null,
+                releaseHtmlUrl = "https://github.com/danielbolivar/hermes-android/releases/tag/v0.2.0",
+                etag = null,
+            )
+            val result = updater.downloadAndVerify(release, tempDir) {}
+            assertTrue(result.isSuccess)
+            val (file, sha) = result.getOrThrow()
+            assertTrue(file.exists())
+            assertEquals(expectedSha, sha)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

@@ -7,6 +7,7 @@
 -keep,includedescriptorclasses class dev.hermes.android.core.protocol.**$$serializer { *; }
 -keep,includedescriptorclasses class dev.hermes.android.core.database.**$$serializer { *; }
 -keep,includedescriptorclasses class dev.hermes.android.core.updater.**$$serializer { *; }
+-keep class dev.hermes.android.security.**$$serializer { *; }
 -keepclassmembers class dev.hermes.android.** {
     *** Companion;
 }
@@ -36,3 +37,23 @@
 -keep class androidx.camera.** { *; }
 -keep class com.google.zxing.** { *; }
 -dontwarn com.google.zxing.**
+
+# ==========================================
+# Google Tink & Android Keystore
+# ==========================================
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.crypto.tink.**
+-dontwarn java.lang.ClassValue
+
+# ==========================================
+# Jetpack Glance, WorkManager, UnifiedPush & Coil
+# ==========================================
+-keep class androidx.glance.** { *; }
+-keep class * extends androidx.glance.appwidget.GlanceAppWidget
+-keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver
+-keep class * extends androidx.work.CoroutineWorker { *; }
+-keep class * extends androidx.work.Worker { *; }
+-keep class org.unifiedpush.android.** { *; }
+-dontwarn org.unifiedpush.android.**
+-keep class coil3.** { *; }
+-dontwarn coil3.**

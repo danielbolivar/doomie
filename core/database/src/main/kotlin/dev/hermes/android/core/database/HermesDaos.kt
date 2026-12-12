@@ -79,3 +79,21 @@ interface PinnedEntryDao {
     @Query("DELETE FROM pinned_entries")
     suspend fun clearAll()
 }
+
+@Dao
+interface WatermarkDao {
+    @Query("SELECT * FROM sync_watermarks")
+    suspend fun getAll(): List<SyncWatermarkEntity>
+
+    @Query("SELECT * FROM sync_watermarks WHERE sessionId = :sessionId LIMIT 1")
+    suspend fun getBySessionId(sessionId: String): SyncWatermarkEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SyncWatermarkEntity)
+
+    @Query("DELETE FROM sync_watermarks WHERE sessionId = :sessionId")
+    suspend fun deleteBySessionId(sessionId: String)
+
+    @Query("DELETE FROM sync_watermarks")
+    suspend fun clearAll()
+}

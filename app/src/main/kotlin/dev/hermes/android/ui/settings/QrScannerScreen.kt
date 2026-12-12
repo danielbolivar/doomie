@@ -2,6 +2,7 @@ package dev.hermes.android.ui.settings
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -121,10 +123,13 @@ fun QrScannerScreen(
         }
     }
 
+    BackHandler(onBack = onCancel)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MidnightBg),
+            .background(MidnightBg)
+            .testTag("qr_scanner_screen"),
     ) {
         if (!hasCameraPermission) {
             CameraPermissionFallback(
@@ -259,6 +264,7 @@ fun QrScannerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
+                    .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 20.dp)
                     .clip(RoundedCornerShape(20.dp))
@@ -303,6 +309,8 @@ private fun CameraPermissionFallback(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

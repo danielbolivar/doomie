@@ -1,102 +1,313 @@
 package dev.hermes.android.data
 
 import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import dev.hermes.android.BuildConfig
+import dev.hermes.android.audio.AndroidAudioInputSource
+import dev.hermes.android.audio.AndroidAudioOutputSink
+import dev.hermes.android.audio.GatewayVoiceStreamTransport
+import dev.hermes.android.audio.VoiceEngineState
+import dev.hermes.android.audio.VoicePhase
+import dev.hermes.android.audio.VoiceStreamEngine
+import dev.hermes.android.capabilities.HttpDeviceConnectorClient
+import dev.hermes.android.capabilities.PhoneCapabilitiesBridge
 import dev.hermes.android.core.database.HermesLocalCache
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ApprovalChoice
+import dev.hermes.android.core.model.AuthMode
+import dev.hermes.android.core.model.AuthSession
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.GroupMemberStatus
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
 import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.PinnedEntry
+import dev.hermes.android.core.model.ProjectSessionSummary
+import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.ToolStep
+import dev.hermes.android.core.protocol.AuthProviderDto
 import dev.hermes.android.core.protocol.HermesGatewayClient
 import dev.hermes.android.core.protocol.HermesGatewayEvent
 import dev.hermes.android.core.protocol.HermesHttpClient
+import dev.hermes.android.core.protocol.ResumedMessageDto
+import dev.hermes.android.core.protocol.TokenProvider
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateCheckResult
 import dev.hermes.android.core.updater.UpdateDownloadState
+import dev.hermes.android.security.ConnectorKeyBundle
+import dev.hermes.android.security.PkceAuthManager
+import dev.hermes.android.security.TinkTokenVault
+import dev.hermes.android.security.TokenVault
+import dev.hermes.android.security.VaultTokenProvider
+import dev.hermes.android.widget.DoomieTalkWidget
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.File
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import org.unifiedpush.android.connector.UnifiedPush
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class ConnectProgressStep(
+    val id: String,
+    val label: String,
+    val isDone: Boolean = false,
+    val isActive: Boolean = false,
+    val error: String? = null,
+)
+
+data class DiscoveredServer(
+    val name: String,
+    val host: String,
+    val port: Int,
+    val url: String,
+    val kindLabel: String,
+)
+
+interface LanServerDiscovery {
+    fun start(onDiscovered: (DiscoveredServer) -> Unit)
+    fun stop()
+}
+
+class AndroidNsdLanDiscovery(
+    private val context: Context,
+) : LanServerDiscovery {
+    private val nsdManager: NsdManager? by lazy {
+        runCatching { context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
+    }
+    private val activeListeners = mutableListOf<NsdManager.DiscoveryListener>()
+    private val started = AtomicBoolean(false)
+
+    override fun start(onDiscovered: (DiscoveredServer) -> Unit) {
+        val manager = nsdManager ?: return
+        if (!started.compareAndSet(false, true)) return
+
+        listOf("_hermes._tcp.", "_http._tcp.").forEach { serviceType ->
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) = Unit
+                override fun onDiscoveryStopped(serviceType: String) = Unit
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    runCatching { manager.stopServiceDiscovery(this) }
+                }
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    runCatching { manager.stopServiceDiscovery(this) }
+                }
+
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    val isHermesType = serviceType == "_hermes._tcp."
+                    val nameLower = serviceInfo.serviceName.orEmpty().lowercase()
+                    if (!isHermesType && !nameLower.contains("hermes") && !nameLower.contains("doomie")) {
+                        return
+                    }
+                    resolveDiscoveredService(manager, serviceInfo, onDiscovered)
+                }
+            }
+            val registered = runCatching {
+                manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+            }.isSuccess
+            if (registered) {
+                synchronized(activeListeners) { activeListeners += listener }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveDiscoveredService(
+        manager: NsdManager,
+        serviceInfo: NsdServiceInfo,
+        onDiscovered: (DiscoveredServer) -> Unit,
+    ) {
+        runCatching {
+            manager.resolveService(
+                serviceInfo,
+                object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+
+                    override fun onServiceResolved(resolved: NsdServiceInfo) {
+                        val hostAddress = resolved.host?.hostAddress?.takeIf { it.isNotBlank() } ?: return
+                        val port = resolved.port.takeIf { it > 0 } ?: 9120
+                        val attrs = runCatching { resolved.attributes }.getOrDefault(emptyMap())
+                        val tlsAttr = attrs["tls"]?.toString(StandardCharsets.UTF_8)
+                        val schemeAttr = attrs["scheme"]?.toString(StandardCharsets.UTF_8)
+                        val isTailscale = hostAddress.startsWith("100.") || hostAddress.endsWith(".ts.net", ignoreCase = true)
+                        val scheme = when {
+                            schemeAttr == "https" || schemeAttr == "http" -> schemeAttr
+                            tlsAttr == "1" || tlsAttr.equals("true", ignoreCase = true) -> "https"
+                            isTailscale || port == 443 -> "https"
+                            else -> "http"
+                        }
+                        val formattedHost = if (hostAddress.contains(':') && !hostAddress.startsWith("[")) {
+                            "[$hostAddress]"
+                        } else {
+                            hostAddress
+                        }
+                        val url = "$scheme://$formattedHost:$port"
+                        onDiscovered(
+                            DiscoveredServer(
+                                name = resolved.serviceName.orEmpty().ifBlank { "Hermes Gateway" },
+                                host = hostAddress,
+                                port = port,
+                                url = url,
+                                kindLabel = if (isTailscale) "Tailscale" else "Wi-Fi",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    override fun stop() {
+        started.set(false)
+        val manager = nsdManager ?: return
+        val copy = synchronized(activeListeners) {
+            val list = activeListeners.toList()
+            activeListeners.clear()
+            list
+        }
+        copy.forEach { listener ->
+            runCatching { manager.stopServiceDiscovery(listener) }
+        }
+    }
+}
 
 data class AppUiState(
+    val isHydrated: Boolean = false,
     val settings: StoredSettings = StoredSettings(),
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val connectionTestStatus: String? = null,
-    val agents: List<AgentProfile> = DemoFixtures.agents,
-    val groups: List<GroupRoom> = DemoFixtures.groups,
-    val projects: List<HermesProject> = DemoFixtures.projects,
-    val sessions: Map<String, ChatSession> = DemoFixtures.initialSessions(),
+    val isConnectingFlow: Boolean = false,
+    val connectSteps: List<ConnectProgressStep> = emptyList(),
+    val discoveredServers: List<DiscoveredServer> = emptyList(),
+    val authProviders: List<AuthProviderDto> = emptyList(),
+    val connectorAvailable: Boolean = false,
+    val agents: List<AgentProfile> = emptyList(),
+    val groups: List<GroupRoom> = emptyList(),
+    val projects: List<HermesProject> = emptyList(),
+    val projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
+    val sessions: Map<String, ChatSession> = emptyMap(),
+    val voiceState: VoiceEngineState = VoiceEngineState(),
+    val isVoiceMuted: Boolean = false,
+    val isLiveSttPreferred: Boolean = true,
+    val activeVoiceAgentId: String? = null,
     val availableUpdate: ReleaseInfo? = null,
     val updateStatusMessage: String? = null,
     val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    val toastMessage: String? = null,
 ) {
+    val isOfflineBannerVisible: Boolean
+        get() = isHydrated && settings.serverUrl.isNotBlank() && connectionState !is ConnectionState.Connected
+
     val defaultTalkAgent: AgentProfile
         get() = agents.firstOrNull { it.id == settings.defaultTalkAgentId }
             ?: agents.firstOrNull()
-            ?: AgentProfile(id = "hermes", displayName = "Hermes")
+            ?: AgentProfile(
+                id = settings.defaultTalkAgentId.ifBlank { "doomie" },
+                displayName = settings.defaultTalkAgentName.ifBlank { "Doomie" },
+            )
 
     fun buildHomeItems(): List<HomeListItem> {
         val pinned = settings.pinnedKeys
         val agentItems = agents.map { a ->
             val key = PinnedEntry.keyFor(HomeItemKind.AGENT, a.id)
+            val live = sessions[key]
+            val hasPending = a.hasPendingApproval ||
+                live?.pendingApproval != null ||
+                live?.pendingClarify != null ||
+                live?.pendingSensitivePrompt != null
+            val effectiveMood = when {
+                hasPending -> BuddyMood.WAITING_APPROVAL
+                live != null && live.activeMood != BuddyMood.IDLE -> live.activeMood
+                else -> a.mood
+            }
+            val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.AGENT,
                 targetId = a.id,
                 title = a.displayName,
-                preview = a.lastPreview,
+                preview = livePreview ?: a.lastPreview,
                 timestampLabel = a.lastUpdatedLabel,
                 unreadCount = a.unreadCount,
                 isPinned = key in pinned,
-                hasPendingApproval = a.hasPendingApproval,
-                mood = a.mood,
+                hasPendingApproval = hasPending,
+                mood = effectiveMood,
                 accentHex = a.accentHex,
             )
         }
         val groupItems = groups.map { g ->
             val key = PinnedEntry.keyFor(HomeItemKind.GROUP, g.id)
+            val live = sessions[key]
             val firstColor = agents.firstOrNull { it.id == g.memberIds.getOrNull(0) }?.accentHex ?: 0xFF46DCA8
             val secondColor = agents.firstOrNull { it.id == g.memberIds.getOrNull(1) }?.accentHex ?: 0xFF60A5FA
+            val hasApproval = live?.pendingApproval != null ||
+                live?.pendingClarify != null ||
+                live?.pendingSensitivePrompt != null ||
+                g.memberStatuses.any { it.mood == BuddyMood.WAITING_APPROVAL }
+            val effectiveMood = when {
+                hasApproval -> BuddyMood.WAITING_APPROVAL
+                g.isActive || live?.isStreaming == true -> BuddyMood.SPEAKING
+                else -> BuddyMood.IDLE
+            }
+            val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.GROUP,
                 targetId = g.id,
                 title = g.name,
-                preview = g.lastPreview,
+                preview = livePreview ?: g.lastPreview,
                 timestampLabel = g.lastUpdatedLabel,
                 badgeText = "${g.memberIds.size} agents",
                 unreadCount = g.unreadCount,
                 isPinned = key in pinned,
+                hasPendingApproval = hasApproval,
+                mood = effectiveMood,
                 accentHex = firstColor,
                 secondaryAccentHex = secondColor,
             )
         }
         val projectItems = projects.map { p ->
             val key = PinnedEntry.keyFor(HomeItemKind.PROJECT, p.id)
+            val preview = if (p.sessionCount > 0) {
+                val suffix = p.lastPreview.takeIf { it.isNotBlank() } ?: "Workspace"
+                "${p.sessionCount} chats · $suffix"
+            } else {
+                p.lastPreview
+            }
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.PROJECT,
                 targetId = p.id,
                 title = p.label,
-                preview = p.lastPreview,
+                preview = preview,
                 timestampLabel = p.lastUpdatedLabel,
                 badgeText = p.branch,
                 unreadCount = p.unreadCount,
@@ -110,59 +321,83 @@ data class AppUiState(
 
 class HermesRepository(
     private val context: Context,
+    private val prefs: PreferencesStore = PreferencesStore(context),
+    private val localCache: HermesLocalCache = HermesLocalCache(context),
+    private val tokenVault: TokenVault = TinkTokenVault(context),
+    httpClient: HermesHttpClient? = null,
+    pkceAuthManager: PkceAuthManager? = null,
+    gateway: HermesGatewayClient? = null,
+    voiceEngine: VoiceStreamEngine? = null,
+    capabilitiesBridge: PhoneCapabilitiesBridge? = null,
+    private val updater: GitHubReleaseUpdater = GitHubReleaseUpdater(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val lanDiscovery: LanServerDiscovery = AndroidNsdLanDiscovery(context),
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val prefs = PreferencesStore(context)
-    private val localCache = HermesLocalCache(context)
-    private val httpClient = HermesHttpClient()
-    private val gateway = HermesGatewayClient(httpClient = httpClient, appVersion = BuildConfig.VERSION_NAME)
-    private val updater = GitHubReleaseUpdater()
+    private lateinit var resolvedPkceAuthManager: PkceAuthManager
 
+    private val httpClient: HermesHttpClient = httpClient ?: HermesHttpClient(
+        tokenProvider = VaultTokenProvider(tokenVault) {
+            if (::resolvedPkceAuthManager.isInitialized) resolvedPkceAuthManager else null
+        },
+    )
+
+    private val pkceAuthManager: PkceAuthManager = (pkceAuthManager ?: PkceAuthManager(this.httpClient, tokenVault))
+        .also { resolvedPkceAuthManager = it }
+
+    private val gateway: HermesGatewayClient = gateway ?: HermesGatewayClient(
+        httpClient = this.httpClient,
+        appVersion = BuildConfig.VERSION_NAME,
+        tokenProvider = VaultTokenProvider(tokenVault) { this.pkceAuthManager },
+    )
+
+    private val voiceEngine: VoiceStreamEngine = voiceEngine ?: VoiceStreamEngine(
+        audioInput = AndroidAudioInputSource(),
+        audioOutput = AndroidAudioOutputSink(context),
+        transport = GatewayVoiceStreamTransport(
+            httpClient = this.httpClient,
+            gatewayClient = this.gateway,
+            tokenProvider = VaultTokenProvider(tokenVault) { this.pkceAuthManager },
+        ),
+    )
+
+    private val capabilitiesBridge: PhoneCapabilitiesBridge = capabilitiesBridge ?: PhoneCapabilitiesBridge(
+        context = context,
+        preferencesStore = prefs,
+        tokenVault = tokenVault,
+        connectorClient = HttpDeviceConnectorClient(this.httpClient),
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ttsDispatcher = ioDispatcher.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
-    private var demoStreamJob: Job? = null
+    private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
+
+    @Volatile
     private var lastConnectedServerUrl: String? = null
 
-    init {
-        // Hydrate offline Room cache immediately on cold start
-        scope.launch(Dispatchers.IO) {
-            val initialPrefs = prefs.settingsFlow.first()
-            lastConnectedServerUrl = initialPrefs.serverUrl
-            val snapshot = runCatching { localCache.loadSnapshot() }.getOrNull()
+    @Volatile
+    private var activeVoiceSpeakSessionId: String? = null
 
-            if (snapshot != null && !snapshot.isEmpty) {
-                val mergedPins = snapshot.pinnedKeys.ifEmpty { initialPrefs.pinnedKeys }
-                _state.update { st ->
-                    st.copy(
-                        settings = initialPrefs.copy(pinnedKeys = mergedPins),
-                        agents = snapshot.agents.ifEmpty { if (initialPrefs.demoMode) DemoFixtures.agents else emptyList() },
-                        groups = snapshot.groups,
-                        projects = snapshot.projects,
-                        sessions = snapshot.sessions.ifEmpty {
-                            if (initialPrefs.demoMode) DemoFixtures.initialSessions() else emptyMap()
-                        },
-                    )
-                }
-            } else if (initialPrefs.demoMode) {
-                // Seed Room cache on first Demo Mode launch so edits/messages survive restarts
-                runCatching {
-                    localCache.replaceCatalog(DemoFixtures.agents, DemoFixtures.groups, DemoFixtures.projects)
-                    localCache.saveAllSessions(DemoFixtures.initialSessions())
-                    localCache.replacePinnedKeys(initialPrefs.pinnedKeys)
-                }
-            } else {
-                _state.update { st ->
-                    st.copy(
-                        settings = initialPrefs,
-                        agents = emptyList(),
-                        groups = emptyList(),
-                        projects = emptyList(),
-                        sessions = emptyMap(),
-                    )
-                }
-            }
-        }
+    @Volatile
+    private var activeVoiceSubmitJob: Job? = null
+
+    init {
+        this.gateway.configureSyncHooks(
+            watermarkProvider = { runCatching { localCache.getWatermarksMap() }.getOrDefault(emptyMap()) },
+            cachedReplayEpochProvider = { runCatching { localCache.getCachedReplayEpoch() }.getOrNull() },
+            onReplayEpochChanged = { _ -> runCatching { localCache.clearWatermarks() } },
+            onWatermarkUpdated = { sessionId, seq, replayEpoch ->
+                runCatching { localCache.updateWatermark(sessionId, seq, replayEpoch) }
+            },
+            onReconnectRehydrate = { _ ->
+                refreshCatalogInternal()
+            },
+        )
 
         scope.launch {
             prefs.settingsFlow.collect { stored ->
@@ -170,64 +405,105 @@ class HermesRepository(
             }
         }
         scope.launch {
-            gateway.connectionState.collect { conn ->
+            this@HermesRepository.gateway.connectionState.collect { conn ->
                 _state.update { it.copy(connectionState = conn) }
             }
         }
         scope.launch {
-            gateway.events.collect(::handleGatewayEvent)
+            this@HermesRepository.gateway.events.collect(::handleGatewayEvent)
+        }
+        scope.launch {
+            this@HermesRepository.voiceEngine.state.collect { vState ->
+                _state.update { it.copy(voiceState = vState) }
+            }
+        }
+
+        // Hydrate Room + TokenVault + DataStore on init, then auto-reconnect & check updates if paired
+        scope.launch(ioDispatcher) {
+            runCatching { prefs.stripLegacyKeys() }
+            val authSession = runCatching { tokenVault.getAuthSession() }.getOrNull()
+            val snapshot = runCatching { localCache.loadSnapshot() }.getOrNull()
+            val initialPrefs = runCatching { prefs.settingsFlow.first() }.getOrDefault(StoredSettings())
+            lastConnectedServerUrl = lastConnectedServerUrl ?: initialPrefs.serverUrl.takeIf { it.isNotBlank() }
+
+            val hydratedSessions = snapshot?.sessions.orEmpty()
+            hydratedSessions.values.forEach { s ->
+                this@HermesRepository.gateway.trackSession(s.id, s.agentProfileId)
+            }
+
+            _state.update { st ->
+                val currentSettings = if (st.settings != StoredSettings()) st.settings else initialPrefs
+                val mergedPins = snapshot?.pinnedKeys?.ifEmpty { currentSettings.pinnedKeys } ?: currentSettings.pinnedKeys
+                st.copy(
+                    isHydrated = true,
+                    settings = currentSettings.copy(pinnedKeys = mergedPins),
+                    agents = if (st.agents.isNotEmpty()) st.agents else snapshot?.agents.orEmpty(),
+                    groups = if (st.groups.isNotEmpty()) st.groups else snapshot?.groups.orEmpty(),
+                    projects = if (st.projects.isNotEmpty()) st.projects else snapshot?.projects.orEmpty(),
+                    sessions = if (st.sessions.isNotEmpty()) st.sessions else hydratedSessions,
+                )
+            }
+
+            if (initialPrefs.serverUrl.isNotBlank()) {
+                val effectiveToken = authSession?.accessToken?.takeIf { it.isNotBlank() }
+                silentConnectInternal(
+                    serverUrl = initialPrefs.serverUrl,
+                    bearerToken = effectiveToken,
+                )
+                checkForUpdatesInternal(force = false)
+            }
         }
     }
 
-    fun togglePin(itemKey: String) {
-        scope.launch(Dispatchers.IO) {
-            val wasPinned = itemKey in _state.value.settings.pinnedKeys
-            prefs.togglePin(itemKey)
-            runCatching { localCache.setPinned(itemKey, !wasPinned) }
-        }
-    }
+    // -------------------------------------------------------------------------
+    // LAN / Tailscale Discovery
+    // -------------------------------------------------------------------------
 
-    fun setDefaultTalkAgent(agentId: String) {
-        scope.launch { prefs.setDefaultTalkAgent(agentId) }
-    }
-
-    fun setDemoMode(enabled: Boolean) {
-        scope.launch(Dispatchers.IO) {
-            prefs.setDemoMode(enabled)
-            if (enabled) {
-                gateway.disconnect()
-                val demoSessions = DemoFixtures.initialSessions()
-                runCatching {
-                    localCache.replaceCatalog(DemoFixtures.agents, DemoFixtures.groups, DemoFixtures.projects)
-                    localCache.saveAllSessions(demoSessions)
-                }
-                _state.update {
-                    it.copy(
-                        agents = DemoFixtures.agents,
-                        groups = DemoFixtures.groups,
-                        projects = DemoFixtures.projects,
-                        sessions = demoSessions,
-                        connectionTestStatus = "Demo Mode active",
-                    )
+    fun startLanDiscovery() {
+        runCatching {
+            lanDiscovery.start { server ->
+                _state.update { st ->
+                    val filtered = st.discoveredServers.filterNot { it.url.equals(server.url, ignoreCase = true) }
+                    st.copy(discoveredServers = filtered + server)
                 }
             }
         }
     }
 
-    fun testConnection(serverUrl: String, bearerToken: String) {
-        scope.launch(Dispatchers.IO) {
-            prefs.saveConnection(serverUrl, bearerToken)
-            _state.update { it.copy(connectionTestStatus = "Checking /api/health...") }
+    fun stopLanDiscovery() {
+        runCatching { lanDiscovery.stop() }
+    }
+
+    // -------------------------------------------------------------------------
+    // Connect & Auth
+    // -------------------------------------------------------------------------
+
+    fun inspectServer(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val cleanUrl = HermesHttpClient.normalizeBaseUrl(trimmed)
+            _state.update { it.copy(connectionTestStatus = "Checking $cleanUrl/api/health...") }
             runCatching {
-                val health = httpClient.fetchHealth(serverUrl)
-                val providers = runCatching { httpClient.fetchAuthProviders(serverUrl).providers }
+                val health = httpClient.fetchHealth(cleanUrl)
+                val providers = runCatching { httpClient.fetchAuthProviders(cleanUrl).providers }
                     .getOrDefault(emptyList())
-                val providerSummary = providers.joinToString(", ") { it.displayName }
-                    .ifBlank { "Session token" }
+                val connectorOk = runCatching { httpClient.fetchConnectorSetup(cleanUrl) }.isSuccess
                 val version = health.displayVersion.ifBlank { health.version.ifBlank { "1.0.x" } }
-                "Reachable: Hermes $version (Auth: $providerSummary)"
-            }.onSuccess { msg ->
-                _state.update { it.copy(connectionTestStatus = msg) }
+                val providerSummary = providers.joinToString(", ") { it.displayName }
+                    .ifBlank { if (health.authRequired) "Session token" else "Open" }
+                Triple(providers, connectorOk, "Reachable: Hermes $version ($providerSummary)")
+            }.onSuccess { (providers, connectorOk, message) ->
+                _state.update {
+                    it.copy(
+                        authProviders = providers,
+                        connectorAvailable = connectorOk,
+                        connectionTestStatus = message,
+                    )
+                }
             }.onFailure { err ->
                 _state.update {
                     it.copy(connectionTestStatus = "Could not reach server: ${err.message ?: "network error"}")
@@ -236,125 +512,757 @@ class HermesRepository(
         }
     }
 
-    fun connectLive(serverUrl: String, bearerToken: String) {
-        scope.launch(Dispatchers.IO) {
-            val normalizedNew = HermesHttpClient.normalizeBaseUrl(serverUrl)
-            val normalizedPrev = lastConnectedServerUrl?.let { HermesHttpClient.normalizeBaseUrl(it) }
-            val switchedServer = normalizedPrev != null && !normalizedPrev.equals(normalizedNew, ignoreCase = true)
+    fun connectWithToken(url: String, token: String) {
+        val trimmedUrl = url.trim()
+        val trimmedToken = token.trim()
+        if (trimmedUrl.isEmpty()) {
+            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val cleanUrl = HermesHttpClient.normalizeBaseUrl(trimmedUrl)
+            beginConnectSteps("Server responds", "Signed in", "Catalog synced")
+            runCatching {
+                httpClient.fetchHealth(cleanUrl)
+                markConnectStepDone(stepIndex = 0)
 
-            prefs.saveConnection(normalizedNew, bearerToken)
-            prefs.setDemoMode(false)
-            if (switchedServer) {
-                runCatching { localCache.clearForServerSwitch() }
-                _state.update {
-                    it.copy(
-                        agents = emptyList(),
-                        groups = emptyList(),
-                        projects = emptyList(),
-                        sessions = emptyMap(),
+                val mode = if (trimmedToken.isNotBlank()) AuthMode.SESSION_TOKEN else AuthMode.NONE
+                if (trimmedToken.isNotBlank()) {
+                    tokenVault.saveAuthSession(
+                        AuthSession(
+                            serverUrl = cleanUrl,
+                            mode = mode,
+                            accessToken = trimmedToken,
+                        ),
                     )
+                } else {
+                    tokenVault.clearAuthSession()
+                }
+                prefs.saveServerConnection(cleanUrl, mode)
+                _state.update { it.copy(settings = it.settings.copy(serverUrl = cleanUrl, authMode = mode)) }
+
+                connectGatewayAndSyncCatalog(
+                    cleanUrl = cleanUrl,
+                    bearerToken = trimmedToken.takeIf { it.isNotBlank() },
+                )
+            }.onFailure { err ->
+                failConnectFlow(err.message ?: "Connection failed")
+            }
+        }
+    }
+
+    fun connectWithPassword(url: String, username: String, password: String) {
+        val trimmedUrl = url.trim()
+        if (trimmedUrl.isEmpty()) {
+            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val cleanUrl = HermesHttpClient.normalizeBaseUrl(trimmedUrl)
+            beginConnectSteps("Server responds", "Signed in", "Catalog synced")
+            runCatching {
+                httpClient.fetchHealth(cleanUrl)
+                markConnectStepDone(stepIndex = 0)
+
+                val tokenResp = httpClient.passwordLogin(cleanUrl, username.trim(), password)
+                val session = AuthSession(
+                    serverUrl = cleanUrl,
+                    mode = AuthMode.BASIC_PASSWORD,
+                    accessToken = tokenResp.accessToken,
+                    refreshToken = tokenResp.refreshToken,
+                    providerName = tokenResp.provider ?: "basic",
+                    expiresAtEpochSec = tokenResp.expiresAt,
+                )
+                tokenVault.saveAuthSession(session)
+                prefs.saveServerConnection(cleanUrl, AuthMode.BASIC_PASSWORD)
+                _state.update { it.copy(settings = it.settings.copy(serverUrl = cleanUrl, authMode = AuthMode.BASIC_PASSWORD)) }
+
+                connectGatewayAndSyncCatalog(
+                    cleanUrl = cleanUrl,
+                    bearerToken = session.accessToken,
+                )
+            }.onFailure { err ->
+                failConnectFlow(err.message ?: "Sign-in failed")
+            }
+        }
+    }
+
+    fun startPkceSignIn(context: Context, url: String, provider: String) {
+        val trimmedUrl = url.trim()
+        if (trimmedUrl.isEmpty()) {
+            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val cleanUrl = HermesHttpClient.normalizeBaseUrl(trimmedUrl)
+            beginConnectSteps("Server responds", "Signed in", "Catalog synced")
+            runCatching {
+                httpClient.fetchHealth(cleanUrl)
+                markConnectStepDone(stepIndex = 0)
+
+                val session = pkceAuthManager.authorizeWithCustomTab(
+                    context = context,
+                    serverUrl = cleanUrl,
+                    provider = provider,
+                ).getOrThrow()
+                prefs.saveServerConnection(cleanUrl, AuthMode.OAUTH_PKCE)
+                _state.update { it.copy(settings = it.settings.copy(serverUrl = cleanUrl, authMode = AuthMode.OAUTH_PKCE)) }
+
+                connectGatewayAndSyncCatalog(
+                    cleanUrl = cleanUrl,
+                    bearerToken = session.accessToken,
+                )
+            }.onFailure { err ->
+                failConnectFlow(err.message ?: "OAuth sign-in failed")
+            }
+        }
+    }
+
+    fun cancelPkceSignIn() {
+        pkceAuthManager.cancelPendingAuth()
+        _state.update {
+            it.copy(
+                isConnectingFlow = false,
+                connectSteps = emptyList(),
+                connectionTestStatus = "Sign-in cancelled",
+            )
+        }
+    }
+
+    fun clearConnectProgress() {
+        _state.update { it.copy(isConnectingFlow = false, connectSteps = emptyList()) }
+    }
+
+    fun disconnectServer() {
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.disconnect() }
+            runCatching { tokenVault.clearAuthSession() }
+            runCatching { tokenVault.clearConnectorKeys() }
+            runCatching { prefs.clearConnectionSettings() }
+            runCatching { localCache.clearForServerSwitch() }
+            lastConnectedServerUrl = null
+            activeVoiceSpeakSessionId = null
+            stagedAttachmentBytes.clear()
+            _state.update { st ->
+                st.copy(
+                    connectionState = ConnectionState.Disconnected,
+                    connectionTestStatus = null,
+                    isConnectingFlow = false,
+                    connectSteps = emptyList(),
+                    authProviders = emptyList(),
+                    connectorAvailable = false,
+                    agents = emptyList(),
+                    groups = emptyList(),
+                    projects = emptyList(),
+                    projectSessions = emptyMap(),
+                    sessions = emptyMap(),
+                )
+            }
+        }
+    }
+
+    private suspend fun silentConnectInternal(
+        serverUrl: String,
+        bearerToken: String?,
+    ) {
+        val cleanUrl = HermesHttpClient.normalizeBaseUrl(serverUrl)
+        val result = gateway.connect(cleanUrl, bearerToken)
+        result.onSuccess {
+            val providers = runCatching { httpClient.fetchAuthProviders(cleanUrl).providers }.getOrDefault(emptyList())
+            val connectorOk = runCatching { httpClient.fetchConnectorSetup(cleanUrl, bearerToken) }.isSuccess
+            _state.update {
+                it.copy(
+                    authProviders = providers,
+                    connectorAvailable = connectorOk,
+                )
+            }
+            refreshCatalogInternal()
+        }
+    }
+
+    private suspend fun connectGatewayAndSyncCatalog(
+        cleanUrl: String,
+        bearerToken: String?,
+    ) {
+        val normalizedPrev = lastConnectedServerUrl?.let { HermesHttpClient.normalizeBaseUrl(it) }
+        val switchedServer = normalizedPrev != null && !normalizedPrev.equals(cleanUrl, ignoreCase = true)
+        if (switchedServer) {
+            runCatching { localCache.clearForServerSwitch() }
+            _state.update {
+                it.copy(
+                    agents = emptyList(),
+                    groups = emptyList(),
+                    projects = emptyList(),
+                    projectSessions = emptyMap(),
+                    sessions = emptyMap(),
+                )
+            }
+        }
+        lastConnectedServerUrl = cleanUrl
+
+        val health = gateway.connect(cleanUrl, bearerToken).getOrThrow()
+        markConnectStepDone(stepIndex = 1)
+
+        val providers = runCatching { httpClient.fetchAuthProviders(cleanUrl).providers }.getOrDefault(emptyList())
+        val connectorOk = runCatching { httpClient.fetchConnectorSetup(cleanUrl, bearerToken) }.isSuccess
+        refreshCatalogInternal()
+        markConnectStepDone(stepIndex = 2)
+
+        val version = health.displayVersion.ifBlank { health.version.ifBlank { "1.0.x" } }
+        _state.update {
+            it.copy(
+                isConnectingFlow = false,
+                authProviders = providers,
+                connectorAvailable = connectorOk,
+                connectionTestStatus = "Connected to Hermes $version",
+            )
+        }
+    }
+
+    private fun beginConnectSteps(vararg labels: String) {
+        _state.update {
+            it.copy(
+                isConnectingFlow = true,
+                connectionTestStatus = "Connecting...",
+                connectSteps = labels.mapIndexed { idx, label ->
+                    ConnectProgressStep(
+                        id = "step-$idx",
+                        label = label,
+                        isDone = false,
+                        isActive = idx == 0,
+                    )
+                },
+            )
+        }
+    }
+
+    private fun markConnectStepDone(stepIndex: Int) {
+        _state.update { st ->
+            val updated = st.connectSteps.mapIndexed { idx, step ->
+                when {
+                    idx < stepIndex -> step.copy(isDone = true, isActive = false, error = null)
+                    idx == stepIndex -> step.copy(isDone = true, isActive = false, error = null)
+                    idx == stepIndex + 1 -> step.copy(isActive = true, error = null)
+                    else -> step
                 }
             }
-            lastConnectedServerUrl = normalizedNew
+            st.copy(connectSteps = updated)
+        }
+    }
 
-            _state.update { it.copy(connectionTestStatus = "Connecting to /api/ws...") }
+    private fun failConnectFlow(message: String) {
+        _state.update { st ->
+            val updated = st.connectSteps.map { step ->
+                if (step.isActive) step.copy(isActive = false, error = message) else step
+            }
+            st.copy(
+                isConnectingFlow = false,
+                connectSteps = updated,
+                connectionTestStatus = message,
+            )
+        }
+    }
 
-            val result = gateway.connect(normalizedNew, bearerToken)
-            result.onSuccess { health ->
-                val profiles = runCatching { gateway.listProfiles() }.getOrDefault(emptyList())
-                val groups = runCatching { gateway.listGroups() }.getOrDefault(emptyList())
-                val projects = runCatching {
-                    gateway.getProjectsTree(
-                        pinnedIds = _state.value.settings.pinnedKeys.toList(),
+    // -------------------------------------------------------------------------
+    // Catalog & Sessions
+    // -------------------------------------------------------------------------
+
+    fun refreshCatalog() {
+        scope.launch(ioDispatcher) {
+            refreshCatalogInternal()
+        }
+    }
+
+    private suspend fun refreshCatalogInternal() {
+        val currentState = _state.value
+        val pinnedIds = currentState.settings.pinnedKeys.toList()
+        val profiles = runCatching { gateway.listProfiles() }.getOrElse { currentState.agents }
+        val groups = runCatching { gateway.listGroups() }.getOrElse { currentState.groups }
+        val projects = runCatching { gateway.getProjectsTree(pinnedIds = pinnedIds) }.getOrElse { currentState.projects }
+
+        val mergedProfiles = profiles.map { prof ->
+            val key = PinnedEntry.keyFor(HomeItemKind.AGENT, prof.id)
+            val existing = currentState.agents.firstOrNull { it.id == prof.id }
+            val session = currentState.sessions[key]
+            val hasPending = session?.pendingApproval != null ||
+                session?.pendingClarify != null ||
+                session?.pendingSensitivePrompt != null ||
+                existing?.hasPendingApproval == true
+            val avatar = prof.avatarDataUrl ?: existing?.avatarDataUrl
+            prof.copy(
+                hasPendingApproval = hasPending,
+                mood = if (hasPending) BuddyMood.WAITING_APPROVAL else prof.mood,
+                unreadCount = existing?.unreadCount ?: prof.unreadCount,
+                avatarDataUrl = avatar,
+            )
+        }
+
+        val mergedGroups = groups.map { grp ->
+            val existing = currentState.groups.firstOrNull { it.id == grp.id }
+            grp.copy(unreadCount = existing?.unreadCount ?: grp.unreadCount)
+        }
+
+        runCatching {
+            localCache.replaceCatalog(mergedProfiles, mergedGroups, projects)
+        }
+
+        _state.update {
+            it.copy(
+                agents = mergedProfiles,
+                groups = mergedGroups,
+                projects = projects,
+            )
+        }
+
+        // Fetch profile avatars lazily if advertised and missing
+        mergedProfiles.filter { it.hasAvatar && it.avatarDataUrl.isNullOrBlank() }.forEach { prof ->
+            val dataUrl = runCatching { gateway.fetchProfileAsset(prof.id) }.getOrNull()
+            if (!dataUrl.isNullOrBlank()) {
+                _state.update { st ->
+                    st.copy(
+                        agents = st.agents.map {
+                            if (it.id == prof.id) it.copy(avatarDataUrl = dataUrl) else it
+                        },
                     )
-                }.getOrDefault(emptyList())
-
-                runCatching {
-                    localCache.replaceCatalog(profiles, groups, projects)
-                }
-
-                _state.update { current ->
-                    current.copy(
-                        agents = profiles,
-                        groups = groups,
-                        projects = projects,
-                        connectionTestStatus = "Connected to Hermes ${health.displayVersion.ifBlank { health.version }}",
-                    )
-                }
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(connectionTestStatus = "Connection failed: ${err.message ?: "unknown error"}")
                 }
             }
         }
     }
 
-    fun getOrCreateSession(item: HomeListItem): ChatSession {
-        val existing = _state.value.sessions[item.key]
-        if (existing != null) return existing
+    fun openProject(projectId: String) {
+        scope.launch(ioDispatcher) {
+            val project = _state.value.projects.firstOrNull { it.id == projectId }
+            val pinnedIds = _state.value.settings.pinnedKeys.toList()
+            val list = runCatching {
+                gateway.getProjectSessionsList(
+                    projectId = projectId,
+                    profile = project?.agentProfileId,
+                    pinnedIds = pinnedIds,
+                )
+            }.getOrNull() ?: return@launch
+
+            _state.update { st ->
+                st.copy(projectSessions = st.projectSessions + (projectId to list))
+            }
+        }
+    }
+
+    fun openProjectSession(projectId: String, summary: ProjectSessionSummary): ChatSession {
+        val key = projectSessionKey(projectId, summary.id)
+        val existing = _state.value.sessions[key]
+        if (existing != null) {
+            if (_state.value.connectionState is ConnectionState.Connected) {
+                scope.launch(ioDispatcher) {
+                    resumeSessionInternal(key, summary.id, summary.agentProfileId)
+                }
+            }
+            return existing
+        }
 
         val created = ChatSession(
-            id = "sess-${item.targetId}",
+            id = summary.id,
+            kind = HomeItemKind.PROJECT,
+            targetId = projectId,
+            title = summary.title,
+            subtitle = "Project · ${summary.branch}",
+            agentProfileId = summary.agentProfileId,
+            projectId = projectId,
+        )
+        _state.update { it.copy(sessions = it.sessions + (key to created)) }
+        persistSessionAsync(key, created)
+        if (_state.value.connectionState is ConnectionState.Connected) {
+            scope.launch(ioDispatcher) {
+                resumeSessionInternal(key, summary.id, summary.agentProfileId)
+            }
+        }
+        return created
+    }
+
+    fun getOrCreateSession(item: HomeListItem): ChatSession {
+        markAsRead(item.key)
+        val existing = _state.value.sessions[item.key]
+        if (existing != null) {
+            if (_state.value.connectionState is ConnectionState.Connected) {
+                if (item.kind == HomeItemKind.GROUP) {
+                    openGroupSession(item.targetId)
+                } else if (!existing.id.startsWith("sess-${item.targetId}")) {
+                    scope.launch(ioDispatcher) {
+                        resumeSessionInternal(item.key, existing.id, existing.agentProfileId)
+                    }
+                }
+            }
+            return existing
+        }
+
+        val agent = if (item.kind == HomeItemKind.AGENT) {
+            _state.value.agents.firstOrNull { it.id == item.targetId }
+        } else {
+            null
+        }
+        val group = if (item.kind == HomeItemKind.GROUP) {
+            _state.value.groups.firstOrNull { it.id == item.targetId }
+        } else {
+            null
+        }
+        val project = if (item.kind == HomeItemKind.PROJECT) {
+            _state.value.projects.firstOrNull { it.id == item.targetId }
+        } else {
+            null
+        }
+
+        val initialSessionId = when (item.kind) {
+            HomeItemKind.AGENT -> agent?.lastSessionId ?: "sess-${item.targetId}"
+            HomeItemKind.GROUP -> item.targetId
+            HomeItemKind.PROJECT -> project?.lastSessionId ?: "sess-${item.targetId}"
+        }
+        val profileId = when (item.kind) {
+            HomeItemKind.AGENT -> item.targetId
+            HomeItemKind.GROUP -> group?.memberIds?.firstOrNull() ?: "default"
+            HomeItemKind.PROJECT -> project?.agentProfileId ?: "default"
+        }
+
+        val created = ChatSession(
+            id = initialSessionId,
             kind = item.kind,
             targetId = item.targetId,
             title = item.title,
             subtitle = when (item.kind) {
-                HomeItemKind.AGENT -> "Ready to chat"
+                HomeItemKind.AGENT -> agent?.model?.ifBlank { "Ready to chat" } ?: "Ready to chat"
                 HomeItemKind.GROUP -> item.badgeText ?: "Group room"
                 HomeItemKind.PROJECT -> "Project · ${item.badgeText ?: "main"}"
             },
-            agentProfileId = if (item.kind == HomeItemKind.AGENT) item.targetId else "default",
+            agentProfileId = profileId,
             groupId = if (item.kind == HomeItemKind.GROUP) item.targetId else null,
             projectId = if (item.kind == HomeItemKind.PROJECT) item.targetId else null,
+            groupMembers = group?.memberStatuses.orEmpty(),
         )
         _state.update { it.copy(sessions = it.sessions + (item.key to created)) }
         persistSessionAsync(item.key, created)
+
+        if (_state.value.connectionState is ConnectionState.Connected) {
+            when (item.kind) {
+                HomeItemKind.GROUP -> openGroupSession(item.targetId)
+                HomeItemKind.AGENT -> {
+                    val resumeId = agent?.lastSessionId
+                    if (!resumeId.isNullOrBlank()) {
+                        scope.launch(ioDispatcher) {
+                            resumeSessionInternal(item.key, resumeId, profileId)
+                        }
+                    }
+                }
+                HomeItemKind.PROJECT -> {
+                    val resumeId = project?.lastSessionId
+                    if (!resumeId.isNullOrBlank()) {
+                        scope.launch(ioDispatcher) {
+                            resumeSessionInternal(item.key, resumeId, profileId)
+                        }
+                    }
+                }
+            }
+        }
         return created
     }
 
-    fun sendMessage(sessionKey: String, text: String, voiceTurn: Boolean = false) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
+    fun openAgentSession(agentId: String): ChatSession {
+        val agent = _state.value.agents.firstOrNull { it.id == agentId }
+            ?: AgentProfile(id = agentId, displayName = agentId.replaceFirstChar { it.uppercase() })
+        val key = PinnedEntry.keyFor(HomeItemKind.AGENT, agent.id)
+        val item = HomeListItem(
+            key = key,
+            kind = HomeItemKind.AGENT,
+            targetId = agent.id,
+            title = agent.displayName,
+            preview = agent.lastPreview,
+            timestampLabel = agent.lastUpdatedLabel,
+            unreadCount = agent.unreadCount,
+            hasPendingApproval = agent.hasPendingApproval,
+            mood = agent.mood,
+            accentHex = agent.accentHex,
+        )
+        return getOrCreateSession(item)
+    }
 
+    fun createNewSession(sessionKey: String) {
+        scope.launch(ioDispatcher) {
+            val existing = _state.value.sessions[sessionKey]
+            existing?.stagedAttachments?.forEach { stagedAttachmentBytes.remove(it.id) }
+            val targetId = existing?.targetId ?: sessionKey.substringAfter(':', "default")
+            val profile = existing?.agentProfileId ?: targetId
+            val kind = existing?.kind ?: HomeItemKind.AGENT
+
+            val newSessionId = if (_state.value.connectionState is ConnectionState.Connected) {
+                runCatching { gateway.createSession(profile = profile) }
+                    .getOrElse { "sess-${nowMillis()}" }
+            } else {
+                "sess-${nowMillis()}"
+            }
+
+            val fresh = ChatSession(
+                id = newSessionId,
+                kind = kind,
+                targetId = targetId,
+                title = existing?.title ?: profile.replaceFirstChar { it.uppercase() },
+                subtitle = "New conversation",
+                agentProfileId = profile,
+                projectId = existing?.projectId,
+                groupId = existing?.groupId,
+            )
+            _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to fresh)) }
+            persistSessionAsync(sessionKey, fresh)
+        }
+    }
+
+    fun markAsRead(itemKey: String) {
+        _state.update { st ->
+            val kindPrefix = itemKey.substringBefore(':', "")
+            val targetId = itemKey.substringAfter(':', itemKey)
+            st.copy(
+                agents = if (kindPrefix == "agent") {
+                    st.agents.map { if (it.id == targetId) it.copy(unreadCount = 0) else it }
+                } else {
+                    st.agents
+                },
+                groups = if (kindPrefix == "group") {
+                    st.groups.map { if (it.id == targetId) it.copy(unreadCount = 0) else it }
+                } else {
+                    st.groups
+                },
+                projects = if (kindPrefix == "project") {
+                    st.projects.map { if (it.id == targetId) it.copy(unreadCount = 0) else it }
+                } else {
+                    st.projects
+                },
+            )
+        }
+        persistCatalogAsync()
+    }
+
+    private suspend fun resumeSessionInternal(
+        sessionKey: String,
+        sessionId: String,
+        profile: String,
+    ) {
+        val resumed = runCatching {
+            gateway.resumeSession(sessionId = sessionId, profile = profile, lazy = true)
+        }.getOrNull() ?: return
+
+        val epoch = (_state.value.connectionState as? ConnectionState.Connected)?.replayEpoch
+        if (resumed.lastSeq > 0L) {
+            runCatching { localCache.updateWatermark(sessionId, resumed.lastSeq, epoch) }
+        }
+
+        val mappedMessages = resumed.messages.mapIndexed { idx, dto -> dto.toChatMessage(idx) }
+        val openApproval = resumed.openApprovals.firstOrNull()
+        val openClarify = resumed.openClarifies.firstOrNull()
+        val openSensitive = resumed.openSensitivePrompts.firstOrNull()
+        val hasOpenRequest = openApproval != null || openClarify != null || openSensitive != null
+
+        var updatedSession: ChatSession? = null
+        _state.update { st ->
+            val current = st.sessions[sessionKey] ?: return@update st
+            val mergedMessages = if (mappedMessages.isNotEmpty()) mappedMessages else current.messages
+            val next = current.copy(
+                id = resumed.sessionId.ifBlank { current.id },
+                messages = mergedMessages,
+                pendingApproval = openApproval,
+                pendingClarify = openClarify,
+                pendingSensitivePrompt = openSensitive,
+                activeMood = if (hasOpenRequest) BuddyMood.WAITING_APPROVAL else current.activeMood,
+                lastSeq = maxOf(current.lastSeq, resumed.lastSeq),
+            )
+            updatedSession = next
+            st.copy(sessions = st.sessions + (sessionKey to next))
+        }
+        // Note: HermesCacheMappers never persists pendingSensitivePrompt to Room
+        updatedSession?.let { persistSessionAsync(sessionKey, it) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Chat, Attachments, Steer, Approvals, Clarify, Sensitive Prompts
+    // -------------------------------------------------------------------------
+
+    fun stageImageAttachment(
+        sessionKey: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+        previewUri: String? = null,
+    ) {
+        val att = ChatAttachment(
+            id = "att-${UUID.randomUUID()}",
+            name = name.ifBlank { "image.jpg" },
+            mimeType = mimeType.ifBlank { "image/jpeg" },
+            sizeBytes = bytes.size.toLong(),
+            isImage = true,
+            previewUri = previewUri,
+        )
+        stagedAttachmentBytes[att.id] = bytes
+        _state.update { st ->
+            val session = st.sessions[sessionKey] ?: return@update st
+            st.copy(
+                sessions = st.sessions + (
+                    sessionKey to session.copy(stagedAttachments = session.stagedAttachments + att)
+                ),
+            )
+        }
+    }
+
+    fun stageFileAttachment(
+        sessionKey: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+        previewUri: String? = null,
+    ) {
+        val att = ChatAttachment(
+            id = "att-${UUID.randomUUID()}",
+            name = name.ifBlank { "document.bin" },
+            mimeType = mimeType.ifBlank { "application/octet-stream" },
+            sizeBytes = bytes.size.toLong(),
+            isImage = false,
+            previewUri = previewUri,
+        )
+        stagedAttachmentBytes[att.id] = bytes
+        _state.update { st ->
+            val session = st.sessions[sessionKey] ?: return@update st
+            st.copy(
+                sessions = st.sessions + (
+                    sessionKey to session.copy(stagedAttachments = session.stagedAttachments + att)
+                ),
+            )
+        }
+    }
+
+    fun removeStagedAttachment(sessionKey: String, attachmentId: String) {
+        stagedAttachmentBytes.remove(attachmentId)
+        _state.update { st ->
+            val session = st.sessions[sessionKey] ?: return@update st
+            st.copy(
+                sessions = st.sessions + (
+                    sessionKey to session.copy(
+                        stagedAttachments = session.stagedAttachments.filterNot { it.id == attachmentId },
+                    )
+                ),
+            )
+        }
+    }
+
+    fun sendMessage(
+        sessionKey: String,
+        text: String,
+        mentions: List<String> = emptyList(),
+        voiceTurn: Boolean = false,
+    ) {
+        val clean = text.trim()
         val session = _state.value.sessions[sessionKey] ?: return
+        val attachmentsToSend = session.stagedAttachments
+        if (clean.isEmpty() && attachmentsToSend.isEmpty()) return
+
+        val eventId = "u-${nowMillis()}-${UUID.randomUUID().toString().take(6)}"
+        val isGroup = session.kind == HomeItemKind.GROUP && session.groupId != null
+        val nextSeq = session.lastSeq + 1L
         val userMsg = ChatMessage(
-            id = "u-${System.currentTimeMillis()}",
+            id = eventId,
             author = MessageAuthor.USER,
             text = clean,
             timestampLabel = "Now",
+            attachments = attachmentsToSend,
+            seq = nextSeq,
         )
 
-        val isConnectedLive = _state.value.connectionState is ConnectionState.Connected &&
-            !_state.value.settings.demoMode
+        val updated = session.copy(
+            messages = session.messages + userMsg,
+            stagedAttachments = emptyList(),
+            isStreaming = true,
+            activeMood = BuddyMood.THINKING,
+            lastSeq = if (isGroup) nextSeq else session.lastSeq,
+        )
+        _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
+        persistSessionAsync(sessionKey, updated)
 
-        if (isConnectedLive) {
-            val updated = session.copy(
-                messages = session.messages + userMsg,
-                isStreaming = true,
-                activeMood = BuddyMood.THINKING,
-            )
-            _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
-            persistSessionAsync(sessionKey, updated)
-
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    val targetGroupId = session.groupId
-                    if (session.kind == HomeItemKind.GROUP && targetGroupId != null) {
-                        gateway.sendGroupMessage(targetGroupId, clean)
-                    } else {
-                        gateway.submitPrompt(
-                            sessionId = session.id,
-                            profile = session.agentProfileId,
-                            text = clean,
-                            voiceTurn = voiceTurn,
-                        )
+        scope.launch(ioDispatcher) {
+            val uploadedIds = mutableSetOf<String>()
+            try {
+                val baseUrl = _state.value.settings.serverUrl
+                for (att in attachmentsToSend) {
+                    val rawBytes = stagedAttachmentBytes[att.id]
+                    if (rawBytes != null) {
+                        if (att.isImage) {
+                            gateway.attachImageBytes(
+                                sessionId = session.id,
+                                profile = session.agentProfileId,
+                                bytes = rawBytes,
+                                mimeType = att.mimeType,
+                                filename = att.name,
+                            )
+                            stagedAttachmentBytes.remove(att.id)
+                            uploadedIds += att.id
+                        } else if (baseUrl.isNotBlank()) {
+                            val uploaded = httpClient.uploadChatFile(
+                                baseUrl = baseUrl,
+                                fileName = att.name,
+                                mimeType = att.mimeType,
+                                bytes = rawBytes,
+                                profile = session.agentProfileId,
+                            )
+                            gateway.attachFile(
+                                sessionId = session.id,
+                                profile = session.agentProfileId,
+                                stagedPath = uploaded.path,
+                                name = att.name,
+                                mimeType = att.mimeType,
+                            )
+                            stagedAttachmentBytes.remove(att.id)
+                            uploadedIds += att.id
+                        }
                     }
-                }.onFailure { err ->
-                    appendAgentMessage(sessionKey, "Connection error: ${err.message ?: "send failed"}")
+                }
+
+                val targetGroupId = session.groupId
+                if (session.kind == HomeItemKind.GROUP && targetGroupId != null) {
+                    gateway.sendGroupMessage(
+                        roomId = targetGroupId,
+                        text = clean,
+                        mentions = mentions,
+                        eventId = userMsg.id,
+                    )
+                } else {
+                    gateway.submitPrompt(
+                        sessionId = session.id,
+                        profile = session.agentProfileId,
+                        text = clean,
+                        voiceTurn = voiceTurn,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val remaining = attachmentsToSend.filter {
+                    it.id !in uploadedIds && stagedAttachmentBytes.containsKey(it.id)
+                }
+                if (remaining.isNotEmpty()) {
+                    _state.update { st ->
+                        val current = st.sessions[sessionKey]
+                        if (current != null && current.id == session.id) {
+                            val existingIds = current.stagedAttachments.mapTo(HashSet()) { it.id }
+                            val toRestore = remaining.filter { it.id !in existingIds }
+                            st.copy(
+                                sessions = st.sessions + (
+                                    sessionKey to current.copy(stagedAttachments = current.stagedAttachments + toRestore)
+                                ),
+                            )
+                        } else {
+                            st
+                        }
+                    }
+                }
+                appendAgentMessage(sessionKey, "Connection error: ${err.message ?: "send failed"}")
+            } finally {
+                val currentSession = _state.value.sessions[sessionKey]
+                if (currentSession == null || currentSession.id != session.id) {
+                    attachmentsToSend.forEach { stagedAttachmentBytes.remove(it.id) }
                 }
             }
-        } else {
-            simulateDemoStream(sessionKey, session, userMsg, clean)
         }
     }
 
@@ -363,36 +1271,27 @@ class HermesRepository(
         if (clean.isEmpty()) return
         val session = _state.value.sessions[sessionKey] ?: return
 
-        val isConnectedLive = _state.value.connectionState is ConnectionState.Connected &&
-            !_state.value.settings.demoMode
-        if (isConnectedLive) {
-            scope.launch(Dispatchers.IO) {
-                runCatching { gateway.steerSession(session.id, clean) }
-            }
-        } else {
-            val steerMsg = ChatMessage(
-                id = "steer-${System.currentTimeMillis()}",
-                author = MessageAuthor.USER,
-                text = "[Steer] $clean",
-                timestampLabel = "Now",
-            )
-            val updated = session.copy(messages = session.messages + steerMsg)
-            _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
-            persistSessionAsync(sessionKey, updated)
+        val steerMsg = ChatMessage(
+            id = "steer-${nowMillis()}",
+            author = MessageAuthor.USER,
+            text = clean,
+            timestampLabel = "Now",
+            isSteer = true,
+        )
+        val updated = session.copy(messages = session.messages + steerMsg)
+        _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
+        persistSessionAsync(sessionKey, updated)
+
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.steerSession(session.id, clean) }
+                .onFailure { err -> showToast(err.message ?: "Unable to steer session") }
         }
     }
 
     fun stopStreaming(sessionKey: String) {
-        demoStreamJob?.cancel()
-        demoStreamJob = null
         val session = _state.value.sessions[sessionKey] ?: return
-
-        val isConnectedLive = _state.value.connectionState is ConnectionState.Connected &&
-            !_state.value.settings.demoMode
-        if (isConnectedLive) {
-            scope.launch(Dispatchers.IO) {
-                runCatching { gateway.interruptSession(session.id) }
-            }
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.interruptSession(session.id) }
         }
 
         val updated = session.copy(
@@ -406,62 +1305,136 @@ class HermesRepository(
     }
 
     fun respondApproval(sessionKey: String, choice: ApprovalChoice) {
+        if (_state.value.connectionState !is ConnectionState.Connected) {
+            showToast("Connect to your server before responding to approvals")
+            return
+        }
         val session = _state.value.sessions[sessionKey] ?: return
         val approval = session.pendingApproval ?: return
 
-        val isConnectedLive = _state.value.connectionState is ConnectionState.Connected &&
-            !_state.value.settings.demoMode
-        if (isConnectedLive) {
-            scope.launch(Dispatchers.IO) {
-                runCatching {
+        // High-risk safety guardrail: never send SESSION or ALWAYS for HIGH risk
+        val effectiveChoice = if (approval.risk == RiskLevel.HIGH &&
+            (choice == ApprovalChoice.SESSION || choice == ApprovalChoice.ALWAYS)
+        ) {
+            ApprovalChoice.ONCE
+        } else {
+            choice
+        }
+
+        scope.launch(ioDispatcher) {
+            runCatching {
+                val groupId = session.groupId
+                val memberId = approval.memberId
+                if (memberId != null && groupId != null) {
+                    gateway.approveGroupMember(
+                        roomId = groupId,
+                        memberId = memberId,
+                        taskId = approval.requestId,
+                        executionGeneration = 0L,
+                        choice = effectiveChoice,
+                        requestId = approval.requestId,
+                    )
+                } else {
                     gateway.respondApproval(
                         requestId = approval.requestId,
-                        choice = choice,
+                        choice = effectiveChoice,
                         rpcId = approval.rpcId,
                     )
                 }
+            }.onSuccess {
+                val summaryLabel = when (effectiveChoice) {
+                    ApprovalChoice.ONCE -> "Approved once: ${approval.command}"
+                    ApprovalChoice.SESSION -> "Approved for this session: ${approval.command}"
+                    ApprovalChoice.ALWAYS -> "Always allowed: ${approval.command}"
+                    ApprovalChoice.DENY -> "Denied: ${approval.command}"
+                }
+                val resolutionMessage = ChatMessage(
+                    id = "ap-${nowMillis()}",
+                    author = MessageAuthor.SYSTEM,
+                    text = summaryLabel,
+                    timestampLabel = "Now",
+                    resolvedApprovalSummary = summaryLabel,
+                )
+
+                var persistedSession: ChatSession? = null
+                _state.update { st ->
+                    val current = st.sessions[sessionKey] ?: return@update st
+                    val updatedSession = current.copy(
+                        pendingApproval = null,
+                        activeMood = if (effectiveChoice == ApprovalChoice.DENY) BuddyMood.IDLE else BuddyMood.THINKING,
+                        messages = current.messages + resolutionMessage,
+                    )
+                    persistedSession = updatedSession
+                    val updatedAgents = st.agents.map { agent ->
+                        if (agent.id == current.targetId || agent.id == approval.memberId) {
+                            agent.copy(
+                                hasPendingApproval = false,
+                                mood = BuddyMood.IDLE,
+                            )
+                        } else {
+                            agent
+                        }
+                    }
+                    st.copy(
+                        agents = updatedAgents,
+                        sessions = st.sessions + (sessionKey to updatedSession),
+                    )
+                }
+                persistedSession?.let { persistSessionAsync(sessionKey, it) }
+                persistCatalogAsync()
+            }.onFailure { err ->
+                showToast(err.message ?: "Approval response failed")
             }
         }
+    }
 
-        val label = when (choice) {
-            ApprovalChoice.ONCE -> "Approved once: ${approval.command}"
-            ApprovalChoice.SESSION -> "Approved for this session: ${approval.command}"
-            ApprovalChoice.ALWAYS -> "Always allowed: ${approval.command}"
-            ApprovalChoice.DENY -> "Denied: ${approval.command}"
-        }
-        val followUp = if (choice == ApprovalChoice.DENY) {
-            "Got it — skipped `${approval.command}`. Let me know if you want a safer alternative."
-        } else {
-            "Done. Cleared the cache and ran the test suite — all checks passed."
-        }
+    fun lockClarifyAnswer(
+        sessionKey: String,
+        requestId: String,
+        questionId: String,
+        answer: String,
+    ) {
+        val session = _state.value.sessions[sessionKey] ?: return
+        val clarify = session.pendingClarify ?: return
+        if (clarify.requestId != requestId) return
 
-        val reply = ChatMessage(
-            id = "ap-${System.currentTimeMillis()}",
-            author = MessageAuthor.AGENT,
-            senderName = session.title,
-            senderAccentHex = 0xFF46DCA8,
-            text = followUp,
-            timestampLabel = "Now",
-            resolvedApprovalSummary = label,
+        val updatedQuestions = clarify.questions.map { q ->
+            if (q.id == questionId) q.copy(lockedAnswer = answer) else q
+        }
+        val updatedSession = session.copy(
+            pendingClarify = clarify.copy(questions = updatedQuestions),
         )
+        _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updatedSession)) }
+
+        scope.launch(ioDispatcher) {
+            runCatching {
+                gateway.lockClarifyAnswer(
+                    requestId = requestId,
+                    questionId = questionId,
+                    answer = answer,
+                    sessionId = session.id,
+                )
+            }
+        }
+    }
+
+    fun respondClarify(
+        sessionKey: String,
+        requestId: String,
+        answers: Map<String, String>,
+    ) {
+        val session = _state.value.sessions[sessionKey] ?: return
+        val clarify = session.pendingClarify ?: return
+        if (clarify.requestId != requestId) return
 
         val updatedSession = session.copy(
-            pendingApproval = null,
-            activeMood = BuddyMood.HAPPY,
-            subtitle = "Ready",
-            messages = session.messages + reply,
+            pendingClarify = null,
+            activeMood = BuddyMood.THINKING,
         )
-
         _state.update { st ->
             val updatedAgents = st.agents.map { agent ->
                 if (agent.id == session.targetId) {
-                    agent.copy(
-                        hasPendingApproval = false,
-                        mood = BuddyMood.HAPPY,
-                        unreadCount = 0,
-                        lastPreview = followUp,
-                        lastUpdatedLabel = "Now",
-                    )
+                    agent.copy(hasPendingApproval = false, mood = BuddyMood.THINKING)
                 } else {
                     agent
                 }
@@ -472,56 +1445,568 @@ class HermesRepository(
             )
         }
         persistSessionAsync(sessionKey, updatedSession)
-        persistCatalogAsync()
+
+        scope.launch(ioDispatcher) {
+            runCatching {
+                gateway.respondClarify(
+                    requestId = requestId,
+                    answers = answers,
+                    rpcId = clarify.rpcId,
+                )
+            }.onFailure { err ->
+                showToast(err.message ?: "Clarify submission failed")
+            }
+        }
     }
 
-    fun checkForUpdates() {
-        scope.launch(Dispatchers.IO) {
-            _state.update { it.copy(updateStatusMessage = "Checking GitHub Releases...") }
-            val result = updater.checkLatestRelease(
-                currentVersionName = BuildConfig.VERSION_NAME,
-                previousEtag = _state.value.settings.lastReleaseEtag,
+    fun respondSensitivePrompt(
+        sessionKey: String,
+        requestId: String,
+        value: String,
+        cancelled: Boolean = false,
+    ) {
+        val session = _state.value.sessions[sessionKey] ?: return
+        val prompt = session.pendingSensitivePrompt ?: return
+        if (prompt.requestId != requestId) return
+
+        // Clear immediately from state and NEVER persist secret/sudo values to Room
+        val updatedSession = session.copy(
+            pendingSensitivePrompt = null,
+            activeMood = if (cancelled) BuddyMood.IDLE else BuddyMood.THINKING,
+        )
+        _state.update { st ->
+            val updatedAgents = st.agents.map { agent ->
+                if (agent.id == session.targetId) {
+                    agent.copy(hasPendingApproval = false, mood = BuddyMood.IDLE)
+                } else {
+                    agent
+                }
+            }
+            st.copy(
+                agents = updatedAgents,
+                sessions = st.sessions + (sessionKey to updatedSession),
             )
-            when (result) {
-                is UpdateCheckResult.UpdateAvailable -> {
-                    prefs.saveReleaseEtag(result.release.etag)
-                    _state.update {
-                        it.copy(
-                            availableUpdate = result.release,
-                            updateStatusMessage = "Update ${result.release.versionTag} is ready",
+        }
+
+        scope.launch(ioDispatcher) {
+            runCatching {
+                gateway.respondSensitivePrompt(
+                    requestId = requestId,
+                    value = if (cancelled) "" else value,
+                    cancelled = cancelled,
+                    rpcId = prompt.rpcId,
+                )
+            }.onFailure { err ->
+                showToast(err.message ?: "Prompt response failed")
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Groups & Projects Management
+    // -------------------------------------------------------------------------
+
+    fun openGroupSession(groupId: String) {
+        scope.launch(ioDispatcher) {
+            val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
+            val existing = _state.value.sessions[sessionKey]
+            val sinceSeq = existing?.lastSeq?.takeIf { it > 0L }
+
+            val groupStateEl = runCatching { gateway.getGroupState(groupId) }.getOrNull()
+            val logEvents = runCatching { gateway.getGroupLog(groupId, sinceSeq = sinceSeq) }
+                .getOrDefault(emptyList())
+
+            val stateObj = groupStateEl as? JsonObject
+            val driverStatus = (stateObj?.get("driver_status") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val parsedMembers = parseGroupMembersFromState(stateObj)
+
+            val currentAgents = _state.value.agents
+            val incomingMsgs = logEvents.map { ev ->
+                val matchedAgent = currentAgents.firstOrNull {
+                    it.id.equals(ev.actor, ignoreCase = true) ||
+                        it.displayName.equals(ev.actor, ignoreCase = true)
+                }
+                val isUser = ev.actor.equals("user", ignoreCase = true) ||
+                    ev.actor.equals("human", ignoreCase = true)
+                val isSystem = ev.kind.equals("system", ignoreCase = true)
+                ChatMessage(
+                    id = ev.eventId.ifBlank { "ge-${ev.seq}" },
+                    author = when {
+                        isUser -> MessageAuthor.USER
+                        isSystem -> MessageAuthor.SYSTEM
+                        else -> MessageAuthor.AGENT
+                    },
+                    senderId = ev.actor,
+                    senderName = matchedAgent?.displayName ?: ev.actor.replaceFirstChar { it.uppercase() },
+                    senderAccentHex = matchedAgent?.accentHex ?: 0xFF46DCA8,
+                    text = ev.text,
+                    timestampLabel = ev.createdAt.take(16).ifBlank { "Now" },
+                    seq = ev.seq,
+                )
+            }
+
+            val groupObj = _state.value.groups.firstOrNull { it.id == groupId }
+            val resolvedMembers = parsedMembers.ifEmpty {
+                groupObj?.memberStatuses.orEmpty().ifEmpty {
+                    groupObj?.memberIds.orEmpty().mapIndexed { idx, id ->
+                        val ag = currentAgents.firstOrNull { it.id == id }
+                        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA)
+                        GroupMemberStatus(
+                            agentId = id,
+                            displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
+                            accentHex = ag?.accentHex ?: accents[idx % accents.size],
+                            mood = ag?.mood ?: BuddyMood.IDLE,
                         )
                     }
                 }
+            }
 
-                is UpdateCheckResult.UpToDate -> {
-                    prefs.saveReleaseEtag(result.etag)
-                    _state.update {
-                        it.copy(
-                            availableUpdate = null,
-                            updateStatusMessage = "Up to date (v${BuildConfig.VERSION_NAME})",
+            var toPersist: ChatSession? = null
+            _state.update { st ->
+                val base = st.sessions[sessionKey] ?: ChatSession(
+                    id = groupId,
+                    kind = HomeItemKind.GROUP,
+                    targetId = groupId,
+                    title = groupObj?.name ?: groupId,
+                    subtitle = "${resolvedMembers.size} agents",
+                    groupId = groupId,
+                )
+                val existingIds = base.messages.mapTo(HashSet()) { it.id }
+                val mergedMsgs = (base.messages + incomingMsgs.filter { it.id !in existingIds })
+                    .sortedBy { it.seq }
+                val maxSeq = maxOf(base.lastSeq, logEvents.maxOfOrNull { it.seq } ?: 0L)
+                val next = base.copy(
+                    messages = mergedMsgs,
+                    groupMembers = resolvedMembers,
+                    lastSeq = maxSeq,
+                    subtitle = driverStatus.ifBlank { "${resolvedMembers.size} agents" },
+                )
+                toPersist = next
+                st.copy(
+                    groups = st.groups.map { g ->
+                        if (g.id == groupId) {
+                            g.copy(
+                                driverStatus = driverStatus.ifBlank { g.driverStatus },
+                                memberStatuses = resolvedMembers.ifEmpty { g.memberStatuses },
+                                latestSeq = maxOf(g.latestSeq, maxSeq),
+                            )
+                        } else {
+                            g
+                        }
+                    },
+                    sessions = st.sessions + (sessionKey to next),
+                )
+            }
+            toPersist?.let { persistSessionAsync(sessionKey, it) }
+        }
+    }
+
+    fun createGroup(name: String, memberIds: List<String>, context: String? = null) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty() || memberIds.isEmpty()) return
+        scope.launch(ioDispatcher) {
+            runCatching {
+                val created = gateway.createGroup(cleanName, memberIds, context)
+                _state.update { st ->
+                    val nextGroups = listOf(created) + st.groups.filterNot { it.id == created.id }
+                    st.copy(groups = nextGroups)
+                }
+                persistCatalogAsync()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to create group")
+            }
+        }
+    }
+
+    fun renameGroup(roomId: String, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        scope.launch(ioDispatcher) {
+            runCatching {
+                gateway.renameGroup(roomId, clean)
+                val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+                _state.update { st ->
+                    st.copy(
+                        groups = st.groups.map { if (it.id == roomId) it.copy(name = clean) else it },
+                        sessions = st.sessions[sessionKey]?.let { s ->
+                            st.sessions + (sessionKey to s.copy(title = clean))
+                        } ?: st.sessions,
+                    )
+                }
+                persistCatalogAsync()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to rename group")
+            }
+        }
+    }
+
+    fun updateGroupMembers(roomId: String, memberIds: List<String>) {
+        if (memberIds.isEmpty()) return
+        scope.launch(ioDispatcher) {
+            runCatching {
+                gateway.updateGroupMembers(roomId, memberIds)
+                refreshCatalogInternal()
+                openGroupSession(roomId)
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to update group members")
+            }
+        }
+    }
+
+    fun stopGroup(roomId: String) {
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.stopGroup(roomId) }
+                .onFailure { err -> showToast(err.message ?: "Failed to stop group") }
+        }
+    }
+
+    fun continueGroup(roomId: String) {
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.continueGroup(roomId) }
+                .onFailure { err -> showToast(err.message ?: "Failed to continue group") }
+        }
+    }
+
+    fun retryGroup(roomId: String) {
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.retryGroup(roomId) }
+                .onFailure { err -> showToast(err.message ?: "Failed to retry group") }
+        }
+    }
+
+    fun createProject(
+        name: String,
+        path: String? = null,
+        profile: String? = null,
+        description: String? = null,
+    ) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        scope.launch(ioDispatcher) {
+            runCatching {
+                val created = gateway.createProject(
+                    name = clean,
+                    path = path?.takeIf { it.isNotBlank() },
+                    profile = profile?.takeIf { it.isNotBlank() },
+                    description = description?.takeIf { it.isNotBlank() },
+                )
+                _state.update { st ->
+                    val nextProjects = listOf(created) + st.projects.filterNot { it.id == created.id }
+                    st.copy(projects = nextProjects)
+                }
+                persistCatalogAsync()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to create project")
+            }
+        }
+    }
+
+    fun updateProject(
+        projectId: String,
+        name: String? = null,
+        description: String? = null,
+    ) {
+        scope.launch(ioDispatcher) {
+            runCatching {
+                gateway.updateProject(
+                    projectId = projectId,
+                    name = name?.trim()?.takeIf { it.isNotEmpty() },
+                    description = description,
+                )
+                if (!name.isNullOrBlank()) {
+                    _state.update { st ->
+                        st.copy(
+                            projects = st.projects.map {
+                                if (it.id == projectId) it.copy(label = name.trim()) else it
+                            },
                         )
                     }
+                    persistCatalogAsync()
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to update project")
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Voice Pipeline
+    // -------------------------------------------------------------------------
+
+    fun warmUpVoice(agentId: String) {
+        _state.update { it.copy(activeVoiceAgentId = agentId) }
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            voiceEngine.warmUpLeases(baseUrl = serverUrl, bearerToken = token)
+        }
+    }
+
+    fun releaseVoice() {
+        val serverUrl = _state.value.settings.serverUrl
+        activeVoiceSpeakSessionId = null
+        activeVoiceSubmitJob?.cancel()
+        activeVoiceSubmitJob = null
+        voiceEngine.stopActiveAudio()
+        _state.update { it.copy(activeVoiceAgentId = null) }
+        if (serverUrl.isBlank()) return
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            voiceEngine.releaseLeases(baseUrl = serverUrl, bearerToken = token)
+        }
+    }
+
+    fun cancelVoiceTranscription() {
+        activeVoiceSubmitJob?.cancel()
+        activeVoiceSubmitJob = null
+        voiceEngine.cancelTranscription()
+    }
+
+    fun startVoiceListening(agentId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) {
+            showToast("Connect a Hermes server before starting voice")
+            return
+        }
+        _state.update { it.copy(activeVoiceAgentId = agentId) }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            voiceEngine.startListening(
+                baseUrl = serverUrl,
+                profile = agentId,
+                bearerToken = token,
+                forceBatchMode = !_state.value.isLiveSttPreferred,
+            )
+        }
+    }
+
+    fun stopVoiceAndSubmit(agentId: String) {
+        activeVoiceSubmitJob?.cancel()
+        activeVoiceSubmitJob = scope.launch(ioDispatcher) {
+            try {
+                val result = voiceEngine.stopListeningAndTranscribe()
+                val err = result.exceptionOrNull()
+                if (err != null) {
+                    if (err is CancellationException || !isActive) {
+                        val phase = voiceEngine.state.value.phase
+                        if (phase == VoicePhase.ERROR || phase == VoicePhase.TRANSCRIBING) {
+                            voiceEngine.cancelTranscription()
+                        }
+                    } else {
+                        showToast(err.message ?: "Voice transcription failed")
+                    }
+                    return@launch
+                }
+                if (!isActive) return@launch
+                val clean = result.getOrNull()?.trim().orEmpty()
+                if (clean.isEmpty()) return@launch
+
+                val session = openAgentSession(agentId)
+                val key = PinnedEntry.keyFor(HomeItemKind.AGENT, agentId)
+                val serverUrl = _state.value.settings.serverUrl
+                val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+
+                if (!_state.value.isVoiceMuted && serverUrl.isNotBlank()) {
+                    activeVoiceSpeakSessionId = session.id
+                    runCatching {
+                        voiceEngine.startSpeakingSession(
+                            baseUrl = serverUrl,
+                            profile = agentId,
+                            sessionId = session.id,
+                            bearerToken = token,
+                        )
+                    }.onFailure { speakErr ->
+                        activeVoiceSpeakSessionId = null
+                        if (speakErr is CancellationException) throw speakErr
+                    }
+                } else {
+                    activeVoiceSpeakSessionId = null
                 }
 
-                is UpdateCheckResult.NotModified -> {
-                    _state.update {
-                        it.copy(updateStatusMessage = "Up to date (cached v${BuildConfig.VERSION_NAME})")
-                    }
+                if (!isActive) return@launch
+                sendMessage(
+                    sessionKey = key,
+                    text = clean,
+                    voiceTurn = true,
+                )
+            } catch (ce: CancellationException) {
+                activeVoiceSpeakSessionId = null
+                val phase = voiceEngine.state.value.phase
+                if (phase == VoicePhase.ERROR || phase == VoicePhase.TRANSCRIBING) {
+                    voiceEngine.cancelTranscription()
                 }
+                throw ce
+            }
+        }
+    }
 
-                is UpdateCheckResult.Failed -> {
-                    _state.update {
-                        it.copy(updateStatusMessage = "Update check unavailable: ${result.message}")
+    fun bargeInVoice() {
+        val sessionId = activeVoiceSpeakSessionId ?: ""
+        activeVoiceSpeakSessionId = null
+        voiceEngine.bargeIn(sessionId = sessionId)
+    }
+
+    fun toggleVoiceMute() {
+        val nowMuted = !_state.value.isVoiceMuted
+        _state.update { it.copy(isVoiceMuted = nowMuted) }
+        if (nowMuted && _state.value.voiceState.phase == VoicePhase.SPEAKING) {
+            bargeInVoice()
+        }
+    }
+
+    fun toggleLiveStt() {
+        _state.update { it.copy(isLiveSttPreferred = !it.isLiveSttPreferred) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings, Notifications, Capabilities, Widget, Updates
+    // -------------------------------------------------------------------------
+
+    fun togglePin(itemKey: String) {
+        scope.launch(ioDispatcher) {
+            val wasPinned = itemKey in _state.value.settings.pinnedKeys
+            prefs.togglePin(itemKey)
+            runCatching { localCache.setPinned(itemKey, !wasPinned) }
+        }
+    }
+
+    fun setDefaultTalkAgent(agentId: String) {
+        scope.launch(ioDispatcher) {
+            val agentName = _state.value.agents.firstOrNull { it.id == agentId }?.displayName.orEmpty()
+            prefs.setDefaultTalkAgent(agentId, agentName)
+            runCatching { DoomieTalkWidget.refreshAll(context) }
+        }
+    }
+
+    fun togglePrivateNotifications(
+        enabled: Boolean,
+        relayUrl: String = _state.value.settings.pushRelayUrl,
+    ) {
+        scope.launch(ioDispatcher) {
+            if (!enabled) {
+                runCatching { UnifiedPush.unregister(context) }
+                prefs.setPrivateNotificationsEnabled(false)
+                return@launch
+            }
+            val serverUrl = _state.value.settings.serverUrl
+            if (serverUrl.isBlank()) {
+                showToast("Connect a server before enabling private notifications")
+                return@launch
+            }
+            runCatching {
+                val token = tokenVault.getAuthSession()?.accessToken
+                httpClient.fetchConnectorSetup(serverUrl, bearerToken = token)
+                val cleanRelay = relayUrl.trim()
+                val paired = httpClient.pairConnector(
+                    baseUrl = serverUrl,
+                    relayUrl = cleanRelay,
+                    bearerToken = token,
+                )
+                val existingBundle = tokenVault.getConnectorKeys()
+                val deviceId = existingBundle?.deviceId?.takeIf { it.isNotBlank() }
+                    ?: "android-${UUID.randomUUID().toString().take(12)}"
+                tokenVault.saveConnectorKeys(
+                    ConnectorKeyBundle(
+                        installKey = paired.installKey,
+                        installId = paired.installId,
+                        previewKeyBase64 = paired.previewKey,
+                        relayUrl = paired.relayUrl.ifBlank { cleanRelay },
+                        deviceId = deviceId,
+                        deviceToken = paired.deviceToken ?: existingBundle?.deviceToken,
+                    ),
+                )
+                if (cleanRelay.isNotBlank() || paired.relayUrl.isNotBlank()) {
+                    prefs.savePushRelayUrl(paired.relayUrl.ifBlank { cleanRelay })
+                }
+                prefs.setPrivateNotificationsEnabled(true)
+                _state.update { it.copy(connectorAvailable = true) }
+                runCatching {
+                    val existingDistributor = UnifiedPush.getAckDistributor(context)
+                        ?: UnifiedPush.getSavedDistributor(context)
+                    if (existingDistributor.isNullOrBlank()) {
+                        UnifiedPush.getDistributors(context).firstOrNull()?.let { picked ->
+                            UnifiedPush.saveDistributor(context, picked)
+                        }
                     }
+                    UnifiedPush.register(context)
+                }
+            }.onFailure { err ->
+                prefs.setPrivateNotificationsEnabled(false)
+                showToast(err.message ?: "Private notifications pairing failed")
+            }
+        }
+    }
+
+    fun setCapabilityEnabled(kind: PhoneCapabilityKind, enabled: Boolean) {
+        scope.launch(ioDispatcher) {
+            prefs.setCapabilityEnabled(kind, enabled)
+            runCatching { capabilitiesBridge.syncEnabledCapabilities() }
+        }
+    }
+
+    fun checkForUpdates(force: Boolean = true) {
+        scope.launch(ioDispatcher) {
+            checkForUpdatesInternal(force = force)
+        }
+    }
+
+    private suspend fun checkForUpdatesInternal(force: Boolean) {
+        val currentSettings = _state.value.settings
+        val now = nowMillis()
+        if (!force && currentSettings.lastUpdateCheckAtMillis > 0L) {
+            val elapsed = now - currentSettings.lastUpdateCheckAtMillis
+            if (elapsed in 0 until UPDATE_CHECK_THROTTLE_MS) {
+                return
+            }
+        }
+
+        _state.update { it.copy(updateStatusMessage = "Checking GitHub Releases...") }
+        val result = updater.checkLatestRelease(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            previousEtag = currentSettings.lastReleaseEtag,
+        )
+        prefs.saveLastUpdateCheckAt(now)
+
+        when (result) {
+            is UpdateCheckResult.UpdateAvailable -> {
+                prefs.saveReleaseEtag(result.release.etag)
+                _state.update {
+                    it.copy(
+                        availableUpdate = result.release,
+                        updateStatusMessage = "Update ${result.release.versionTag} is ready",
+                    )
+                }
+            }
+
+            is UpdateCheckResult.UpToDate -> {
+                prefs.saveReleaseEtag(result.etag)
+                _state.update {
+                    it.copy(
+                        availableUpdate = null,
+                        updateStatusMessage = "Up to date (v${BuildConfig.VERSION_NAME})",
+                    )
+                }
+            }
+
+            is UpdateCheckResult.NotModified -> {
+                _state.update {
+                    it.copy(updateStatusMessage = "Up to date (cached v${BuildConfig.VERSION_NAME})")
+                }
+            }
+
+            is UpdateCheckResult.Failed -> {
+                _state.update {
+                    it.copy(updateStatusMessage = "Update check unavailable: ${result.message}")
                 }
             }
         }
     }
 
     fun downloadUpdate(release: ReleaseInfo) {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             _state.update { it.copy(updateDownloadState = UpdateDownloadState.Downloading(0f)) }
-            val updatesDir = File(context.cacheDir, "updates")
+            val updatesDir = java.io.File(context.cacheDir, "updates")
             val result = updater.downloadAndVerify(
                 release = release,
                 updatesDir = updatesDir,
@@ -554,145 +2039,72 @@ class HermesRepository(
         _state.update { it.copy(updateDownloadState = UpdateDownloadState.Idle) }
     }
 
-    private fun persistSessionAsync(sessionKey: String, session: ChatSession) {
-        scope.launch(Dispatchers.IO) {
-            runCatching { localCache.saveSession(sessionKey, session) }
-        }
+    fun clearToast() {
+        _state.update { it.copy(toastMessage = null) }
     }
 
-    private fun persistCatalogAsync() {
-        val current = _state.value
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                localCache.replaceCatalog(current.agents, current.groups, current.projects)
-            }
-        }
+    private fun showToast(message: String) {
+        _state.update { it.copy(toastMessage = message) }
     }
 
-    private fun simulateDemoStream(
-        sessionKey: String,
-        session: ChatSession,
-        userMsg: ChatMessage,
-        prompt: String,
-    ) {
-        demoStreamJob?.cancel()
-        val streamId = "a-${System.currentTimeMillis()}"
-        val placeholder = ChatMessage(
-            id = streamId,
-            author = MessageAuthor.AGENT,
-            senderName = if (session.kind == HomeItemKind.GROUP) "Hermes" else session.title,
-            senderAccentHex = 0xFF46DCA8,
-            text = "",
-            timestampLabel = "Now",
-            thinkingText = "Reviewing your request in Demo Mode...",
-            toolSteps = listOf(
-                ToolStep(
-                    id = "tool-demo",
-                    name = "context_lookup",
-                    preview = prompt.take(40),
-                    isRunning = true,
-                ),
-            ),
-            isStreaming = true,
-        )
-
-        _state.update { st ->
-            st.copy(
-                sessions = st.sessions + (
-                    sessionKey to session.copy(
-                        messages = session.messages + userMsg + placeholder,
-                        isStreaming = true,
-                        activeMood = BuddyMood.USING_TOOL,
-                        activeToolLabel = "Checking context...",
-                    )
-                ),
-            )
-        }
-
-        demoStreamJob = scope.launch {
-            delay(500)
-            val fullText = "Heard you loud and clear: \"$prompt\". " +
-                "When you connect your Hermes Gateway (:9120) in Settings, this chat streams live tokens, tool pills, and 1-tap approvals straight from your agents."
-            val chunks = fullText.chunked(18)
-            var accumulated = ""
-            for (chunk in chunks) {
-                delay(70)
-                accumulated += chunk
-                _state.update { st ->
-                    val current = st.sessions[sessionKey] ?: return@update st
-                    val msgs = current.messages.map { msg ->
-                        if (msg.id == streamId) {
-                            msg.copy(
-                                text = accumulated,
-                                toolSteps = msg.toolSteps.map {
-                                    it.copy(isRunning = false, summary = "Ready", durationSeconds = 0.4)
-                                },
-                            )
-                        } else {
-                            msg
-                        }
-                    }
-                    st.copy(
-                        sessions = st.sessions + (
-                            sessionKey to current.copy(
-                                messages = msgs,
-                                activeMood = BuddyMood.SPEAKING,
-                                activeToolLabel = null,
-                            )
-                        ),
-                    )
-                }
-            }
-            var completedSession: ChatSession? = null
-            _state.update { st ->
-                val current = st.sessions[sessionKey] ?: return@update st
-                val msgs = current.messages.map {
-                    if (it.id == streamId) it.copy(isStreaming = false) else it
-                }
-                val done = current.copy(
-                    messages = msgs,
-                    isStreaming = false,
-                    activeMood = BuddyMood.HAPPY,
-                )
-                completedSession = done
-                st.copy(sessions = st.sessions + (sessionKey to done))
-            }
-            completedSession?.let { persistSessionAsync(sessionKey, it) }
-        }
-    }
-
-    private fun appendAgentMessage(sessionKey: String, text: String) {
-        var updatedSession: ChatSession? = null
-        _state.update { st ->
-            val current = st.sessions[sessionKey] ?: return@update st
-            val msg = ChatMessage(
-                id = "err-${System.currentTimeMillis()}",
-                author = MessageAuthor.AGENT,
-                senderName = current.title,
-                text = text,
-                timestampLabel = "Now",
-            )
-            val next = current.copy(
-                messages = current.messages + msg,
-                isStreaming = false,
-                activeMood = BuddyMood.IDLE,
-            )
-            updatedSession = next
-            st.copy(sessions = st.sessions + (sessionKey to next))
-        }
-        updatedSession?.let { persistSessionAsync(sessionKey, it) }
-    }
+    // -------------------------------------------------------------------------
+    // Gateway Event Handling
+    // -------------------------------------------------------------------------
 
     private fun handleGatewayEvent(event: HermesGatewayEvent) {
         when (event) {
+            is HermesGatewayEvent.GatewayReady -> Unit
+
+            is HermesGatewayEvent.MessageStart -> {
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    val hasStreaming = session.messages.lastOrNull()?.let {
+                        it.author == MessageAuthor.AGENT && it.isStreaming
+                    } == true
+                    val nextMsgs = if (hasStreaming) {
+                        session.messages
+                    } else {
+                        session.messages + ChatMessage(
+                            id = "live-${nowMillis()}",
+                            author = MessageAuthor.AGENT,
+                            senderName = session.title,
+                            text = "",
+                            timestampLabel = "Now",
+                            isStreaming = true,
+                        )
+                    }
+                    session.copy(
+                        messages = nextMsgs,
+                        isStreaming = true,
+                        activeMood = BuddyMood.THINKING,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+            }
+
+            is HermesGatewayEvent.ReasoningDelta -> {
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    session.copy(
+                        activeThinkingText = session.activeThinkingText + event.delta,
+                        activeMood = BuddyMood.THINKING,
+                        isStreaming = true,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+            }
+
             is HermesGatewayEvent.MessageDelta -> {
+                if (event.sessionId == activeVoiceSpeakSessionId && !_state.value.isVoiceMuted) {
+                    scope.launch(ttsDispatcher) {
+                        runCatching { voiceEngine.streamTtsText(event.delta) }
+                    }
+                }
                 updateSessionById(event.sessionId, persist = false) { session ->
                     val last = session.messages.lastOrNull()
                     val updatedMsgs = if (last != null && last.author == MessageAuthor.AGENT && last.isStreaming) {
                         session.messages.dropLast(1) + last.copy(text = last.text + event.delta)
                     } else {
                         session.messages + ChatMessage(
-                            id = "live-${System.currentTimeMillis()}",
+                            id = "live-${nowMillis()}",
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = event.delta,
@@ -704,83 +2116,526 @@ class HermesRepository(
                         messages = updatedMsgs,
                         isStreaming = true,
                         activeMood = BuddyMood.SPEAKING,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
             }
 
-            is HermesGatewayEvent.ReasoningDelta -> {
+            is HermesGatewayEvent.MessageInterim -> {
                 updateSessionById(event.sessionId, persist = false) { session ->
+                    val last = session.messages.lastOrNull()
+                    val updatedMsgs = if (last != null && last.author == MessageAuthor.AGENT && last.isStreaming) {
+                        val combined = if (last.text.isBlank()) event.text else "${last.text}\n${event.text}"
+                        session.messages.dropLast(1) + last.copy(text = combined)
+                    } else {
+                        session.messages + ChatMessage(
+                            id = "interim-${nowMillis()}",
+                            author = MessageAuthor.AGENT,
+                            senderName = session.title,
+                            text = event.text,
+                            timestampLabel = "Now",
+                            isStreaming = true,
+                        )
+                    }
                     session.copy(
-                        activeThinkingText = session.activeThinkingText + event.delta,
-                        activeMood = BuddyMood.THINKING,
+                        messages = updatedMsgs,
                         isStreaming = true,
+                        activeMood = BuddyMood.SPEAKING,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
+                }
+            }
+
+            is HermesGatewayEvent.MessageComplete -> {
+                if (event.sessionId == activeVoiceSpeakSessionId) {
+                    activeVoiceSpeakSessionId = null
+                    scope.launch(ttsDispatcher) {
+                        runCatching { voiceEngine.finishTtsText() }
+                    }
+                }
+                var finalPreviewText = event.text
+                var completedTargetId: String? = null
+                updateSessionById(event.sessionId, persist = true) { session ->
+                    completedTargetId = session.targetId
+                    val errorSuffix = event.error?.takeIf { it.isNotBlank() }
+                    val hasStreaming = session.messages.any { it.isStreaming }
+                    val finalized = if (hasStreaming) {
+                        session.messages.map { msg ->
+                            if (msg.isStreaming) {
+                                val resolvedText = event.text.ifBlank { msg.text }.let { base ->
+                                    if (errorSuffix != null && base.isBlank()) "Error: $errorSuffix" else base
+                                }
+                                finalPreviewText = resolvedText
+                                msg.copy(
+                                    text = resolvedText,
+                                    thinkingText = session.activeThinkingText.takeIf { it.isNotBlank() } ?: msg.thinkingText,
+                                    toolSteps = msg.toolSteps.map { it.copy(isRunning = false) },
+                                    isStreaming = false,
+                                    seq = event.seq ?: msg.seq,
+                                )
+                            } else {
+                                msg
+                            }
+                        }
+                    } else if (event.text.isNotBlank() || errorSuffix != null) {
+                        val resolvedText = event.text.ifBlank { "Error: $errorSuffix" }
+                        finalPreviewText = resolvedText
+                        session.messages + ChatMessage(
+                            id = "done-${nowMillis()}",
+                            author = MessageAuthor.AGENT,
+                            senderName = session.title,
+                            text = resolvedText,
+                            timestampLabel = "Now",
+                            thinkingText = session.activeThinkingText.takeIf { it.isNotBlank() },
+                            isStreaming = false,
+                            seq = event.seq ?: 0L,
+                        )
+                    } else {
+                        session.messages
+                    }
+                    session.copy(
+                        messages = finalized,
+                        isStreaming = false,
+                        activeMood = if (errorSuffix != null) BuddyMood.IDLE else BuddyMood.HAPPY,
+                        activeThinkingText = "",
+                        activeToolLabel = null,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+                completedTargetId?.let { targetId ->
+                    _state.update { st ->
+                        st.copy(
+                            agents = st.agents.map { ag ->
+                                if (ag.id == targetId) {
+                                    ag.copy(
+                                        mood = BuddyMood.HAPPY,
+                                        lastPreview = finalPreviewText.ifBlank { ag.lastPreview },
+                                        lastUpdatedLabel = "Now",
+                                    )
+                                } else {
+                                    ag
+                                }
+                            },
+                        )
+                    }
+                    persistCatalogAsync()
                 }
             }
 
             is HermesGatewayEvent.ToolStart -> {
                 updateSessionById(event.sessionId, persist = false) { session ->
+                    val newStep = ToolStep(
+                        id = event.toolId,
+                        name = event.name,
+                        preview = event.preview,
+                        isRunning = true,
+                    )
+                    val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        val existingIdx = msg.toolSteps.indexOfFirst { it.id == event.toolId }
+                        val nextSteps = if (existingIdx >= 0) {
+                            msg.toolSteps.toMutableList().apply { set(existingIdx, newStep) }
+                        } else {
+                            msg.toolSteps + newStep
+                        }
+                        msg.copy(toolSteps = nextSteps)
+                    }
                     session.copy(
+                        messages = updatedMsgs,
+                        isStreaming = true,
                         activeMood = BuddyMood.USING_TOOL,
                         activeToolLabel = "${event.name}: ${event.preview}".trimEnd(':', ' '),
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+            }
+
+            is HermesGatewayEvent.ToolProgress -> {
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        msg.copy(
+                            toolSteps = msg.toolSteps.map { step ->
+                                if (step.id == event.toolId) {
+                                    step.copy(summary = event.progressText)
+                                } else {
+                                    step
+                                }
+                            },
+                        )
+                    }
+                    session.copy(
+                        messages = updatedMsgs,
+                        activeMood = BuddyMood.USING_TOOL,
+                        activeToolLabel = event.progressText.ifBlank { session.activeToolLabel },
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
             }
 
             is HermesGatewayEvent.ToolComplete -> {
                 updateSessionById(event.sessionId, persist = false) { session ->
-                    session.copy(activeToolLabel = null)
+                    val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        msg.copy(
+                            toolSteps = msg.toolSteps.map { step ->
+                                if (step.id == event.toolId) {
+                                    step.copy(
+                                        isRunning = false,
+                                        summary = event.summary.ifBlank { step.summary },
+                                        durationSeconds = event.durationSeconds,
+                                    )
+                                } else {
+                                    step
+                                }
+                            },
+                        )
+                    }
+                    val stillRunning = updatedMsgs.lastOrNull()?.toolSteps?.any { it.isRunning } == true
+                    session.copy(
+                        messages = updatedMsgs,
+                        activeToolLabel = if (stillRunning) session.activeToolLabel else null,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
                 }
             }
 
-            is HermesGatewayEvent.MessageComplete -> {
-                updateSessionById(event.sessionId, persist = true) { session ->
-                    val finalized = session.messages.map {
-                        if (it.isStreaming) {
-                            it.copy(
-                                text = event.text.ifBlank { it.text },
-                                thinkingText = session.activeThinkingText.takeIf { t -> t.isNotBlank() } ?: it.thinkingText,
-                                isStreaming = false,
-                            )
-                        } else {
-                            it
-                        }
+            is HermesGatewayEvent.ToolOutputRisk -> {
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        msg.copy(
+                            toolSteps = msg.toolSteps.map { step ->
+                                if (step.id == event.toolId) {
+                                    step.copy(
+                                        riskFlagged = true,
+                                        summary = step.summary.ifBlank { event.reason },
+                                    )
+                                } else {
+                                    step
+                                }
+                            },
+                        )
                     }
                     session.copy(
-                        messages = finalized,
-                        isStreaming = false,
-                        activeMood = BuddyMood.HAPPY,
-                        activeThinkingText = "",
-                        activeToolLabel = null,
+                        messages = updatedMsgs,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+            }
+
+            is HermesGatewayEvent.SubagentStart -> {
+                val toolId = "sub-${event.subagentId}"
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    val step = ToolStep(
+                        id = toolId,
+                        name = event.title.ifBlank { "Subagent ${event.subagentId}" },
+                        preview = "Working in background",
+                        isRunning = true,
+                    )
+                    val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        msg.copy(toolSteps = msg.toolSteps.filterNot { it.id == toolId } + step)
+                    }
+                    session.copy(
+                        messages = updatedMsgs,
+                        activeMood = BuddyMood.USING_TOOL,
+                        activeToolLabel = step.name,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+            }
+
+            is HermesGatewayEvent.SubagentProgress -> {
+                val toolId = "sub-${event.subagentId}"
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        msg.copy(
+                            toolSteps = msg.toolSteps.map {
+                                if (it.id == toolId) it.copy(summary = event.message) else it
+                            },
+                        )
+                    }
+                    session.copy(
+                        messages = updatedMsgs,
+                        activeToolLabel = event.message.ifBlank { session.activeToolLabel },
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+            }
+
+            is HermesGatewayEvent.SubagentComplete -> {
+                val toolId = "sub-${event.subagentId}"
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        msg.copy(
+                            toolSteps = msg.toolSteps.map {
+                                if (it.id == toolId) it.copy(isRunning = false, summary = event.summary) else it
+                            },
+                        )
+                    }
+                    session.copy(
+                        messages = updatedMsgs,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
             }
 
             is HermesGatewayEvent.ApprovalRequested -> {
-                updateSessionById(event.request.sessionId, persist = true) { session ->
+                var persistedPair: Pair<String, ChatSession>? = null
+                _state.update { st ->
+                    val match = st.sessions.entries.firstOrNull { it.value.id == event.request.sessionId }
+                    val targetId = match?.value?.targetId ?: event.request.memberId
+                    val nextSessions = if (match != null) {
+                        val next = match.value.copy(
+                            pendingApproval = event.request,
+                            activeMood = BuddyMood.WAITING_APPROVAL,
+                            lastSeq = maxSeq(match.value.lastSeq, event.seq),
+                        )
+                        persistedPair = match.key to next
+                        st.sessions + (match.key to next)
+                    } else {
+                        st.sessions
+                    }
+                    val nextAgents = if (!targetId.isNullOrBlank()) {
+                        st.agents.map { ag ->
+                            if (ag.id == targetId) {
+                                ag.copy(hasPendingApproval = true, mood = BuddyMood.WAITING_APPROVAL)
+                            } else {
+                                ag
+                            }
+                        }
+                    } else {
+                        st.agents
+                    }
+                    st.copy(agents = nextAgents, sessions = nextSessions)
+                }
+                persistedPair?.let { (key, session) -> persistSessionAsync(key, session) }
+                persistCatalogAsync()
+            }
+
+            is HermesGatewayEvent.ClarifyRequested -> {
+                var persistedPair: Pair<String, ChatSession>? = null
+                _state.update { st ->
+                    val match = st.sessions.entries.firstOrNull { it.value.id == event.request.sessionId }
+                    val targetId = match?.value?.targetId
+                    val nextSessions = if (match != null) {
+                        val next = match.value.copy(
+                            pendingClarify = event.request,
+                            activeMood = BuddyMood.WAITING_APPROVAL,
+                            lastSeq = maxSeq(match.value.lastSeq, event.seq),
+                        )
+                        persistedPair = match.key to next
+                        st.sessions + (match.key to next)
+                    } else {
+                        st.sessions
+                    }
+                    val nextAgents = if (!targetId.isNullOrBlank()) {
+                        st.agents.map { ag ->
+                            if (ag.id == targetId) {
+                                ag.copy(hasPendingApproval = true, mood = BuddyMood.WAITING_APPROVAL)
+                            } else {
+                                ag
+                            }
+                        }
+                    } else {
+                        st.agents
+                    }
+                    st.copy(agents = nextAgents, sessions = nextSessions)
+                }
+                persistedPair?.let { (key, session) -> persistSessionAsync(key, session) }
+                persistCatalogAsync()
+            }
+
+            is HermesGatewayEvent.SensitivePromptRequested -> {
+                // NEVER persist pendingSensitivePrompt to Room
+                updateSessionById(event.request.sessionId, persist = false) { session ->
                     session.copy(
-                        pendingApproval = event.request,
+                        pendingSensitivePrompt = event.request,
                         activeMood = BuddyMood.WAITING_APPROVAL,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
             }
 
             is HermesGatewayEvent.RequestCancelled -> {
                 _state.update { st ->
+                    var clearedTargetId: String? = null
                     val updated = st.sessions.mapValues { (key, s) ->
-                        if (s.pendingApproval?.requestId == event.requestId) {
-                            val cleared = s.copy(pendingApproval = null, activeMood = BuddyMood.IDLE)
-                            persistSessionAsync(key, cleared)
+                        val matchesApproval = s.pendingApproval?.requestId == event.requestId
+                        val matchesClarify = s.pendingClarify?.requestId == event.requestId
+                        val matchesSensitive = s.pendingSensitivePrompt?.requestId == event.requestId
+                        if (matchesApproval || matchesClarify || matchesSensitive) {
+                            clearedTargetId = s.targetId
+                            val cleared = s.copy(
+                                pendingApproval = if (matchesApproval) null else s.pendingApproval,
+                                pendingClarify = if (matchesClarify) null else s.pendingClarify,
+                                pendingSensitivePrompt = if (matchesSensitive) null else s.pendingSensitivePrompt,
+                                activeMood = BuddyMood.IDLE,
+                            )
+                            if (matchesApproval || matchesClarify) {
+                                persistSessionAsync(key, cleared)
+                            }
                             cleared
                         } else {
                             s
                         }
                     }
-                    st.copy(sessions = updated)
+                    val updatedAgents = if (clearedTargetId != null) {
+                        st.agents.map { ag ->
+                            if (ag.id == clearedTargetId) ag.copy(hasPendingApproval = false, mood = BuddyMood.IDLE) else ag
+                        }
+                    } else {
+                        st.agents
+                    }
+                    st.copy(agents = updatedAgents, sessions = updated)
                 }
             }
 
-            else -> Unit
+            is HermesGatewayEvent.SessionTitle -> {
+                if (event.title.isNotBlank()) {
+                    updateSessionById(event.sessionId, persist = true) { session ->
+                        session.copy(
+                            title = event.title,
+                            lastSeq = maxSeq(session.lastSeq, event.seq),
+                        )
+                    }
+                }
+            }
+
+            is HermesGatewayEvent.StatusUpdate -> {
+                updateSessionById(event.sessionId, persist = false) { session ->
+                    val statusMood = when (event.status.trim().lowercase()) {
+                        "thinking", "reasoning" -> BuddyMood.THINKING
+                        "speaking", "streaming" -> BuddyMood.SPEAKING
+                        "tool", "using_tool" -> BuddyMood.USING_TOOL
+                        "waiting_approval", "approval" -> BuddyMood.WAITING_APPROVAL
+                        "idle", "ready" -> BuddyMood.IDLE
+                        else -> session.activeMood
+                    }
+                    session.copy(
+                        subtitle = event.status.ifBlank { session.subtitle },
+                        activeMood = statusMood,
+                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                    )
+                }
+            }
+
+            is HermesGatewayEvent.SessionsChanged -> {
+                refreshCatalog()
+            }
+
+            is HermesGatewayEvent.SessionResumed -> {
+                val resumed = event.result
+                val sessionId = resumed.sessionId
+                if (sessionId.isNotBlank()) {
+                    val epoch = (_state.value.connectionState as? ConnectionState.Connected)?.replayEpoch
+                    if (resumed.lastSeq > 0L) {
+                        scope.launch(ioDispatcher) {
+                            runCatching { localCache.updateWatermark(sessionId, resumed.lastSeq, epoch) }
+                        }
+                    }
+                    val mappedMessages = resumed.messages.mapIndexed { idx, dto -> dto.toChatMessage(idx) }
+                    val openApproval = resumed.openApprovals.firstOrNull()
+                    val openClarify = resumed.openClarifies.firstOrNull()
+                    val openSensitive = resumed.openSensitivePrompts.firstOrNull()
+                    val hasOpenRequest = openApproval != null || openClarify != null || openSensitive != null
+                    var targetId: String? = null
+                    updateSessionById(sessionId, persist = true) { current ->
+                        targetId = current.targetId
+                        val mergedMessages = if (mappedMessages.isNotEmpty()) mappedMessages else current.messages
+                        current.copy(
+                            id = resumed.sessionId.ifBlank { current.id },
+                            messages = mergedMessages,
+                            pendingApproval = openApproval,
+                            pendingClarify = openClarify,
+                            pendingSensitivePrompt = openSensitive,
+                            activeMood = if (hasOpenRequest) BuddyMood.WAITING_APPROVAL else current.activeMood,
+                            lastSeq = maxOf(current.lastSeq, resumed.lastSeq),
+                        )
+                    }
+                    if (hasOpenRequest) {
+                        markAgentPending(targetId ?: openApproval?.memberId, pending = true)
+                    } else if (targetId != null) {
+                        _state.update { st ->
+                            st.copy(
+                                agents = st.agents.map { ag ->
+                                    if (ag.id == targetId && ag.hasPendingApproval) {
+                                        ag.copy(hasPendingApproval = false, mood = BuddyMood.IDLE)
+                                    } else {
+                                        ag
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            is HermesGatewayEvent.ProjectsChanged -> {
+                scope.launch(ioDispatcher) {
+                    val pinnedIds = _state.value.settings.pinnedKeys.toList()
+                    val projects = runCatching { gateway.getProjectsTree(pinnedIds = pinnedIds) }.getOrNull()
+                    if (projects != null) {
+                        _state.update { it.copy(projects = projects) }
+                        persistCatalogAsync()
+                    }
+                }
+            }
+
+            is HermesGatewayEvent.GroupsChanged -> {
+                scope.launch(ioDispatcher) {
+                    val groups = runCatching { gateway.listGroups() }.getOrNull()
+                    if (groups != null) {
+                        _state.update { it.copy(groups = groups) }
+                        persistCatalogAsync()
+                    }
+                    val openRoomIds = event.roomIds.filter { roomId ->
+                        _state.value.sessions.containsKey(PinnedEntry.keyFor(HomeItemKind.GROUP, roomId))
+                    }
+                    openRoomIds.forEach { openGroupSession(it) }
+                }
+            }
+
+            is HermesGatewayEvent.Unknown -> Unit
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers & Persistence
+    // -------------------------------------------------------------------------
+
+    private fun markAgentPending(agentId: String?, pending: Boolean) {
+        if (agentId.isNullOrBlank()) return
+        _state.update { st ->
+            st.copy(
+                agents = st.agents.map { ag ->
+                    if (ag.id == agentId) {
+                        ag.copy(
+                            hasPendingApproval = pending,
+                            mood = if (pending) BuddyMood.WAITING_APPROVAL else BuddyMood.IDLE,
+                        )
+                    } else {
+                        ag
+                    }
+                },
+            )
+        }
+        persistCatalogAsync()
+    }
+
+    private fun updateOrCreateStreamingMessage(
+        session: ChatSession,
+        transform: (ChatMessage) -> ChatMessage,
+    ): List<ChatMessage> {
+        val last = session.messages.lastOrNull()
+        return if (last != null && last.author == MessageAuthor.AGENT && last.isStreaming) {
+            session.messages.dropLast(1) + transform(last)
+        } else {
+            val base = ChatMessage(
+                id = "live-${nowMillis()}",
+                author = MessageAuthor.AGENT,
+                senderName = session.title,
+                text = "",
+                timestampLabel = "Now",
+                isStreaming = true,
+            )
+            session.messages + transform(base)
         }
     }
 
@@ -799,5 +2654,131 @@ class HermesRepository(
             st.copy(sessions = st.sessions + (match.key to next))
         }
         persistedPair?.let { (key, session) -> persistSessionAsync(key, session) }
+    }
+
+    private fun appendAgentMessage(sessionKey: String, text: String) {
+        var updatedSession: ChatSession? = null
+        _state.update { st ->
+            val current = st.sessions[sessionKey] ?: return@update st
+            val msg = ChatMessage(
+                id = "err-${nowMillis()}",
+                author = MessageAuthor.AGENT,
+                senderName = current.title,
+                text = text,
+                timestampLabel = "Now",
+            )
+            val next = current.copy(
+                messages = current.messages + msg,
+                isStreaming = false,
+                activeMood = BuddyMood.IDLE,
+            )
+            updatedSession = next
+            st.copy(sessions = st.sessions + (sessionKey to next))
+        }
+        updatedSession?.let { persistSessionAsync(sessionKey, it) }
+    }
+
+    private fun persistSessionAsync(sessionKey: String, session: ChatSession) {
+        scope.launch(ioDispatcher) {
+            runCatching { localCache.saveSession(sessionKey, session) }
+        }
+    }
+
+    private fun persistCatalogAsync() {
+        val current = _state.value
+        scope.launch(ioDispatcher) {
+            runCatching {
+                localCache.replaceCatalog(current.agents, current.groups, current.projects)
+            }
+        }
+    }
+
+    private fun parseGroupMembersFromState(obj: JsonObject?): List<GroupMemberStatus> {
+        if (obj == null) return emptyList()
+        val arr = obj["members"] as? JsonArray ?: return emptyList()
+        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA)
+        val currentAgents = _state.value.agents
+        return arr.mapIndexedNotNull { idx, elem ->
+            when (elem) {
+                is JsonPrimitive -> {
+                    val id = elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
+                    val ag = currentAgents.firstOrNull { it.id == id }
+                    GroupMemberStatus(
+                        agentId = id,
+                        displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
+                        accentHex = ag?.accentHex ?: accents[idx % accents.size],
+                        mood = ag?.mood ?: BuddyMood.IDLE,
+                    )
+                }
+                is JsonObject -> {
+                    val id = listOf("agent_id", "id", "member_id", "name", "profile")
+                        .firstNotNullOfOrNull { k -> (elem[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
+                        ?: return@mapIndexedNotNull null
+                    val ag = currentAgents.firstOrNull { it.id == id }
+                    val displayName = listOf("display_name", "displayName", "name")
+                        .firstNotNullOfOrNull { k -> (elem[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
+                        ?: ag?.displayName
+                        ?: id.replaceFirstChar { it.uppercase() }
+                    val moodRaw = (elem["mood"] as? JsonPrimitive)?.contentOrNull
+                        ?: (elem["status"] as? JsonPrimitive)?.contentOrNull
+                    val mood = when (moodRaw?.trim()?.lowercase()) {
+                        "thinking", "busy", "running" -> BuddyMood.THINKING
+                        "using_tool", "tool" -> BuddyMood.USING_TOOL
+                        "waiting_approval", "approval" -> BuddyMood.WAITING_APPROVAL
+                        "speaking", "streaming" -> BuddyMood.SPEAKING
+                        "sleeping", "offline" -> BuddyMood.SLEEPING
+                        else -> BuddyMood.IDLE
+                    }
+                    GroupMemberStatus(
+                        agentId = id,
+                        displayName = displayName,
+                        accentHex = ag?.accentHex ?: accents[idx % accents.size],
+                        mood = mood,
+                    )
+                }
+                else -> null
+            }
+        }
+    }
+
+    private fun ResumedMessageDto.toChatMessage(index: Int): ChatMessage {
+        val roleLower = (author ?: role).trim().lowercase()
+        val msgAuthor = when (roleLower) {
+            "user", "human" -> MessageAuthor.USER
+            "system" -> MessageAuthor.SYSTEM
+            else -> MessageAuthor.AGENT
+        }
+        val body = text.ifBlank { content.orEmpty() }
+        val ag = _state.value.agents.firstOrNull { it.id == senderId || it.displayName == senderName }
+        return ChatMessage(
+            id = id.ifBlank { "res-$index-$seq" },
+            author = msgAuthor,
+            senderName = senderName.ifBlank { ag?.displayName.orEmpty() },
+            senderAccentHex = ag?.accentHex ?: 0xFF46DCA8,
+            text = body,
+            timestampLabel = createdAt?.take(16).orEmpty(),
+            senderId = senderId,
+            seq = seq,
+        )
+    }
+
+    private fun maxSeq(current: Long, incoming: Long?): Long =
+        if (incoming != null && incoming > current) incoming else current
+
+    fun close() {
+        stopLanDiscovery()
+        stagedAttachmentBytes.clear()
+        voiceEngine.release()
+        gateway.close()
+        httpClient.close()
+        updater.close()
+        scope.cancel()
+    }
+
+    companion object {
+        const val UPDATE_CHECK_THROTTLE_MS = 43_200_000L // 12 hours
+
+        fun projectSessionKey(projectId: String, sessionId: String): String =
+            "project:$projectId:$sessionId"
     }
 }

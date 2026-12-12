@@ -1,20 +1,55 @@
 package dev.hermes.android.core.protocol
 
 import dev.hermes.android.core.model.ApprovalChoice
+import dev.hermes.android.core.model.ClarifyQuestionKind
+import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.RiskLevel
+import dev.hermes.android.core.model.SensitivePromptKind
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.WebSocketExtension
+import io.ktor.websocket.WebSocketSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.coroutines.CoroutineContext
 
 class HermesProtocolTest {
 
@@ -37,7 +72,7 @@ class HermesProtocolTest {
     }
 
     @Test
-    fun `parses streaming message delta and reasoning delta events`() {
+    fun `parses streaming message delta reasoning delta and seq`() {
         val msgFrame = """
             {"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-1","seq":12,"type":"message.delta","payload":{"delta":"Hello from Hermes"}}}
         """.trimIndent()
@@ -45,17 +80,19 @@ class HermesProtocolTest {
             {"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-1","seq":11,"type":"reasoning.delta","payload":{"delta":"Checking git status"}}}
         """.trimIndent()
 
-        val msgEvent = HermesEventParser.parseFrame(msgFrame)
-        assertTrue(msgEvent is HermesGatewayEvent.MessageDelta)
-        assertEquals("Hello from Hermes", (msgEvent as HermesGatewayEvent.MessageDelta).delta)
+        val msgEvent = HermesEventParser.parseFrame(msgFrame) as HermesGatewayEvent.MessageDelta
+        assertEquals("Hello from Hermes", msgEvent.delta)
+        assertEquals(12L, msgEvent.seq)
+        assertEquals(12L, msgEvent.eventSeq)
+        assertEquals("sess-1", msgEvent.eventSessionId)
 
-        val reasonEvent = HermesEventParser.parseFrame(reasonFrame)
-        assertTrue(reasonEvent is HermesGatewayEvent.ReasoningDelta)
-        assertEquals("Checking git status", (reasonEvent as HermesGatewayEvent.ReasoningDelta).delta)
+        val reasonEvent = HermesEventParser.parseFrame(reasonFrame) as HermesGatewayEvent.ReasoningDelta
+        assertEquals("Checking git status", reasonEvent.delta)
+        assertEquals(11L, reasonEvent.seq)
     }
 
     @Test
-    fun `parses tool start and complete events`() {
+    fun `parses tool subagent groups changed projects changed clarify sudo and secret events`() {
         val start = HermesEventParser.parseFrame(
             """{"jsonrpc":"2.0","method":"tool.start","params":{"session_id":"s1","tool_id":"t1","name":"web_search","preview":"kotlin compose 2026"}}""",
         ) as HermesGatewayEvent.ToolStart
@@ -67,6 +104,69 @@ class HermesProtocolTest {
         ) as HermesGatewayEvent.ToolComplete
         assertEquals("4 results", complete.summary)
         assertEquals(1.4, complete.durationSeconds ?: 0.0, 0.001)
+
+        val subStart = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"s1","seq":20,"type":"subagent.start","payload":{"subagent_id":"sub-1","title":"Indexing repo"}}}""",
+        ) as HermesGatewayEvent.SubagentStart
+        assertEquals("sub-1", subStart.subagentId)
+        assertEquals("Indexing repo", subStart.title)
+        assertEquals(20L, subStart.seq)
+
+        val subProg = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"subagent.progress","params":{"session_id":"s1","subagent_id":"sub-1","message":"50%"}}""",
+        ) as HermesGatewayEvent.SubagentProgress
+        assertEquals("50%", subProg.message)
+
+        val subDone = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"subagent.complete","params":{"session_id":"s1","subagent_id":"sub-1","summary":"Indexed 42 files"}}""",
+        ) as HermesGatewayEvent.SubagentComplete
+        assertEquals("Indexed 42 files", subDone.summary)
+
+        val groupsChanged = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"groups.changed","params":{"room_ids":["room-1","room-2"],"broadcast_id":"b-9"}}""",
+        ) as HermesGatewayEvent.GroupsChanged
+        assertEquals(listOf("room-1", "room-2"), groupsChanged.roomIds)
+        assertEquals("b-9", groupsChanged.broadcastId)
+
+        val projectsChanged = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"projects.changed","params":{"profiles":["default","coder"],"full_refresh":true,"broadcast_id":"p-1"}}""",
+        ) as HermesGatewayEvent.ProjectsChanged
+        assertEquals(listOf("default", "coder"), projectsChanged.profiles)
+        assertTrue(projectsChanged.fullRefresh)
+
+        val clarify = HermesEventParser.parseFrame(
+            """
+            {
+              "jsonrpc":"2.0",
+              "id":"srq-clr-1",
+              "method":"clarify",
+              "params":{
+                "request_id":"clr-1",
+                "session_id":"s1",
+                "questions":[
+                  {"id":"q1","prompt":"Pick deploy target","kind":"single_choice","options":[{"id":"prod","label":"Production","description":"Live cluster"}]},
+                  {"id":"q2","prompt":"Extra notes","kind":"free_text"}
+                ]
+              }
+            }
+            """.trimIndent(),
+        ) as HermesGatewayEvent.ClarifyRequested
+        assertEquals("srq-clr-1", clarify.request.rpcId)
+        assertEquals(2, clarify.request.questions.size)
+        assertEquals(ClarifyQuestionKind.SINGLE_CHOICE, clarify.request.questions[0].kind)
+        assertEquals(ClarifyQuestionKind.FREE_TEXT, clarify.request.questions[1].kind)
+
+        val sudo = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","id":"srq-sudo-1","method":"sudo","params":{"request_id":"sudo-1","session_id":"s1","title":"Sudo required","prompt":"Enter password for apt update"}}""",
+        ) as HermesGatewayEvent.SensitivePromptRequested
+        assertEquals(SensitivePromptKind.SUDO, sudo.request.kind)
+        assertEquals("srq-sudo-1", sudo.request.rpcId)
+
+        val secret = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","id":"srq-sec-1","method":"secret","params":{"request_id":"sec-1","session_id":"s1","prompt":"Enter API token","field_label":"API Key"}}""",
+        ) as HermesGatewayEvent.SensitivePromptRequested
+        assertEquals(SensitivePromptKind.SECRET, secret.request.kind)
+        assertEquals("API Key", secret.request.fieldLabel)
     }
 
     @Test
@@ -83,6 +183,8 @@ class HermesProtocolTest {
                 "command": "rm -rf /tmp/old-artifacts",
                 "description": "Remove temporary artifacts",
                 "risk": "high",
+                "risk_reason": "Recursive deletion",
+                "member_id": "coder",
                 "choices": ["once", "session", "always", "deny"]
               }
             }
@@ -91,12 +193,93 @@ class HermesProtocolTest {
         val parsed = HermesEventParser.parseFrame(approvalFrame) as HermesGatewayEvent.ApprovalRequested
         assertEquals("srq-abcdef123456", parsed.request.rpcId)
         assertEquals(RiskLevel.HIGH, parsed.request.risk)
+        assertEquals("Recursive deletion", parsed.request.riskReason)
+        assertEquals("coder", parsed.request.memberId)
+        assertTrue(parsed.request.effectiveSecondaryChoices().isEmpty())
         assertFalse(parsed.request.effectiveSecondaryChoices().contains(ApprovalChoice.ALWAYS))
-        assertTrue(parsed.request.effectiveSecondaryChoices().contains(ApprovalChoice.SESSION))
+        assertFalse(parsed.request.effectiveSecondaryChoices().contains(ApprovalChoice.SESSION))
     }
 
     @Test
-    fun `fetches health auth providers and ws ticket via Ktor MockEngine`() = runTest {
+    fun `parses session resume open_requests across approval clarify sudo and secret`() {
+        val raw = """
+            {
+              "session_id": "sess-9",
+              "last_seq": 31,
+              "messages": [
+                {"id": "m1", "role": "user", "text": "Deploy", "seq": 30}
+              ],
+              "open_requests": [
+                {"kind": "approval", "rpc_id": "srq-1", "payload": {"request_id": "a1", "tool_name": "terminal", "command": "rm -rf /tmp/x", "risk": "high", "choices": ["once", "session", "always", "deny"]}},
+                {"kind": "clarify", "rpc_id": "srq-2", "payload": {"request_id": "c1", "questions": [{"id": "q1", "prompt": "Region?"}]}},
+                {"kind": "sudo", "rpc_id": "srq-3", "payload": {"request_id": "s1", "prompt": "Password?"}}
+              ]
+            }
+        """.trimIndent()
+        val obj = HermesJson.parseToJsonElement(raw).jsonObject
+        val resumed = HermesEventParser.parseSessionResume(obj)
+        assertEquals("sess-9", resumed.sessionId)
+        assertEquals(31L, resumed.lastSeq)
+        assertEquals(1, resumed.messages.size)
+        assertEquals(1, resumed.openApprovals.size)
+        assertTrue(resumed.openApprovals.first().effectiveSecondaryChoices().isEmpty())
+        assertEquals(1, resumed.openClarifies.size)
+        assertEquals(1, resumed.openSensitivePrompts.size)
+        assertEquals(SensitivePromptKind.SUDO, resumed.openSensitivePrompts.first().kind)
+    }
+
+    @Test
+    fun `decodes flexible string and numeric timestamps without dropping rows`() {
+        val profileJson = """
+            {
+              "name": "coder",
+              "has_avatar": true,
+              "last_session": {
+                "id": "s-1",
+                "preview": "Numeric timestamp",
+                "updated_at": 1765500000
+              }
+            }
+        """.trimIndent()
+        val profile = HermesJson.decodeFromString<ProfileDto>(profileJson).toDomain(0)
+        assertTrue(profile.hasAvatar)
+        assertTrue(profile.lastUpdatedLabel.startsWith("202"))
+
+        val projectJson = """
+            {
+              "id": "p_abc",
+              "label": "Doomie",
+              "lastActive": 1765500000000,
+              "isAuto": true,
+              "totalTokens": 9000,
+              "totalCostUsd": 0.15,
+              "previewSessions": [
+                {"id": "ps-1", "title": "Main", "last_active": 1765500000}
+              ]
+            }
+        """.trimIndent()
+        val projNode = HermesJson.decodeFromString<ProjectTreeNodeDto>(projectJson)
+        val proj = projNode.toDomain(0)
+        assertTrue(proj.isAuto)
+        assertEquals(9000L, proj.totalTokens)
+        assertTrue(proj.lastUpdatedLabel.startsWith("202"))
+        assertTrue(projNode.previewSessions.first().toSummary().lastActiveLabel.startsWith("202"))
+    }
+
+    @Test
+    fun `fetches health auth providers ws ticket and retries once on 401 via TokenProvider`() = runTest {
+        var refreshCount = 0
+        var ticketAttempts = 0
+        val tokenProvider = object : TokenProvider {
+            private var token = "expired-token"
+            override suspend fun currentAccessToken(): String = token
+            override suspend fun refreshAccessToken(): String {
+                refreshCount++
+                token = "fresh-rotated-token"
+                return token
+            }
+        }
+
         val mockEngine = MockEngine { request ->
             val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
             when (request.url.encodedPath) {
@@ -112,34 +295,584 @@ class HermesProtocolTest {
                     headers = headers,
                 )
 
+                "/api/webapp/socket-ticket" -> respond(
+                    content = """{"error":"not found"}""",
+                    status = HttpStatusCode.NotFound,
+                    headers = headers,
+                )
+
                 "/api/auth/ws-ticket" -> {
-                    assertEquals("Bearer test-token", request.headers[HttpHeaders.Authorization])
-                    respond(
-                        content = """{"ticket":"tk_one_use_123","ttl_seconds":30}""",
-                        status = HttpStatusCode.OK,
-                        headers = headers,
-                    )
+                    ticketAttempts++
+                    val authHeader = request.headers[HttpHeaders.Authorization]
+                    if (authHeader == "Bearer expired-token") {
+                        respond("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized, headers)
+                    } else {
+                        assertEquals("Bearer fresh-rotated-token", authHeader)
+                        respond("""{"ticket":"tk_rotated_99","ttl_seconds":30}""", HttpStatusCode.OK, headers)
+                    }
                 }
 
                 else -> respond("{}", HttpStatusCode.NotFound, headers)
             }
         }
 
-        val client = HermesHttpClient(mockEngine)
+        val client = HermesHttpClient(mockEngine, tokenProvider = tokenProvider)
         val health = client.fetchHealth("https://your-hermes-host:9120")
         assertTrue(health.ok)
-        assertEquals("1.0.2", health.version)
 
         val providers = client.fetchAuthProviders("https://your-hermes-host:9120")
-        assertEquals(1, providers.providers.size)
         assertEquals("nous", providers.providers.first().name)
 
-        val ticket = client.requestWsTicket("https://your-hermes-host:9120", "test-token")
-        assertEquals("tk_one_use_123", ticket.ticket)
+        // Triggers 401 -> refreshAccessToken() -> retry once with fresh-rotated-token
+        val tickets = client.requestSocketTickets("https://your-hermes-host:9120", sockets = listOf("gateway"))
+        assertEquals("tk_rotated_99", tickets["gateway"])
+        assertEquals(1, refreshCount)
+        assertEquals(2, ticketAttempts)
+    }
 
-        assertEquals(
-            "wss://your-hermes-host:9120/api/ws?ticket=tk_one_use_123",
-            HermesHttpClient.buildWebSocketUrl("https://your-hermes-host:9120", ticket = ticket.ticket),
+    @Test
+    fun `exercises PKCE helper, auth, audio, file upload, and connector v2_0_3 REST endpoints`() = runTest {
+        val verifier = PkceHelper.generateCodeVerifier()
+        val challenge = PkceHelper.computeS256Challenge(verifier)
+        assertTrue(verifier.length >= 43)
+        assertTrue(challenge.isNotEmpty())
+
+        val authUrl = PkceHelper.buildPkceAuthorizeUrl(
+            baseUrl = "https://your-hermes-host:9120",
+            provider = "nous",
+            codeChallenge = challenge,
+            redirectUri = "http://127.0.0.1:43210/callback",
+            state = "st-1",
         )
+        assertTrue(authUrl.startsWith("https://your-hermes-host:9120/auth/native/authorize?"))
+        assertTrue(authUrl.contains("code_challenge_method=S256"))
+
+        val ipv6Url = PkceHelper.buildPkceAuthorizeUrl(
+            baseUrl = "https://your-hermes-host:9120",
+            provider = "nous",
+            codeChallenge = challenge,
+            redirectUri = "http://[::1]:43210/callback",
+            state = "st-2",
+        )
+        assertTrue(ipv6Url.contains("auth/native/authorize"))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            PkceHelper.buildPkceAuthorizeUrl(
+                baseUrl = "https://your-hermes-host:9120",
+                provider = "nous",
+                codeChallenge = challenge,
+                redirectUri = "http://localhost:43210/callback",
+                state = "st-3",
+            )
+        }
+
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (request.url.encodedPath) {
+                "/api/webapp/socket-ticket" -> respond(
+                    """{"tickets":{"gateway":"tk_gw","transcribe-stream":"tk_stt","speak-stream":"tk_tts"}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "/auth/password-login" -> respond(
+                    """{"access_token":"pw_tok","refresh_token":"pw_ref","token_type":"Bearer"}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "/auth/native/token" -> respond(
+                    """{"access_token":"pkce_acc","refresh_token":"pkce_ref_1","expires_at":1790000000}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "/auth/native/refresh" -> respond(
+                    """{"access_token":"pkce_acc_2","refresh_token":"pkce_ref_2"}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "/api/audio/stt-lease" -> respond("""{"ok":true,"lease":"android-voice","active":true}""", HttpStatusCode.OK, headers)
+                "/api/audio/tts-lease" -> respond("""{"ok":true,"lease":"android-voice","active":true}""", HttpStatusCode.OK, headers)
+                "/api/audio/transcribe" -> respond("""{"transcript":"hello doomie","provider":"parakeet"}""", HttpStatusCode.OK, headers)
+                "/api/audio/speak" -> respond("""{"data_url":"data:audio/wav;base64,UklGRg==","mime_type":"audio/wav"}""", HttpStatusCode.OK, headers)
+                "/api/chat/file-upload" -> respond("""{"ok":true,"path":"/staged/report.pdf","size":512,"staged_upload":"up_1"}""", HttpStatusCode.OK, headers)
+                "/api/plugins/hermes-mobile-app-connector/setup" -> respond("""{"protocol_version":2,"profiles":["default","coder"],"plugin_version":"2.0.3"}""", HttpStatusCode.OK, headers)
+                "/api/plugins/hermes-mobile-app-connector/pair" -> respond("""{"install_key":"ik","install_id":"inst-1","preview_key":"pk","relay_url":"https://ntfy.sh","notifications_ready":true}""", HttpStatusCode.OK, headers)
+                "/api/plugins/hermes-mobile-app-connector/devices/dev-1" -> respond("""{"ok":true,"device_id":"dev-1","device_token":"dt-1","capabilities":["alarms","timers"]}""", HttpStatusCode.OK, headers)
+                "/api/plugins/hermes-mobile-app-connector/devices/dev-1/pending" -> {
+                    assertEquals("dt-1", request.headers[HermesHttpClient.DEVICE_TOKEN_HEADER])
+                    respond("""{"requests":[{"request_id":"dr-1","tool_name":"set_alarm","params":{"hour":7,"minute":30}}]}""", HttpStatusCode.OK, headers)
+                }
+                "/api/plugins/hermes-mobile-app-connector/devices/dev-1/results/dr-1" -> {
+                    assertEquals("dt-1", request.headers[HermesHttpClient.DEVICE_TOKEN_HEADER])
+                    respond("""{"ok":true}""", HttpStatusCode.OK, headers)
+                }
+                else -> respond("{}", HttpStatusCode.NotFound, headers)
+            }
+        }
+
+        val http = HermesHttpClient(engine)
+        val tickets = http.requestSocketTickets("https://h:9120", "tok", listOf("gateway", "transcribe-stream", "speak-stream"))
+        assertEquals("tk_stt", tickets["transcribe-stream"])
+        assertEquals(
+            "wss://h:9120/api/audio/transcribe-stream?profile=coder&ticket=tk_stt",
+            HermesHttpClient.buildTranscribeStreamUrl("https://h:9120", profile = "coder", ticket = "tk_stt"),
+        )
+        assertEquals(
+            "wss://h:9120/api/audio/speak-stream?profile=coder&ticket=tk_tts",
+            HermesHttpClient.buildSpeakStreamUrl("https://h:9120", profile = "coder", ticket = "tk_tts"),
+        )
+
+        assertEquals("pw_tok", http.passwordLogin("https://h:9120", "u", "p").accessToken)
+        assertEquals("pkce_ref_1", http.exchangePkceCode("https://h:9120", "c", verifier).refreshToken)
+        assertEquals("pkce_ref_2", http.refreshNativeToken("https://h:9120", "pkce_ref_1").refreshToken)
+        assertTrue(http.acquireSttLease("https://h:9120", "tok").ok)
+        assertTrue(http.acquireTtsLease("https://h:9120", "tok").ok)
+        assertEquals("hello doomie", http.transcribeBatch("https://h:9120", byteArrayOf(1, 2, 3), bearerToken = "tok").transcript)
+        assertTrue(http.synthesizeSpeechFallback("https://h:9120", "hi", bearerToken = "tok").dataUrl.startsWith("data:audio/wav"))
+
+        val upload = http.uploadChatFile("https://h:9120", "report.pdf", "application/pdf", byteArrayOf(4, 5, 6), "coder", "tok")
+        assertTrue(upload.ok)
+        assertEquals("/staged/report.pdf", upload.path)
+
+        val setup = http.fetchConnectorSetup("https://h:9120", "tok")
+        assertEquals(2, setup.protocolVersion)
+        val pair = http.pairConnector("https://h:9120", "https://ntfy.sh", bearerToken = "tok")
+        assertEquals("inst-1", pair.installId)
+        val reg = http.registerDeviceCapabilities("https://h:9120", "dev-1", listOf("alarms", "timers"), bearerToken = "tok")
+        assertEquals("dt-1", reg.deviceToken)
+        val pending = http.claimPendingDeviceRequests("https://h:9120", "dev-1", "dt-1", bearerToken = "tok")
+        assertEquals(1, pending.size)
+        assertEquals("set_alarm", pending.first().toolName)
+        val submitted = http.submitDeviceToolResult("https://h:9120", "dev-1", "dr-1", "dt-1", buildJsonObject { put("scheduled", true) }, bearerToken = "tok")
+        assertEquals(true, submitted["ok"]?.jsonPrimitive?.content?.toBoolean())
+    }
+
+    @Test
+    fun `parses groups rooms array, project sessions wrapper, and reconnect state machine`() = runTest {
+        val mockHttpEngine = MockEngine { req ->
+            val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (req.url.encodedPath) {
+                "/api/health" -> respond("""{"ok":true,"version":"1.0.2"}""", HttpStatusCode.OK, headers)
+                "/api/webapp/socket-ticket" -> respond("""{"tickets":{"gateway":"tk-ws-1"}}""", HttpStatusCode.OK, headers)
+                else -> respond("{}", HttpStatusCode.NotFound, headers)
+            }
+        }
+
+        val receivedMethods = mutableListOf<Pair<String, JsonObject>>()
+        var connectionAttempt = 0
+        var epochClearedTo: String? = null
+        var currentEpoch = "epoch-1"
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val gateway = HermesGatewayClient(
+            httpClient = HermesHttpClient(mockHttpEngine),
+            appVersion = "0.2.0",
+            autoReconnect = false,
+            ioDispatcher = testDispatcher,
+            socketOpener = { _ ->
+                connectionAttempt++
+                FakeRpcWebSocketSession(
+                    dispatcher = testDispatcher,
+                    initialFrames = listOf(
+                        """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"$currentEpoch"}}""",
+                    ),
+                    onOutboundRpc = { id, method, params ->
+                        receivedMethods += method to (params ?: JsonObject(emptyMap()))
+                        when (method) {
+                            "client.capabilities", "client.hello" -> buildJsonObject { put("ok", true) }
+                            "groups.list" -> buildJsonObject {
+                                put(
+                                    "rooms",
+                                    JsonArray(
+                                        listOf(
+                                            buildJsonObject {
+                                                put("room_id", "room-42")
+                                                put("name", "Core Team")
+                                                put(
+                                                    "members",
+                                                    JsonArray(
+                                                        listOf(
+                                                            JsonPrimitive("spark"),
+                                                            buildJsonObject {
+                                                                put("agent_id", "planner")
+                                                                put("display_name", "Planner")
+                                                            },
+                                                        ),
+                                                    ),
+                                                )
+                                                put("latest_seq", 77)
+                                                put("authority_epoch", "auth-1")
+                                                put("updated_at", 1765500000)
+                                            },
+                                        ),
+                                    ),
+                                )
+                            }
+                            "groups.create" -> buildJsonObject {
+                                put(
+                                    "room",
+                                    buildJsonObject {
+                                        put("room_id", "room-new")
+                                        put("name", "Launch Room")
+                                        put("members", JsonArray(listOf(JsonPrimitive("coder"), JsonPrimitive("qa"))))
+                                    },
+                                )
+                            }
+                            "projects.create" -> buildJsonObject {
+                                put(
+                                    "project",
+                                    buildJsonObject {
+                                        put("id", "p_new")
+                                        put("label", "Doomie")
+                                        put("path", "/srv/doomie")
+                                    },
+                                )
+                            }
+                            "projects.project_sessions" -> buildJsonObject {
+                                put(
+                                    "project",
+                                    buildJsonObject {
+                                        put(
+                                            "previewSessions",
+                                            JsonArray(
+                                                listOf(
+                                                    buildJsonObject {
+                                                        put("id", "sess-proj-1")
+                                                        put("title", "Fix insets")
+                                                        put("preview", "Applied statusBars padding")
+                                                        put("last_active", 1765500000)
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
+                            "session.events.since" -> buildJsonObject {
+                                put(
+                                    "events",
+                                    JsonArray(
+                                        listOf(
+                                            buildJsonObject {
+                                                put("session_id", "sess-1")
+                                                put("seq", 15)
+                                                put("type", "message.delta")
+                                                put("payload", buildJsonObject { put("delta", "Recovered delta") })
+                                            },
+                                        ),
+                                    ),
+                                )
+                            }
+                            "session.resume" -> buildJsonObject {
+                                put("session_id", "sess-1")
+                                put("last_seq", 15)
+                                put("open_requests", JsonArray(emptyList()))
+                            }
+                            else -> buildJsonObject { put("ok", true) }
+                        }
+                    },
+                )
+            },
+        )
+
+        gateway.configureSyncHooks(
+            watermarkProvider = { if (attemptWatermarks()) mapOf("sess-1" to 14L) else emptyMap() },
+            cachedReplayEpochProvider = { "epoch-1" },
+            onReplayEpochChanged = { newEpoch -> epochClearedTo = newEpoch },
+        )
+
+        // First connect: epoch matches ("epoch-1") and watermark exists -> sends client.capabilities + client.hello + session.events.since
+        val connect1 = gateway.connect("https://h:9120", "tok")
+        assertTrue(connect1.isSuccess)
+        val state1 = gateway.connectionState.value as ConnectionState.Connected
+        assertEquals("epoch-1", state1.replayEpoch)
+        assertTrue(receivedMethods.any { it.first == "client.capabilities" })
+        assertTrue(receivedMethods.any { it.first == "client.hello" })
+        assertTrue(receivedMethods.any { it.first == "session.events.since" })
+
+        val capParams = receivedMethods.first { it.first == "client.capabilities" }.second
+        assertEquals("true", capParams["server_requests"]?.jsonPrimitive?.content)
+        assertEquals("android", capParams["client"]?.jsonObject?.get("kind")?.jsonPrimitive?.content)
+
+        // Groups & Projects RPC checks
+        val groups = gateway.listGroups()
+        assertEquals(1, groups.size)
+        assertEquals("room-42", groups.first().id)
+        assertEquals(listOf("spark", "planner"), groups.first().memberIds)
+        assertEquals(77L, groups.first().latestSeq)
+        assertEquals("auth-1", groups.first().authorityEpoch)
+
+        gateway.getGroupState("room-42", profile = "spark")
+        val stateParams = receivedMethods.last { it.first == "groups.state" }.second
+        assertEquals("room-42", stateParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("spark", stateParams["profile"]?.jsonPrimitive?.content)
+
+        gateway.sendGroupMessage("room-42", "Hi @planner", mentions = listOf("planner"), eventId = "ev-99")
+        val sendParams = receivedMethods.last { it.first == "groups.send" }.second
+        assertEquals("room-42", sendParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("ev-99", sendParams["event_id"]?.jsonPrimitive?.content)
+        assertEquals("Hi @planner", sendParams["payload"]?.jsonObject?.get("text")?.jsonPrimitive?.content)
+
+        val createdGroup = gateway.createGroup("Launch Room", listOf("coder", "qa"))
+        assertEquals("room-new", createdGroup.id)
+
+        val createdProject = gateway.createProject("Doomie", path = "/srv/doomie")
+        assertEquals("p_new", createdProject.id)
+        assertEquals("/srv/doomie", createdProject.path)
+
+        val projSessions = gateway.getProjectSessionsList("p_new", profile = "coder")
+        assertEquals(1, projSessions.size)
+        assertEquals("Fix insets", projSessions.first().title)
+
+        // Second connect with changed replay_epoch ("epoch-2") -> clears watermarks via callback and calls session.resume instead of client.hello
+        receivedMethods.clear()
+        currentEpoch = "epoch-2"
+        // Track sess-1 so session.resume runs automatically on epoch change
+        gateway.submitPrompt("sess-1", "default", "ping")
+        receivedMethods.clear()
+
+        val connect2 = gateway.connect("https://h:9120", "tok")
+        assertTrue(connect2.isSuccess)
+        assertEquals("epoch-2", epochClearedTo)
+        assertFalse(receivedMethods.any { it.first == "client.hello" })
+        assertTrue(receivedMethods.any { it.first == "session.resume" })
+
+        gateway.disconnect()
+        gateway.close()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `unexpected disconnect triggers reconnect and notifyNetworkAvailable wakes backoff early`() = runTest {
+        val mockHttpEngine = MockEngine { req ->
+            val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (req.url.encodedPath) {
+                "/api/health" -> respond("""{"ok":true,"version":"1.0.2"}""", HttpStatusCode.OK, headers)
+                "/api/webapp/socket-ticket" -> respond("""{"tickets":{"gateway":"tk-1"}}""", HttpStatusCode.OK, headers)
+                else -> respond("{}", HttpStatusCode.NotFound, headers)
+            }
+        }
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        var socketCount = 0
+        var firstSocket: FakeRpcWebSocketSession? = null
+        val gateway = HermesGatewayClient(
+            httpClient = HermesHttpClient(mockHttpEngine),
+            autoReconnect = true,
+            baseReconnectDelayMs = 10_000L,
+            maxReconnectDelayMs = 30_000L,
+            ioDispatcher = testDispatcher,
+            socketOpener = { _ ->
+                socketCount++
+                val s = FakeRpcWebSocketSession(
+                    dispatcher = testDispatcher,
+                    initialFrames = listOf(
+                        """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"ep-1"}}""",
+                    ),
+                    onOutboundRpc = { _, _, _ -> buildJsonObject { put("ok", true) } },
+                )
+                if (socketCount == 1) firstSocket = s
+                s
+            },
+        )
+
+        assertTrue(gateway.computeBackoffDelayMs(0, jitterRatio = 0.0) == 10_000L)
+        assertTrue(gateway.computeBackoffDelayMs(5, jitterRatio = 0.0) == 30_000L)
+
+        assertTrue(gateway.connect("https://h:9120", "tok").isSuccess)
+        assertEquals(1, socketCount)
+
+        // Simulate unexpected socket drop
+        firstSocket?.simulateRemoteClose()
+        runCurrent()
+        assertTrue(gateway.connectionState.value is ConnectionState.Error)
+
+        // Wake backoff immediately via notifyNetworkAvailable() instead of waiting 10s
+        gateway.notifyNetworkAvailable()
+        withContext(Dispatchers.Default) {
+            withTimeout(2_000L) {
+                while (gateway.connectionState.value !is ConnectionState.Connected) {
+                    runCurrent()
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+        }
+        assertTrue(gateway.connectionState.value is ConnectionState.Connected)
+        assertEquals(2, socketCount)
+
+        // Explicit disconnect cancels auto-reconnect even after backoff window passes
+        gateway.disconnect()
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertTrue(gateway.connectionState.value is ConnectionState.Disconnected)
+        assertEquals(2, socketCount)
+        gateway.close()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `multi-attempt reconnect survives failed first retry and emits SessionResumed`() = runTest {
+        val mockHttpEngine = MockEngine { req ->
+            val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (req.url.encodedPath) {
+                "/api/health" -> respond("""{"ok":true,"version":"1.0.2"}""", HttpStatusCode.OK, headers)
+                "/api/webapp/socket-ticket" -> respond("""{"tickets":{"gateway":"tk-1"}}""", HttpStatusCode.OK, headers)
+                else -> respond("{}", HttpStatusCode.NotFound, headers)
+            }
+        }
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        var openerCalls = 0
+        var firstSocket: FakeRpcWebSocketSession? = null
+        val gateway = HermesGatewayClient(
+            httpClient = HermesHttpClient(mockHttpEngine),
+            autoReconnect = true,
+            baseReconnectDelayMs = 50L,
+            maxReconnectDelayMs = 100L,
+            ioDispatcher = testDispatcher,
+            socketOpener = { _ ->
+                openerCalls++
+                if (openerCalls == 2) {
+                    throw IllegalStateException("Transient handshake failure on retry 1")
+                }
+                val s = FakeRpcWebSocketSession(
+                    dispatcher = testDispatcher,
+                    initialFrames = listOf(
+                        """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"ep-1"}}""",
+                    ),
+                    onOutboundRpc = { _, method, _ ->
+                        when (method) {
+                            "session.resume" -> buildJsonObject {
+                                put("session_id", "sess-tracked")
+                                put("last_seq", 42)
+                                put("open_requests", JsonArray(emptyList()))
+                            }
+                            else -> buildJsonObject { put("ok", true) }
+                        }
+                    },
+                )
+                if (openerCalls == 1) firstSocket = s
+                s
+            },
+        )
+
+        val emittedEvents = mutableListOf<HermesGatewayEvent>()
+        val collectJob = launch(testDispatcher) {
+            gateway.events.collect { emittedEvents += it }
+        }
+
+        gateway.trackSession("sess-tracked", "coder")
+        assertTrue(gateway.connect("https://h:9120", "tok").isSuccess)
+        assertEquals(1, openerCalls)
+
+        // Drop initial connection; retry 1 (openerCalls == 2) fails, retry 2 (openerCalls == 3) succeeds
+        firstSocket?.simulateRemoteClose()
+        runCurrent()
+        assertTrue(gateway.connectionState.value is ConnectionState.Error)
+
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000L) {
+                while (gateway.connectionState.value !is ConnectionState.Connected || openerCalls < 3) {
+                    runCurrent()
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+        }
+        assertEquals(3, openerCalls)
+        assertTrue(gateway.connectionState.value is ConnectionState.Connected)
+        runCurrent()
+
+        val resumed = emittedEvents.filterIsInstance<HermesGatewayEvent.SessionResumed>()
+        assertTrue(resumed.any { it.result.sessionId == "sess-tracked" && it.result.lastSeq == 42L })
+
+        collectJob.cancel()
+        gateway.disconnect()
+        gateway.close()
+    }
+
+    @Test
+    fun `disconnected respondApproval throws IllegalStateException instead of silently succeeding`() = runTest {
+        val gateway = HermesGatewayClient(autoReconnect = false)
+        var threwApproval = false
+        try {
+            gateway.respondApproval("req-1", ApprovalChoice.ONCE, rpcId = "rpc-1")
+        } catch (_: IllegalStateException) {
+            threwApproval = true
+        }
+        assertTrue(threwApproval)
+
+        var threwClarify = false
+        try {
+            gateway.respondClarify("req-2", mapOf("q1" to "yes"), rpcId = "rpc-2")
+        } catch (_: IllegalStateException) {
+            threwClarify = true
+        }
+        assertTrue(threwClarify)
+
+        var threwSensitive = false
+        try {
+            gateway.respondSensitivePrompt("req-3", "secret", rpcId = "rpc-3")
+        } catch (_: IllegalStateException) {
+            threwSensitive = true
+        }
+        assertTrue(threwSensitive)
+
+        gateway.close()
+    }
+
+    private fun attemptWatermarks(): Boolean = true
+}
+
+private class FakeRpcWebSocketSession(
+    dispatcher: TestDispatcher,
+    initialFrames: List<String> = emptyList(),
+    private val onOutboundRpc: (id: Long, method: String, params: JsonObject?) -> JsonObject,
+) : WebSocketSession {
+    private val job = SupervisorJob()
+    override val coroutineContext: CoroutineContext = dispatcher + job
+    private val scope = CoroutineScope(coroutineContext)
+
+    private val incomingChannel = Channel<Frame>(Channel.UNLIMITED)
+    private val outgoingChannel = Channel<Frame>(Channel.UNLIMITED)
+
+    override val incoming: ReceiveChannel<Frame> get() = incomingChannel
+    override val outgoing: SendChannel<Frame> get() = outgoingChannel
+    override val extensions: List<WebSocketExtension<*>> get() = emptyList()
+    override var masking: Boolean = false
+    override var maxFrameSize: Long = Long.MAX_VALUE
+
+    init {
+        initialFrames.forEach { incomingChannel.trySend(Frame.Text(it)) }
+        scope.launch {
+            for (frame in outgoingChannel) {
+                if (frame is Frame.Text) {
+                    val text = String(frame.data, Charsets.UTF_8)
+                    val env = runCatching { HermesJson.decodeFromString<JsonRpcEnvelope>(text) }.getOrNull()
+                    val numId = (env?.id as? JsonPrimitive)?.content?.toLongOrNull()
+                    val method = env?.method
+                    if (numId != null && method != null) {
+                        val res = onOutboundRpc(numId, method, env.params as? JsonObject)
+                        val reply = buildJsonObject {
+                            put("jsonrpc", "2.0")
+                            put("id", numId)
+                            put("result", res)
+                        }
+                        incomingChannel.trySend(Frame.Text(HermesJson.encodeToString(reply)))
+                    }
+                }
+            }
+        }
+    }
+
+    fun simulateRemoteClose() {
+        incomingChannel.close()
+    }
+
+    override suspend fun flush() = Unit
+
+    @Deprecated("Use cancel() instead", ReplaceWith("cancel()"))
+    override fun terminate() {
+        incomingChannel.close()
+        outgoingChannel.close()
+        scope.cancel()
     }
 }

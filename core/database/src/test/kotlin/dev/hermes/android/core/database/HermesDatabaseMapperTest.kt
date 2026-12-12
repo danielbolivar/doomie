@@ -6,15 +6,19 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.GroupMemberStatus
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.RiskLevel
+import dev.hermes.android.core.model.SyncWatermark
 import dev.hermes.android.core.model.ToolStep
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,7 +26,7 @@ import org.junit.Test
 class HermesDatabaseMapperTest {
 
     @Test
-    fun `round-trips agents groups projects and pinned entries losslessly`() {
+    fun `round-trips agents groups projects watermarks and pinned entries losslessly`() {
         val agent = AgentProfile(
             id = "chispa",
             displayName = "Chispa",
@@ -37,6 +41,7 @@ class HermesDatabaseMapperTest {
             lastUpdatedLabel = "2m",
             unreadCount = 1,
             hasPendingApproval = true,
+            hasAvatar = true,
         )
         assertEquals(agent, agent.toEntity(0).toDomain())
 
@@ -49,6 +54,13 @@ class HermesDatabaseMapperTest {
             lastUpdatedLabel = "14m",
             unreadCount = 2,
             isActive = true,
+            latestSeq = 42L,
+            authorityEpoch = "ep-group-1",
+            driverStatus = "idle",
+            memberStatuses = listOf(
+                GroupMemberStatus("hermes", "Hermes", 0xFF46DCA8, BuddyMood.IDLE),
+                GroupMemberStatus("compass", "Compass", 0xFF60A5FA, BuddyMood.THINKING),
+            ),
         )
         assertEquals(group, group.toEntity(0).toDomain())
 
@@ -62,6 +74,11 @@ class HermesDatabaseMapperTest {
             lastPreview = "Tests green",
             lastUpdatedLabel = "5m",
             accentHex = 0xFF46DCA8,
+            path = "/home/user/hermes-android",
+            isAuto = true,
+            isNoProject = false,
+            totalTokens = 12_500L,
+            totalCostUsd = 0.42,
         )
         assertEquals(project, project.toEntity(0).toDomain())
 
@@ -69,10 +86,13 @@ class HermesDatabaseMapperTest {
         assertEquals(HomeItemKind.PROJECT, parsedPin.kind)
         assertEquals("hermes-android", parsedPin.targetId)
         assertEquals(parsedPin, parsedPin.toEntity(100L).toDomain())
+
+        val watermark = SyncWatermark(sessionId = "sess-1", lastSeq = 99L, replayEpoch = "ep-1")
+        assertEquals(watermark, watermark.toEntity(500L).toDomain())
     }
 
     @Test
-    fun `round-trips chat session with tool steps and high-risk approval`() {
+    fun `round-trips chat session with attachments steer seq and high-risk approval`() {
         val approval = ApprovalRequest(
             requestId = "req-rm",
             rpcId = "srq-123",
@@ -82,6 +102,16 @@ class HermesDatabaseMapperTest {
             description = "Clear cache",
             risk = RiskLevel.HIGH,
             choices = listOf(ApprovalChoice.ONCE, ApprovalChoice.SESSION, ApprovalChoice.ALWAYS, ApprovalChoice.DENY),
+            memberId = "chispa",
+            riskReason = "Recursive file deletion",
+        )
+        val attachment = ChatAttachment(
+            id = "att-1",
+            name = "logs.txt",
+            mimeType = "text/plain",
+            sizeBytes = 1024L,
+            isImage = false,
+            stagedServerPath = "/tmp/logs.txt",
         )
         val message = ChatMessage(
             id = "m-1",
@@ -101,6 +131,10 @@ class HermesDatabaseMapperTest {
                 ),
             ),
             resolvedApprovalSummary = null,
+            attachments = listOf(attachment),
+            isSteer = true,
+            senderId = "chispa",
+            seq = 15L,
         )
         val session = ChatSession(
             id = "sess-chispa",
@@ -112,6 +146,8 @@ class HermesDatabaseMapperTest {
             messages = listOf(message),
             activeMood = BuddyMood.WAITING_APPROVAL,
             pendingApproval = approval,
+            lastSeq = 15L,
+            groupMembers = listOf(GroupMemberStatus("chispa", "Chispa", 0xFF60A5FA, BuddyMood.WAITING_APPROVAL)),
         )
 
         val sessionEntity = session.toEntity("agent:chispa")
@@ -119,12 +155,21 @@ class HermesDatabaseMapperTest {
         val restored = sessionEntity.toDomain(msgEntities)
 
         assertEquals("sess-chispa", restored.id)
+        assertEquals(15L, restored.lastSeq)
+        assertEquals(1, restored.groupMembers.size)
         assertEquals(BuddyMood.WAITING_APPROVAL, restored.activeMood)
         assertEquals(1, restored.messages.size)
-        assertEquals(1, restored.messages.first().toolSteps.size)
-        assertEquals("du", restored.messages.first().toolSteps.first().name)
+        val restoredMsg = restored.messages.first()
+        assertEquals(1, restoredMsg.toolSteps.size)
+        assertEquals("du", restoredMsg.toolSteps.first().name)
+        assertEquals(listOf(attachment), restoredMsg.attachments)
+        assertTrue(restoredMsg.isSteer)
+        assertEquals("chispa", restoredMsg.senderId)
+        assertEquals(15L, restoredMsg.seq)
         assertNotNull(restored.pendingApproval)
         assertEquals(RiskLevel.HIGH, restored.pendingApproval?.risk)
-        assertTrue(!restored.pendingApproval!!.effectiveSecondaryChoices().contains(ApprovalChoice.ALWAYS))
+        assertTrue(restored.pendingApproval!!.effectiveSecondaryChoices().isEmpty())
+        assertFalse(restored.pendingApproval!!.effectiveSecondaryChoices().contains(ApprovalChoice.SESSION))
+        assertFalse(restored.pendingApproval!!.effectiveSecondaryChoices().contains(ApprovalChoice.ALWAYS))
     }
 }

@@ -3,13 +3,16 @@ package dev.hermes.android.core.database
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.GroupMemberStatus
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.PinnedEntry
+import dev.hermes.android.core.model.SyncWatermark
 import dev.hermes.android.core.model.ToolStep
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -37,6 +40,7 @@ object HermesCacheMappers {
             unreadCount = unreadCount,
             hasPendingApproval = hasPendingApproval,
             sortOrder = sortOrder,
+            hasAvatar = hasAvatar,
         )
 
     fun CachedAgentEntity.toDomain(): AgentProfile =
@@ -54,6 +58,7 @@ object HermesCacheMappers {
             lastUpdatedLabel = lastUpdatedLabel,
             unreadCount = unreadCount,
             hasPendingApproval = hasPendingApproval,
+            hasAvatar = hasAvatar,
         )
 
     fun GroupRoom.toEntity(sortOrder: Int): CachedGroupEntity =
@@ -67,6 +72,10 @@ object HermesCacheMappers {
             unreadCount = unreadCount,
             isActive = isActive,
             sortOrder = sortOrder,
+            latestSeq = latestSeq,
+            authorityEpoch = authorityEpoch,
+            driverStatus = driverStatus,
+            memberStatusesJson = json.encodeToString(memberStatuses),
         )
 
     fun CachedGroupEntity.toDomain(): GroupRoom =
@@ -79,6 +88,12 @@ object HermesCacheMappers {
             lastUpdatedLabel = lastUpdatedLabel,
             unreadCount = unreadCount,
             isActive = isActive,
+            latestSeq = latestSeq,
+            authorityEpoch = authorityEpoch,
+            driverStatus = driverStatus,
+            memberStatuses = runCatching {
+                json.decodeFromString<List<GroupMemberStatus>>(memberStatusesJson)
+            }.getOrDefault(emptyList()),
         )
 
     fun HermesProject.toEntity(sortOrder: Int): CachedProjectEntity =
@@ -94,6 +109,11 @@ object HermesCacheMappers {
             accentHex = accentHex,
             unreadCount = unreadCount,
             sortOrder = sortOrder,
+            path = path,
+            isAuto = isAuto,
+            isNoProject = isNoProject,
+            totalTokens = totalTokens,
+            totalCostUsd = totalCostUsd,
         )
 
     fun CachedProjectEntity.toDomain(): HermesProject =
@@ -108,6 +128,11 @@ object HermesCacheMappers {
             lastUpdatedLabel = lastUpdatedLabel,
             accentHex = accentHex,
             unreadCount = unreadCount,
+            path = path,
+            isAuto = isAuto,
+            isNoProject = isNoProject,
+            totalTokens = totalTokens,
+            totalCostUsd = totalCostUsd,
         )
 
     fun ChatSession.toEntity(sessionKey: String): CachedSessionEntity =
@@ -123,6 +148,8 @@ object HermesCacheMappers {
             groupId = groupId,
             activeMoodName = activeMood.name,
             pendingApprovalJson = pendingApproval?.let { json.encodeToString(it) },
+            lastSeq = lastSeq,
+            groupMembersJson = json.encodeToString(groupMembers),
         )
 
     fun ChatMessage.toEntity(sessionKey: String, sequenceOrder: Int): CachedMessageEntity =
@@ -138,6 +165,10 @@ object HermesCacheMappers {
             toolStepsJson = json.encodeToString(toolSteps),
             resolvedApprovalSummary = resolvedApprovalSummary,
             sequenceOrder = sequenceOrder,
+            attachmentsJson = json.encodeToString(attachments),
+            isSteer = isSteer,
+            senderId = senderId,
+            seq = seq,
         )
 
     fun CachedMessageEntity.toDomain(): ChatMessage =
@@ -152,6 +183,12 @@ object HermesCacheMappers {
             toolSteps = runCatching { json.decodeFromString<List<ToolStep>>(toolStepsJson) }.getOrDefault(emptyList()),
             resolvedApprovalSummary = resolvedApprovalSummary,
             isStreaming = false,
+            attachments = runCatching {
+                json.decodeFromString<List<ChatAttachment>>(attachmentsJson)
+            }.getOrDefault(emptyList()),
+            isSteer = isSteer,
+            senderId = senderId,
+            seq = seq,
         )
 
     fun CachedSessionEntity.toDomain(messages: List<CachedMessageEntity>): ChatSession =
@@ -170,6 +207,10 @@ object HermesCacheMappers {
             pendingApproval = pendingApprovalJson?.let { raw ->
                 runCatching { json.decodeFromString<ApprovalRequest>(raw) }.getOrNull()
             },
+            lastSeq = lastSeq,
+            groupMembers = runCatching {
+                json.decodeFromString<List<GroupMemberStatus>>(groupMembersJson)
+            }.getOrDefault(emptyList()),
         )
 
     fun PinnedEntry.toEntity(pinnedAtMillis: Long = System.currentTimeMillis()): PinnedEntryEntity =
@@ -185,6 +226,21 @@ object HermesCacheMappers {
             key = key,
             kind = runCatching { HomeItemKind.valueOf(kindName) }.getOrDefault(HomeItemKind.AGENT),
             targetId = targetId,
+        )
+
+    fun SyncWatermark.toEntity(updatedAtMillis: Long = System.currentTimeMillis()): SyncWatermarkEntity =
+        SyncWatermarkEntity(
+            sessionId = sessionId,
+            lastSeq = lastSeq,
+            replayEpoch = replayEpoch,
+            updatedAtMillis = updatedAtMillis,
+        )
+
+    fun SyncWatermarkEntity.toDomain(): SyncWatermark =
+        SyncWatermark(
+            sessionId = sessionId,
+            lastSeq = lastSeq,
+            replayEpoch = replayEpoch,
         )
 
     fun parsePinKey(key: String): PinnedEntry {

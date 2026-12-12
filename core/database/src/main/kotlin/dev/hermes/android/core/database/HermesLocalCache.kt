@@ -8,6 +8,8 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class CachedWorkspaceSnapshot(
     val agents: List<AgentProfile>,
@@ -23,6 +25,8 @@ data class CachedWorkspaceSnapshot(
 class HermesLocalCache(
     private val db: HermesDatabase,
 ) {
+    private val watermarkMutex = Mutex()
+
     constructor(context: Context) : this(HermesDatabase.getInstance(context))
 
     suspend fun loadSnapshot(): CachedWorkspaceSnapshot {
@@ -102,13 +106,59 @@ class HermesLocalCache(
         }
     }
 
+    suspend fun getWatermarksMap(): Map<String, Long> =
+        db.watermarkDao().getAll().associate { it.sessionId to it.lastSeq }
+
+    suspend fun getCachedReplayEpoch(): String? =
+        db.watermarkDao().getAll()
+            .filter { !it.replayEpoch.isNullOrBlank() }
+            .maxByOrNull { it.updatedAtMillis }
+            ?.replayEpoch
+
+    suspend fun updateWatermark(
+        sessionId: String,
+        lastSeq: Long,
+        replayEpoch: String?,
+    ) {
+        if (sessionId.isBlank()) return
+        watermarkMutex.withLock {
+            db.withTransaction {
+                val existing = db.watermarkDao().getBySessionId(sessionId)
+                val effectiveSeq = if (existing != null && existing.replayEpoch == replayEpoch) {
+                    maxOf(existing.lastSeq, lastSeq)
+                } else {
+                    lastSeq
+                }
+                db.watermarkDao().upsert(
+                    SyncWatermarkEntity(
+                        sessionId = sessionId,
+                        lastSeq = effectiveSeq,
+                        replayEpoch = replayEpoch ?: existing?.replayEpoch,
+                        updatedAtMillis = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun clearWatermarks() {
+        watermarkMutex.withLock {
+            db.withTransaction {
+                db.watermarkDao().clearAll()
+            }
+        }
+    }
+
     suspend fun clearForServerSwitch() {
-        db.withTransaction {
-            db.agentDao().clearAll()
-            db.groupDao().clearAll()
-            db.projectDao().clearAll()
-            db.sessionDao().clearAllMessages()
-            db.sessionDao().clearAllSessions()
+        watermarkMutex.withLock {
+            db.withTransaction {
+                db.agentDao().clearAll()
+                db.groupDao().clearAll()
+                db.projectDao().clearAll()
+                db.sessionDao().clearAllMessages()
+                db.sessionDao().clearAllSessions()
+                db.watermarkDao().clearAll()
+            }
         }
     }
 }
