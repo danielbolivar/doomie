@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
@@ -107,6 +108,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
@@ -121,6 +123,7 @@ import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptRequest
 import dev.hermes.android.core.model.ToolStep
+import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
@@ -174,6 +177,14 @@ fun ChatScreen(
     onStopGroup: (String) -> Unit = {},
     onContinueGroup: (String) -> Unit = {},
     onRetryGroup: (String) -> Unit = {},
+    profileDetails: AgentProfileDetails? = null,
+    isDefaultTalkAgent: Boolean = false,
+    isSavingProfile: Boolean = false,
+    onLoadProfileDetails: (String) -> Unit = {},
+    onUpdateAgentProfile: (profileId: String, displayName: String, accentHex: Long, description: String, soul: String?) -> Unit = { _, _, _, _, _ -> },
+    onUploadAgentAvatar: (profileId: String, dataUrl: String) -> Unit = { _, _ -> },
+    onClearAgentAvatar: (profileId: String) -> Unit = {},
+    onSetDefaultTalkAgent: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -184,6 +195,7 @@ fun ChatScreen(
 
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGroupManageSheet by remember { mutableStateOf(false) }
+    var showProfileSheet by remember { mutableStateOf(false) }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -326,47 +338,68 @@ fun ChatScreen(
                         )
                     }
 
-                    when (session.kind) {
-                        HomeItemKind.AGENT -> MidnightMintBuddy(
-                            mood = effectiveMood,
-                            size = 46.dp,
-                            accentColor = agentAccent,
-                            showDisc = true,
-                        )
-                        HomeItemKind.GROUP -> GroupDuoBuddy(
-                            primaryAccent = Color(session.groupMembers.getOrNull(0)?.accentHex ?: 0xFF46DCA8),
-                            secondaryAccent = Color(session.groupMembers.getOrNull(1)?.accentHex ?: 0xFF8EC3FF),
-                            size = 46.dp,
-                            primaryMood = session.groupMembers.getOrNull(0)?.mood ?: effectiveMood,
-                            secondaryMood = session.groupMembers.getOrNull(1)?.mood ?: BuddyMood.IDLE,
-                        )
-                        HomeItemKind.PROJECT -> ProjectBuddyBadge(
-                            accentColor = agentAccent,
-                            size = 46.dp,
-                            mood = effectiveMood,
-                        )
-                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(MintShapes.md))
+                            .then(
+                                if (session.kind == HomeItemKind.AGENT && activeAgent != null) {
+                                    Modifier
+                                        .clickable {
+                                            MintHaptics.tap(view)
+                                            showProfileSheet = true
+                                        }
+                                        .testTag("chat_profile_header")
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (session.kind) {
+                            HomeItemKind.AGENT -> AgentAvatar(
+                                mood = effectiveMood,
+                                size = 46.dp,
+                                accentColor = agentAccent,
+                                avatarDataUrl = activeAgent?.avatarDataUrl,
+                                showDisc = true,
+                            )
+                            HomeItemKind.GROUP -> GroupDuoBuddy(
+                                primaryAccent = Color(session.groupMembers.getOrNull(0)?.accentHex ?: 0xFF46DCA8),
+                                secondaryAccent = Color(session.groupMembers.getOrNull(1)?.accentHex ?: 0xFF8EC3FF),
+                                size = 46.dp,
+                                primaryMood = session.groupMembers.getOrNull(0)?.mood ?: effectiveMood,
+                                secondaryMood = session.groupMembers.getOrNull(1)?.mood ?: BuddyMood.IDLE,
+                            )
+                            HomeItemKind.PROJECT -> ProjectBuddyBadge(
+                                accentColor = agentAccent,
+                                size = 46.dp,
+                                mood = effectiveMood,
+                            )
+                        }
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = session.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (effectiveMood == BuddyMood.WAITING_APPROVAL) AmberApproval else InkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics {
-                                liveRegion = LiveRegionMode.Polite
-                            },
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = session.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (effectiveMood == BuddyMood.WAITING_APPROVAL) AmberApproval else InkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics {
+                                    liveRegion = LiveRegionMode.Polite
+                                },
+                            )
+                        }
                     }
 
                     IconButton(
@@ -701,10 +734,11 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (session.kind) {
-                            HomeItemKind.AGENT -> MidnightMintBuddy(
+                            HomeItemKind.AGENT -> AgentAvatar(
                                 mood = BuddyMood.IDLE,
                                 size = 128.dp,
                                 accentColor = agentAccent,
+                                avatarDataUrl = activeAgent?.avatarDataUrl,
                                 showDisc = true,
                             )
                             HomeItemKind.GROUP -> GroupDuoBuddy(
@@ -826,7 +860,7 @@ fun ChatScreen(
         )
     }
 
-    // Attach modal bottom sheet
+    // Compact rounded-icon Attach modal bottom sheet
     if (showAttachSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAttachSheet = false },
@@ -834,71 +868,68 @@ fun ChatScreen(
             contentColor = InkPrimary,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 4.dp, bottom = 28.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Attach",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AttachTile(
-                        icon = Icons.Rounded.PhotoCamera,
-                        title = "Photo or camera",
-                        subtitle = "Sent with your message",
-                        onClick = {
-                            MintHaptics.tap(view)
-                            showAttachSheet = false
-                            imagePickerLauncher.launch("image/*")
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    AttachTile(
-                        icon = Icons.Rounded.Description,
-                        title = "File or PDF",
-                        subtitle = "Up to your server's limit",
-                        onClick = {
-                            MintHaptics.tap(view)
-                            showAttachSheet = false
-                            filePickerLauncher.launch(arrayOf("*/*"))
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Button(
+                AttachIconButton(
+                    icon = Icons.Rounded.PhotoCamera,
+                    label = "Camera",
                     onClick = {
                         MintHaptics.tap(view)
                         showAttachSheet = false
                         cameraPreviewLauncher.launch(null)
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(MintTouch.std),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MidnightSurfaceElevated,
-                        contentColor = InkPrimary,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PhotoCamera,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Take photo with camera", style = MaterialTheme.typography.labelLarge)
-                }
+                )
+                AttachIconButton(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    label = "Photos",
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showAttachSheet = false
+                        imagePickerLauncher.launch("image/*")
+                    },
+                )
+                AttachIconButton(
+                    icon = Icons.Rounded.Description,
+                    label = "Files",
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showAttachSheet = false
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                )
             }
         }
+    }
+
+    // Bot Profile viewer & editor sheet
+    if (showProfileSheet && session.kind == HomeItemKind.AGENT && activeAgent != null) {
+        AgentProfileSheet(
+            agent = activeAgent,
+            details = profileDetails,
+            isDefaultTalkAgent = isDefaultTalkAgent,
+            isSaving = isSavingProfile,
+            onDismiss = { showProfileSheet = false },
+            onLoadDetails = { onLoadProfileDetails(activeAgent.id) },
+            onSaveProfile = { displayName, accentHex, description, soul ->
+                onUpdateAgentProfile(activeAgent.id, displayName, accentHex, description, soul)
+            },
+            onUploadAvatar = { dataUrl ->
+                onUploadAgentAvatar(activeAgent.id, dataUrl)
+            },
+            onClearAvatar = {
+                onClearAgentAvatar(activeAgent.id)
+            },
+            onSetDefaultTalkAgent = {
+                onSetDefaultTalkAgent(activeAgent.id)
+            },
+        )
     }
 
     // Group Management sheet
@@ -1203,41 +1234,40 @@ private fun StagedAttachmentChip(
 }
 
 @Composable
-private fun AttachTile(
+private fun AttachIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
+    label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier
-            .defaultMinSize(minHeight = 120.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(MidnightSurfaceElevated)
+        modifier = Modifier
+            .clip(RoundedCornerShape(MintShapes.md))
             .clickable(onClick = onClick)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MintPrimary,
-            modifier = Modifier.size(24.dp),
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = InkPrimary,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = InkMuted,
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(CircleShape)
+                .background(MidnightSurfaceElevated)
+                .border(1.dp, MidnightHairline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MintPrimary,
+                modifier = Modifier.size(26.dp),
             )
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = InkSecondary,
+            maxLines = 1,
+        )
     }
 }
 

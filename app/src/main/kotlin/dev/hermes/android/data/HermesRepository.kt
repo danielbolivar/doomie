@@ -14,6 +14,7 @@ import dev.hermes.android.capabilities.HttpDeviceConnectorClient
 import dev.hermes.android.capabilities.PhoneCapabilitiesBridge
 import dev.hermes.android.core.database.HermesLocalCache
 import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.AuthSession
@@ -210,6 +211,8 @@ data class AppUiState(
     val authProviders: List<AuthProviderDto> = emptyList(),
     val connectorAvailable: Boolean = false,
     val agents: List<AgentProfile> = emptyList(),
+    val profileDetails: Map<String, AgentProfileDetails> = emptyMap(),
+    val isSavingProfile: Boolean = false,
     val groups: List<GroupRoom> = emptyList(),
     val projects: List<HermesProject> = emptyList(),
     val projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
@@ -376,6 +379,7 @@ class HermesRepository(
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
+    private val pendingPushPairAfterUnifiedPush = AtomicBoolean(false)
 
     @Volatile
     private var lastConnectedServerUrl: String? = null
@@ -405,6 +409,11 @@ class HermesRepository(
         scope.launch {
             prefs.settingsFlow.collect { stored ->
                 _state.update { it.copy(settings = stored) }
+                if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(stored.pushRelayUrl)) {
+                    if (pendingPushPairAfterUnifiedPush.compareAndSet(true, false)) {
+                        togglePrivateNotifications(enabled = true, relayUrl = stored.pushRelayUrl)
+                    }
+                }
             }
         }
         scope.launch {
@@ -1900,12 +1909,28 @@ class HermesRepository(
         }
     }
 
+    fun hasUnifiedPushDistributor(): Boolean =
+        runCatching { UnifiedPush.getDistributors(context).isNotEmpty() }.getOrDefault(false)
+
+    fun savePushRelayAndEnable(relayUrl: String) {
+        val trimmed = relayUrl.trim()
+        if (!isValidPushRelayUrl(trimmed)) {
+            showToast("Push relay URL must start with https:// (no query or spaces)")
+            return
+        }
+        scope.launch(ioDispatcher) {
+            prefs.savePushRelayUrl(trimmed)
+        }
+        togglePrivateNotifications(enabled = true, relayUrl = trimmed)
+    }
+
     fun togglePrivateNotifications(
         enabled: Boolean,
         relayUrl: String = _state.value.settings.pushRelayUrl,
     ) {
         scope.launch(ioDispatcher) {
             if (!enabled) {
+                pendingPushPairAfterUnifiedPush.set(false)
                 runCatching { UnifiedPush.unregister(context) }
                 prefs.setPrivateNotificationsEnabled(false)
                 return@launch
@@ -1915,10 +1940,36 @@ class HermesRepository(
                 showToast("Connect a server before enabling private notifications")
                 return@launch
             }
+
+            val cleanRelay = relayUrl.trim()
+            if (!isValidPushRelayUrl(cleanRelay)) {
+                val distributors = runCatching { UnifiedPush.getDistributors(context) }.getOrDefault(emptyList())
+                val existingDistributor = runCatching {
+                    UnifiedPush.getAckDistributor(context) ?: UnifiedPush.getSavedDistributor(context)
+                }.getOrNull()
+                val chosenDistributor = existingDistributor?.takeIf { it.isNotBlank() } ?: distributors.firstOrNull()
+                if (!chosenDistributor.isNullOrBlank()) {
+                    pendingPushPairAfterUnifiedPush.set(true)
+                    runCatching {
+                        if (existingDistributor.isNullOrBlank()) {
+                            UnifiedPush.saveDistributor(context, chosenDistributor)
+                        }
+                        UnifiedPush.register(context)
+                    }.onFailure { err ->
+                        pendingPushPairAfterUnifiedPush.set(false)
+                        showToast(err.message ?: "Could not register with UnifiedPush")
+                    }
+                    showToast("Waiting for UnifiedPush endpoint…")
+                } else {
+                    prefs.setPrivateNotificationsEnabled(false)
+                    showToast("Install a UnifiedPush app (like ntfy) or enter an https:// push relay URL")
+                }
+                return@launch
+            }
+
             runCatching {
                 val token = tokenVault.getAuthSession()?.accessToken
                 httpClient.fetchConnectorSetup(serverUrl, bearerToken = token)
-                val cleanRelay = relayUrl.trim()
                 val paired = httpClient.pairConnector(
                     baseUrl = serverUrl,
                     relayUrl = cleanRelay,
@@ -1937,8 +1988,9 @@ class HermesRepository(
                         deviceToken = paired.deviceToken ?: existingBundle?.deviceToken,
                     ),
                 )
-                if (cleanRelay.isNotBlank() || paired.relayUrl.isNotBlank()) {
-                    prefs.savePushRelayUrl(paired.relayUrl.ifBlank { cleanRelay })
+                val savedRelay = paired.relayUrl.ifBlank { cleanRelay }
+                if (savedRelay.isNotBlank()) {
+                    prefs.savePushRelayUrl(savedRelay)
                 }
                 prefs.setPrivateNotificationsEnabled(true)
                 _state.update { it.copy(connectorAvailable = true) }
@@ -1950,13 +2002,202 @@ class HermesRepository(
                             UnifiedPush.saveDistributor(context, picked)
                         }
                     }
-                    UnifiedPush.register(context)
+                    if (!existingDistributor.isNullOrBlank() || UnifiedPush.getDistributors(context).isNotEmpty()) {
+                        UnifiedPush.register(context)
+                    }
                 }
+                showToast("Private notifications enabled")
             }.onFailure { err ->
                 prefs.setPrivateNotificationsEnabled(false)
                 showToast(err.message ?: "Private notifications pairing failed")
             }
         }
+    }
+
+    fun loadAgentProfileDetails(profileId: String) {
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.describeProfile(profileId) }
+                .onSuccess { details ->
+                    _state.update { st ->
+                        st.copy(profileDetails = st.profileDetails + (profileId to details))
+                    }
+                }
+            val agent = _state.value.agents.firstOrNull { it.id == profileId }
+            if (agent != null && agent.hasAvatar && agent.avatarDataUrl.isNullOrBlank()) {
+                val dataUrl = runCatching { gateway.fetchProfileAsset(profileId) }.getOrNull()
+                if (!dataUrl.isNullOrBlank()) {
+                    _state.update { st ->
+                        st.copy(
+                            agents = st.agents.map {
+                                if (it.id == profileId) it.copy(avatarDataUrl = dataUrl) else it
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateAgentProfile(
+        profileId: String,
+        displayName: String,
+        accentHex: Long,
+        description: String,
+        soul: String? = null,
+    ) {
+        val cleanName = displayName.trim().ifBlank {
+            if (profileId.equals("default", ignoreCase = true)) "Hermes" else profileId.replaceFirstChar { it.uppercase() }
+        }
+        val cleanDesc = description.trim()
+        scope.launch(ioDispatcher) {
+            _state.update { it.copy(isSavingProfile = true) }
+            runCatching {
+                gateway.configureProfile(
+                    name = profileId,
+                    displayName = cleanName,
+                    accentHex = accentHex,
+                    description = cleanDesc,
+                    soul = soul,
+                )
+            }.onSuccess {
+                val key = PinnedEntry.keyFor(HomeItemKind.AGENT, profileId)
+                _state.update { st ->
+                    val updatedAgents = st.agents.map { agent ->
+                        if (agent.id == profileId) {
+                            agent.copy(
+                                displayName = cleanName,
+                                accentHex = accentHex,
+                                description = cleanDesc,
+                            )
+                        } else {
+                            agent
+                        }
+                    }
+                    val updatedSessions = st.sessions.toMutableMap().apply {
+                        val existing = this[key]
+                        if (existing != null) {
+                            this[key] = existing.copy(title = cleanName)
+                        }
+                    }
+                    val updatedDetails = st.profileDetails[profileId]?.let { det ->
+                        st.profileDetails + (
+                            profileId to det.copy(
+                                description = cleanDesc,
+                                soul = soul ?: det.soul,
+                            )
+                        )
+                    } ?: st.profileDetails
+                    st.copy(
+                        agents = updatedAgents,
+                        sessions = updatedSessions,
+                        profileDetails = updatedDetails,
+                        isSavingProfile = false,
+                    )
+                }
+                if (_state.value.settings.defaultTalkAgentId == profileId) {
+                    prefs.setDefaultTalkAgent(profileId, cleanName)
+                    runCatching { DoomieTalkWidget.refreshAll(context) }
+                }
+                runCatching {
+                    localCache.replaceCatalog(
+                        _state.value.agents,
+                        _state.value.groups,
+                        _state.value.projects,
+                    )
+                }
+                showToast("Saved $cleanName")
+            }.onFailure { err ->
+                _state.update { it.copy(isSavingProfile = false) }
+                showToast(err.message ?: "Could not save profile")
+            }
+        }
+    }
+
+    fun updateAgentAvatar(
+        profileId: String,
+        dataUrl: String? = null,
+        clear: Boolean = false,
+    ) {
+        scope.launch(ioDispatcher) {
+            _state.update { it.copy(isSavingProfile = true) }
+            runCatching {
+                gateway.setProfileAvatar(name = profileId, dataUrl = dataUrl, clear = clear)
+            }.onSuccess {
+                _state.update { st ->
+                    st.copy(
+                        agents = st.agents.map { agent ->
+                            if (agent.id == profileId) {
+                                agent.copy(
+                                    hasAvatar = !clear && !dataUrl.isNullOrBlank(),
+                                    avatarDataUrl = if (clear) null else dataUrl,
+                                )
+                            } else {
+                                agent
+                            }
+                        },
+                        isSavingProfile = false,
+                    )
+                }
+                runCatching {
+                    localCache.replaceCatalog(
+                        _state.value.agents,
+                        _state.value.groups,
+                        _state.value.projects,
+                    )
+                }
+                showToast(if (clear) "Reset to buddy icon" else "Updated avatar")
+            }.onFailure { err ->
+                _state.update { it.copy(isSavingProfile = false) }
+                showToast(err.message ?: "Could not update avatar")
+            }
+        }
+    }
+
+    fun createAgentProfile(
+        name: String,
+        description: String? = null,
+        soul: String? = null,
+    ) {
+        val slug = name.trim()
+            .lowercase()
+            .replace(Regex("[^a-z0-9_-]+"), "-")
+            .trim('-', '_')
+            .take(40)
+        if (slug.isEmpty()) {
+            showToast("Enter a valid agent name")
+            return
+        }
+        scope.launch(ioDispatcher) {
+            runCatching {
+                gateway.createProfile(
+                    name = slug,
+                    description = description?.trim()?.takeIf { it.isNotEmpty() },
+                    soul = soul?.trim()?.takeIf { it.isNotEmpty() },
+                )
+                val trimmedDisplay = name.trim()
+                if (!trimmedDisplay.equals(slug, ignoreCase = true)) {
+                    runCatching {
+                        gateway.configureProfile(name = slug, displayName = trimmedDisplay)
+                    }
+                }
+            }.onSuccess {
+                refreshCatalogInternal()
+                showToast("Created $name")
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not create agent")
+            }
+        }
+    }
+
+    private fun isValidPushRelayUrl(url: String): Boolean {
+        if (url.isBlank() || url.any { it.isWhitespace() } || url.contains('?') || url.contains('#')) {
+            return false
+        }
+        val lower = url.lowercase()
+        return lower.startsWith("https://") ||
+            lower.startsWith("http://localhost") ||
+            lower.startsWith("http://127.0.0.1") ||
+            lower.startsWith("http://[::1]")
     }
 
     fun setCapabilityEnabled(kind: PhoneCapabilityKind, enabled: Boolean) {

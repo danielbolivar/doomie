@@ -458,16 +458,30 @@ data class ProfileDto(
     val uiMeta: JsonObject? = null,
 ) {
     fun toDomain(index: Int): AgentProfile {
-        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA)
+        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA, 0xFFF472B6, 0xFF2DD4BF)
+        val botsMeta = uiMeta?.get("hermes-bots") as? JsonObject
+        val botTitle = (botsMeta?.get("title") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedName = botTitle
+            ?: displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (name.equals("default", ignoreCase = true)) {
+                "Hermes"
+            } else {
+                name.replaceFirstChar { it.uppercase() }
+            }
+        val metaAccentRaw = listOf("accent", "color", "accentHex")
+            .firstNotNullOfOrNull { key ->
+                (botsMeta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        val resolvedAccent = parseHexColorLong(metaAccentRaw) ?: accents[index % accents.size]
+
         return AgentProfile(
             id = name,
-            displayName = displayName?.takeIf { it.isNotBlank() }
-                ?: name.replaceFirstChar { it.uppercase() },
+            displayName = resolvedName,
             description = description,
             model = model,
             provider = provider,
             skillCount = skillCount,
-            accentHex = accents[index % accents.size],
+            accentHex = resolvedAccent,
             mood = BuddyMood.IDLE,
             lastSessionId = lastSession?.id,
             lastPreview = lastSession?.preview?.takeIf { it.isNotBlank() }
@@ -476,6 +490,18 @@ data class ProfileDto(
             hasAvatar = hasAvatar,
             avatarDataUrl = avatarDataUrl,
         )
+    }
+
+    companion object {
+        internal fun parseHexColorLong(raw: String?): Long? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw.trim().removePrefix("#").removePrefix("0x").removePrefix("0X")
+            return when (cleaned.length) {
+                6 -> cleaned.toLongOrNull(16)?.let { 0xFF000000L or it }
+                8 -> cleaned.toLongOrNull(16)
+                else -> null
+            }
+        }
     }
 }
 

@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import dev.hermes.android.TestFixtures
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.updater.ReleaseInfo
@@ -252,7 +253,7 @@ class RichChatAndManagementTest {
     }
 
     @Test
-    fun `HomeScreen Groups tab + New opens Create Group sheet`() {
+    fun `HomeScreen + FAB opens Add sheet with Create Group, Project, and Agent flows`() {
         composeRule.setContent {
             MidnightMintTheme(reducedMotion = true) {
                 HomeScreen(
@@ -271,7 +272,7 @@ class RichChatAndManagementTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Groups").performClick()
+        composeRule.onNodeWithTag("home_add_fab").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("create_group_button").performClick()
         composeRule.waitForIdle()
@@ -280,7 +281,7 @@ class RichChatAndManagementTest {
     }
 
     @Test
-    fun `HomeScreen Projects tab + New opens Create Project sheet`() {
+    fun `HomeScreen + FAB New Project opens Create Project sheet`() {
         composeRule.setContent {
             MidnightMintTheme(reducedMotion = true) {
                 HomeScreen(
@@ -299,11 +300,46 @@ class RichChatAndManagementTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Projects").performClick()
+        composeRule.onNodeWithTag("home_add_fab").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("create_project_button").performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("create_project_name_field").assertExists()
+    }
+
+    @Test
+    fun `ChatScreen tapping agent header opens profile editor sheet and saves changes`() {
+        var savedName: String? = null
+        var savedAccent: Long? = null
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = TestFixtures.clarifySession(),
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onOpenVoice = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                    onUpdateAgentProfile = { _, displayName, accentHex, _, _ ->
+                        savedName = displayName
+                        savedAccent = accentHex
+                    },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("chat_profile_header").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("agent_profile_sheet").assertExists()
+        composeRule.onNodeWithTag("profile_name_input").performScrollTo().performTextReplacement("Chief of Staff")
+        composeRule.onNodeWithTag("profile_save_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("Chief of Staff", savedName)
+        assertTrue(savedAccent != null)
     }
 }

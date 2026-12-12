@@ -134,6 +134,19 @@ data class AgentProfile(
 )
 
 @Serializable
+data class AgentProfileDetails(
+    val id: String,
+    val description: String = "",
+    val soul: String = "",
+    val model: String = "",
+    val provider: String = "",
+    val enabledSkillCount: Int = 0,
+    val totalSkillCount: Int = 0,
+    val enabledToolsetCount: Int = 0,
+    val mcpServerNames: List<String> = emptyList(),
+)
+
+@Serializable
 data class GroupMemberStatus(
     val agentId: String,
     val displayName: String,

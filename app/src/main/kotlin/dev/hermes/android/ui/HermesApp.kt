@@ -356,6 +356,7 @@ fun HermesApp(
                             onSelectDefaultTalkAgent = repository::setDefaultTalkAgent,
                             onCreateGroup = repository::createGroup,
                             onCreateProject = repository::createProject,
+                            onCreateAgent = repository::createAgentProfile,
                             onOpenSettings = { pushRoute(ScreenRoute.Settings) },
                             onOpenUpdateSheet = { showUpdateSheet = true },
                         )
@@ -442,6 +443,18 @@ fun HermesApp(
                                 onStopGroup = repository::stopGroup,
                                 onContinueGroup = repository::continueGroup,
                                 onRetryGroup = repository::retryGroup,
+                                profileDetails = state.profileDetails[session.agentProfileId],
+                                isDefaultTalkAgent = session.agentProfileId == state.defaultTalkAgent.id,
+                                isSavingProfile = state.isSavingProfile,
+                                onLoadProfileDetails = repository::loadAgentProfileDetails,
+                                onUpdateAgentProfile = repository::updateAgentProfile,
+                                onUploadAgentAvatar = { pid, dataUrl ->
+                                    repository.updateAgentAvatar(pid, dataUrl = dataUrl, clear = false)
+                                },
+                                onClearAgentAvatar = { pid ->
+                                    repository.updateAgentAvatar(pid, dataUrl = null, clear = true)
+                                },
+                                onSetDefaultTalkAgent = repository::setDefaultTalkAgent,
                             )
                         }
                     }
@@ -509,6 +522,10 @@ fun HermesApp(
                             onTogglePrivateNotifications = { enabled ->
                                 repository.togglePrivateNotifications(enabled)
                             },
+                            hasUnifiedPushDistributor = remember(context) {
+                                repository.hasUnifiedPushDistributor()
+                            },
+                            onSavePushRelayAndEnable = repository::savePushRelayAndEnable,
                             onSetCapabilityEnabled = repository::setCapabilityEnabled,
                             onCheckUpdates = { repository.checkForUpdates(force = true) },
                             onOpenUpdateSheet = { showUpdateSheet = true },

@@ -1,6 +1,7 @@
 package dev.hermes.android.core.protocol
 
 import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.GroupRoom
@@ -403,12 +404,110 @@ class HermesGatewayClient(
     suspend fun fetchProfileAsset(profile: String): String? {
         val result = callRpc(
             method = "profiles.get_asset",
-            params = buildJsonObject { put("profile", profile) },
+            params = buildJsonObject {
+                put("name", profile)
+                put("asset", "avatar")
+            },
         )
         val obj = result as? JsonObject ?: return null
-        return listOf("data_url", "dataUrl", "url", "asset")
+        val found = (obj["found"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
+        if (found == false) return null
+        return listOf("data", "data_url", "dataUrl", "url", "asset")
             .firstNotNullOfOrNull { k -> (obj[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } }
     }
+
+    suspend fun describeProfile(name: String): AgentProfileDetails {
+        val result = callRpc(
+            method = "profiles.describe",
+            params = buildJsonObject { put("name", name) },
+        )
+        val obj = result as? JsonObject ?: JsonObject(emptyMap())
+        val modelObj = obj["model"] as? JsonObject
+        val skillsArr = obj["skills"] as? JsonArray
+        val enabledSkills = skillsArr?.count { elem ->
+            ((elem as? JsonObject)?.get("enabled") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() != false
+        } ?: 0
+        val toolsetsArr = obj["toolsets"] as? JsonArray
+        val enabledToolsets = toolsetsArr?.count { elem ->
+            ((elem as? JsonObject)?.get("enabled") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() == true
+        } ?: 0
+        val mcpArr = obj["mcp_servers"] as? JsonArray
+        val mcpNames = mcpArr?.mapNotNull { elem ->
+            val m = elem as? JsonObject ?: return@mapNotNull null
+            val enabled = (m["enabled"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() != false
+            if (!enabled) return@mapNotNull null
+            (m["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+
+        return AgentProfileDetails(
+            id = (obj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: name,
+            description = (obj["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            soul = (obj["soul"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            model = (modelObj?.get("default") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            provider = (modelObj?.get("provider") as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            enabledSkillCount = enabledSkills,
+            totalSkillCount = skillsArr?.size ?: 0,
+            enabledToolsetCount = enabledToolsets,
+            mcpServerNames = mcpNames,
+        )
+    }
+
+    suspend fun configureProfile(
+        name: String,
+        displayName: String? = null,
+        accentHex: Long? = null,
+        description: String? = null,
+        soul: String? = null,
+    ): JsonElement {
+        val botsMeta = buildJsonObject {
+            if (!displayName.isNullOrBlank()) put("title", displayName.trim())
+            if (accentHex != null) {
+                val rgb = accentHex and 0xFFFFFFL
+                put("accent", String.format("#%06X", rgb))
+            }
+        }
+        return callRpc(
+            method = "profiles.configure",
+            params = buildJsonObject {
+                put("name", name)
+                if (botsMeta.isNotEmpty()) {
+                    put("ui_meta", buildJsonObject { put("hermes-bots", botsMeta) })
+                }
+                if (description != null) put("description", description)
+                if (soul != null) put("soul", soul)
+            },
+        )
+    }
+
+    suspend fun setProfileAvatar(
+        name: String,
+        dataUrl: String? = null,
+        clear: Boolean = false,
+    ): JsonElement = callRpc(
+        method = "profiles.set_asset",
+        params = buildJsonObject {
+            put("name", name)
+            put("asset", "avatar")
+            if (clear) {
+                put("clear", true)
+            } else if (!dataUrl.isNullOrBlank()) {
+                put("data", dataUrl)
+            }
+        },
+    )
+
+    suspend fun createProfile(
+        name: String,
+        description: String? = null,
+        soul: String? = null,
+    ): JsonElement = callRpc(
+        method = "profiles.create",
+        params = buildJsonObject {
+            put("name", name)
+            if (!description.isNullOrBlank()) put("description", description)
+            if (!soul.isNullOrBlank()) put("soul", soul)
+        },
+    )
 
     suspend fun listGroups(
         profile: String? = null,

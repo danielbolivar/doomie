@@ -164,12 +164,12 @@ class StartupNavigationAndDemoRemovalTest {
 
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             repo.state.value.isHydrated &&
-                composeRule.onAllNodesWithTag("talk_fab").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithTag("home_add_fab").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 
         composeRule.onAllNodesWithText("Doomie").onFirst().assertExists()
-        composeRule.onNodeWithTag("talk_fab").assertExists()
+        composeRule.onNodeWithTag("home_add_fab").assertExists()
         composeRule.onNodeWithText("Connect your Hermes server").assertDoesNotExist()
     }
 
@@ -208,7 +208,7 @@ class StartupNavigationAndDemoRemovalTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             repo.state.value.isHydrated &&
                 repo.state.value.connectionState is ConnectionState.Connected &&
-                composeRule.onAllNodesWithTag("talk_fab").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithTag("home_add_fab").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 
@@ -226,7 +226,7 @@ class StartupNavigationAndDemoRemovalTest {
 
         pressBack()
         composeRule.onNodeWithTag("home_search_field").assertDoesNotExist()
-        composeRule.onNodeWithTag("talk_fab").assertExists()
+        composeRule.onNodeWithTag("home_add_fab").assertExists()
 
         // 2. Home -> Project -> Chat -> Back returns to Project -> Back returns to Home
         composeRule.onNodeWithText("hermes-android").performClick()
@@ -248,7 +248,7 @@ class StartupNavigationAndDemoRemovalTest {
 
         pressBack()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("talk_fab").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("home_add_fab").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("project_edit_button").assertDoesNotExist()
 
@@ -281,18 +281,22 @@ class StartupNavigationAndDemoRemovalTest {
 
         pressBack()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("talk_fab").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("home_add_fab").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // 4. Home -> Voice -> Back returns to Home
-        composeRule.onNodeWithTag("talk_fab").performClick()
+        // 4. Home -> + FAB -> Voice -> Back returns to Home
+        composeRule.onNodeWithTag("home_add_fab").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("talk_action_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("talk_action_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("voice_main_button").fetchSemanticsNodes().isNotEmpty()
         }
 
         pressBack()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("talk_fab").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("home_add_fab").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("voice_main_button").assertDoesNotExist()
     }

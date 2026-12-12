@@ -40,10 +40,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
@@ -85,6 +88,7 @@ import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
 import dev.hermes.android.core.model.sortHomeItems
 import dev.hermes.android.core.updater.ReleaseInfo
+import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
@@ -125,6 +129,7 @@ fun HomeScreen(
     onSelectDefaultTalkAgent: (String) -> Unit,
     onCreateGroup: (name: String, memberIds: List<String>, context: String?) -> Unit = { _, _, _ -> },
     onCreateProject: (name: String, path: String?, profile: String?, description: String?) -> Unit = { _, _, _, _ -> },
+    onCreateAgent: (name: String, description: String?, soul: String?) -> Unit = { _, _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
 ) {
@@ -133,7 +138,9 @@ fun HomeScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var contextRowItem by remember { mutableStateOf<HomeListItem?>(null) }
+    var showAddSheet by remember { mutableStateOf(false) }
     var showTalkPicker by remember { mutableStateOf(false) }
+    var showCreateAgentSheet by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showCreateProjectSheet by remember { mutableStateOf(false) }
 
@@ -263,123 +270,39 @@ fun HomeScreen(
                         MintHaptics.tap(view)
                         activeFilter = HomeFilter.PROJECTS
                     }
-
-                    if (activeFilter == HomeFilter.GROUPS) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MidnightSurfaceElevated,
-                            modifier = Modifier
-                                .height(MintTouch.chip)
-                                .clip(CircleShape)
-                                .border(1.dp, MidnightHairline, CircleShape)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    showCreateGroupSheet = true
-                                }
-                                .testTag("create_group_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = "New group",
-                                    tint = MintPrimary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = "New",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MintPrimary,
-                                )
-                            }
-                        }
-                    }
-
-                    if (activeFilter == HomeFilter.PROJECTS) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MidnightSurfaceElevated,
-                            modifier = Modifier
-                                .height(MintTouch.chip)
-                                .clip(CircleShape)
-                                .border(1.dp, MidnightHairline, CircleShape)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    showCreateProjectSheet = true
-                                }
-                                .testTag("create_project_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = "New project",
-                                    tint = MintPrimary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = "New",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MintPrimary,
-                                )
-                            }
-                        }
-                    }
                 }
             }
         },
         floatingActionButton = {
-            // 64.dp Mint Talk FAB with defaultTalkAgent mini buddy (40.dp) + "Talk"
+            // Circular Mint "+" FAB to create an agent, group, project, or start voice Talk
             Surface(
-                shape = RoundedCornerShape(32.dp),
+                shape = CircleShape,
                 color = MintPrimary,
                 contentColor = MintOnPrimary,
                 modifier = Modifier
-                    .height(MintTouch.key)
-                    .clip(RoundedCornerShape(32.dp))
+                    .size(60.dp)
+                    .clip(CircleShape)
                     .combinedClickable(
                         onClick = {
                             MintHaptics.tap(view)
-                            onOpenVoice(defaultTalkAgent)
+                            showAddSheet = true
                         },
                         onLongClick = {
                             MintHaptics.longPress(view)
-                            showTalkPicker = true
+                            onOpenVoice(defaultTalkAgent)
                         },
                     )
                     .semantics {
-                        contentDescription = "Talk with ${defaultTalkAgent.displayName}. Long-press to choose your default Talk agent."
+                        contentDescription = "Add new agent, group, or project"
                     }
-                    .testTag("talk_fab"),
+                    .testTag("home_add_fab"),
             ) {
-                Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MintOnPrimary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MidnightMintBuddy(
-                            mood = if (isOfflineBannerVisible) BuddyMood.SLEEPING else BuddyMood.IDLE,
-                            size = 36.dp,
-                            accentColor = Color(defaultTalkAgent.accentHex),
-                        )
-                    }
-                    Text(
-                        text = "Talk",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MintOnPrimary,
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add",
+                        tint = MintOnPrimary,
+                        modifier = Modifier.size(28.dp),
                     )
                 }
             }
@@ -518,6 +441,11 @@ fun HomeScreen(
                 }
                 HomeChatRow(
                     item = item,
+                    avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
+                        agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                    } else {
+                        null
+                    },
                     offline = isOfflineBannerVisible,
                     isDefaultTalk = item.kind == HomeItemKind.AGENT && item.targetId == defaultTalkAgent.id,
                     onClick = {
@@ -532,6 +460,180 @@ fun HomeScreen(
                     onMakeDefaultTalk = { onSelectDefaultTalkAgent(item.targetId) },
                     onMarkAsRead = { onMarkAsRead(item.key) },
                 )
+            }
+        }
+    }
+
+    // "+" Add menu bottom sheet
+    if (showAddSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAddSheet = false },
+            containerColor = MidnightSurface,
+            contentColor = InkPrimary,
+            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+                    .testTag("home_add_sheet"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "New",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = InkPrimary,
+                )
+                HomeAddActionRow(
+                    icon = Icons.Rounded.SmartToy,
+                    title = "New agent",
+                    subtitle = "Create a custom Hermes bot profile",
+                    tag = "create_agent_button",
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showAddSheet = false
+                        showCreateAgentSheet = true
+                    },
+                )
+                HomeAddActionRow(
+                    icon = Icons.Rounded.GroupAdd,
+                    title = "New group chat",
+                    subtitle = "Bring multiple agents into one room",
+                    tag = "create_group_button",
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showAddSheet = false
+                        showCreateGroupSheet = true
+                    },
+                )
+                HomeAddActionRow(
+                    icon = Icons.Rounded.Folder,
+                    title = "New project",
+                    subtitle = "Organize workspace sessions by folder",
+                    tag = "create_project_button",
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showAddSheet = false
+                        showCreateProjectSheet = true
+                    },
+                )
+                HomeAddActionRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Voice talk · ${defaultTalkAgent.displayName}",
+                    subtitle = "Start a live voice conversation",
+                    tag = "talk_action_button",
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showAddSheet = false
+                        onOpenVoice(defaultTalkAgent)
+                    },
+                )
+            }
+        }
+    }
+
+    // Create Agent modal bottom sheet
+    if (showCreateAgentSheet) {
+        var agentName by remember { mutableStateOf("") }
+        var agentRole by remember { mutableStateOf("") }
+        var agentSoul by remember { mutableStateOf("") }
+        ModalBottomSheet(
+            onDismissRequest = { showCreateAgentSheet = false },
+            containerColor = MidnightSurface,
+            contentColor = InkPrimary,
+            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+                    .testTag("create_agent_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "New agent",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = InkPrimary,
+                )
+                OutlinedTextField(
+                    value = agentName,
+                    onValueChange = { agentName = it },
+                    label = { Text("Agent name") },
+                    placeholder = { Text("e.g. Research Lead", color = InkMuted) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(MintShapes.md),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MidnightSurfaceElevated,
+                        unfocusedContainerColor = MidnightSurfaceElevated,
+                        focusedBorderColor = MintPrimary,
+                        unfocusedBorderColor = MidnightHairlineStrong,
+                        focusedTextColor = InkPrimary,
+                        unfocusedTextColor = InkPrimary,
+                    ),
+                )
+                OutlinedTextField(
+                    value = agentRole,
+                    onValueChange = { agentRole = it },
+                    label = { Text("Role / description (optional)") },
+                    placeholder = { Text("What this agent owns", color = InkMuted) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(MintShapes.md),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MidnightSurfaceElevated,
+                        unfocusedContainerColor = MidnightSurfaceElevated,
+                        focusedBorderColor = MintPrimary,
+                        unfocusedBorderColor = MidnightHairlineStrong,
+                        focusedTextColor = InkPrimary,
+                        unfocusedTextColor = InkPrimary,
+                    ),
+                )
+                OutlinedTextField(
+                    value = agentSoul,
+                    onValueChange = { agentSoul = it },
+                    label = { Text("Instructions (optional)") },
+                    placeholder = { Text("Initial SOUL.md instructions", color = InkMuted) },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(MintShapes.md),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MidnightSurfaceElevated,
+                        unfocusedContainerColor = MidnightSurfaceElevated,
+                        focusedBorderColor = MintPrimary,
+                        unfocusedBorderColor = MidnightHairlineStrong,
+                        focusedTextColor = InkPrimary,
+                        unfocusedTextColor = InkPrimary,
+                    ),
+                )
+                Button(
+                    onClick = {
+                        MintHaptics.confirm(view)
+                        onCreateAgent(
+                            agentName.trim(),
+                            agentRole.trim().ifBlank { null },
+                            agentSoul.trim().ifBlank { null },
+                        )
+                        showCreateAgentSheet = false
+                    },
+                    enabled = agentName.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(MintTouch.std),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintPrimary,
+                        contentColor = MintOnPrimary,
+                    ),
+                ) {
+                    Text("Create agent", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }
@@ -559,6 +661,11 @@ fun HomeScreen(
                 ) {
                     HomeItemAvatar(
                         item = selected,
+                        avatarDataUrl = if (selected.kind == HomeItemKind.AGENT) {
+                            agents.firstOrNull { it.id == selected.targetId }?.avatarDataUrl
+                        } else {
+                            null
+                        },
                         offline = isOfflineBannerVisible,
                         size = 56.dp,
                     )
@@ -1017,17 +1124,73 @@ private fun FilterPill(
 }
 
 @Composable
+private fun HomeAddActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 60.dp)
+            .clip(RoundedCornerShape(MintShapes.md))
+            .background(MidnightSurfaceElevated)
+            .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MintSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MintPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = InkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = InkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun HomeItemAvatar(
     item: HomeListItem,
     offline: Boolean,
     size: androidx.compose.ui.unit.Dp,
+    avatarDataUrl: String? = null,
 ) {
     val effectiveMood = if (offline) BuddyMood.SLEEPING else item.mood
     when (item.kind) {
-        HomeItemKind.AGENT -> MidnightMintBuddy(
+        HomeItemKind.AGENT -> AgentAvatar(
             mood = effectiveMood,
             size = size,
             accentColor = Color(item.accentHex),
+            avatarDataUrl = avatarDataUrl,
             showDisc = true,
         )
 
@@ -1051,6 +1214,7 @@ private fun HomeItemAvatar(
 @Composable
 private fun HomeChatRow(
     item: HomeListItem,
+    avatarDataUrl: String? = null,
     offline: Boolean,
     isDefaultTalk: Boolean,
     onClick: () -> Unit,
@@ -1104,6 +1268,7 @@ private fun HomeChatRow(
             item = item,
             offline = offline,
             size = 58.dp,
+            avatarDataUrl = avatarDataUrl,
         )
 
         Spacer(modifier = Modifier.width(14.dp))

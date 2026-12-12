@@ -53,6 +53,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -79,6 +81,7 @@ import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.StoredSettings
+import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.theme.AmberApproval
 import dev.hermes.android.ui.theme.HermesMonoStyle
@@ -112,6 +115,8 @@ fun SettingsConnectScreen(
     onDisconnect: () -> Unit,
     onSelectDefaultTalkAgent: (String) -> Unit,
     onTogglePrivateNotifications: (Boolean) -> Unit,
+    hasUnifiedPushDistributor: Boolean = false,
+    onSavePushRelayAndEnable: (String) -> Unit = {},
     onSetCapabilityEnabled: (PhoneCapabilityKind, Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
@@ -119,6 +124,8 @@ fun SettingsConnectScreen(
     val context = LocalContext.current
     val view = LocalView.current
     var showTalkPicker by remember { mutableStateOf(false) }
+    var showPushRelaySheet by remember { mutableStateOf(false) }
+    var relayUrlInput by remember(settings.pushRelayUrl) { mutableStateOf(settings.pushRelayUrl) }
     var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
@@ -433,7 +440,11 @@ fun SettingsConnectScreen(
                             MintHaptics.tap(view)
                             if (enabled) {
                                 requestNotificationPermissionIfNeeded {
-                                    onTogglePrivateNotifications(true)
+                                    if (settings.pushRelayUrl.isBlank() && !hasUnifiedPushDistributor) {
+                                        showPushRelaySheet = true
+                                    } else {
+                                        onTogglePrivateNotifications(true)
+                                    }
                                 }
                             } else {
                                 onTogglePrivateNotifications(false)
@@ -447,6 +458,45 @@ fun SettingsConnectScreen(
                             uncheckedBorderColor = MidnightHairlineStrong,
                         ),
                         modifier = Modifier.testTag("settings_private_notifications_switch"),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(MintShapes.md))
+                        .background(MidnightSurfaceElevated)
+                        .clickable {
+                            MintHaptics.tap(view)
+                            relayUrlInput = settings.pushRelayUrl
+                            showPushRelaySheet = true
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Push relay URL",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = InkPrimary,
+                        )
+                        Text(
+                            text = when {
+                                settings.pushRelayUrl.isNotBlank() -> settings.pushRelayUrl
+                                hasUnifiedPushDistributor -> "Automatic via UnifiedPush"
+                                else -> "Tap to enter an https:// relay or install ntfy"
+                            },
+                            style = if (settings.pushRelayUrl.isNotBlank()) HermesMonoStyle else MaterialTheme.typography.bodySmall,
+                            color = InkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Configure push relay",
+                        tint = InkMuted,
                     )
                 }
             }
@@ -609,10 +659,11 @@ fun SettingsConnectScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        MidnightMintBuddy(
+                        AgentAvatar(
                             mood = agent.mood,
                             size = 44.dp,
                             accentColor = Color(agent.accentHex),
+                            avatarDataUrl = agent.avatarDataUrl,
                             showDisc = true,
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -637,6 +688,73 @@ fun SettingsConnectScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showPushRelaySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPushRelaySheet = false },
+            containerColor = MidnightSurface,
+            contentColor = InkPrimary,
+            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Private notifications",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = InkPrimary,
+                )
+                Text(
+                    text = "Hermes delivers encrypted alerts through a push relay. Install a UnifiedPush app like ntfy for automatic pairing, or paste an https:// push relay URL below.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = InkSecondary,
+                )
+                OutlinedTextField(
+                    value = relayUrlInput,
+                    onValueChange = { relayUrlInput = it },
+                    label = { Text("Push relay URL") },
+                    placeholder = { Text("https://ntfy.sh/your-topic", style = HermesMonoStyle, color = InkMuted) },
+                    singleLine = true,
+                    textStyle = HermesMonoStyle.copy(color = InkPrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(MintShapes.md),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MidnightSurfaceElevated,
+                        unfocusedContainerColor = MidnightSurfaceElevated,
+                        focusedBorderColor = MintPrimary,
+                        unfocusedBorderColor = MidnightHairlineStrong,
+                        focusedTextColor = InkPrimary,
+                        unfocusedTextColor = InkPrimary,
+                    ),
+                )
+                Button(
+                    onClick = {
+                        MintHaptics.confirm(view)
+                        onSavePushRelayAndEnable(relayUrlInput.trim())
+                        showPushRelaySheet = false
+                    },
+                    enabled = relayUrlInput.trim().startsWith("https://", ignoreCase = true) ||
+                        relayUrlInput.trim().startsWith("http://localhost", ignoreCase = true) ||
+                        relayUrlInput.trim().startsWith("http://127.0.0.1", ignoreCase = true),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(MintTouch.std),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintPrimary,
+                        contentColor = MintOnPrimary,
+                    ),
+                ) {
+                    Text("Save & enable", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

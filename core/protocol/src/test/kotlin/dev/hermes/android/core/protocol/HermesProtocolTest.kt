@@ -906,6 +906,18 @@ class HermesProtocolTest {
         http.close()
     }
 
+    @Test
+    fun `ProfileDto maps default to Hermes and honors hermes-bots ui_meta title and accent`() {
+        val defaultBare = HermesJson.decodeFromString<ProfileDto>("""{"name":"default","display_name":""}""").toDomain(0)
+        assertEquals("Hermes", defaultBare.displayName)
+
+        val customBot = HermesJson.decodeFromString<ProfileDto>(
+            """{"name":"default","display_name":"","ui_meta":{"hermes-bots":{"title":"Chief of Staff","accent":"#60A5FA"}}}""",
+        ).toDomain(0)
+        assertEquals("Chief of Staff", customBot.displayName)
+        assertEquals(0xFF60A5FAL, customBot.accentHex)
+    }
+
     private fun attemptWatermarks(): Boolean = true
 }
 
