@@ -18,6 +18,8 @@ import dev.hermes.android.widget.DoomieDeepLinks
 sealed interface DeepLinkTarget {
     data class Voice(val agentId: String?) : DeepLinkTarget
     data class Chat(val agentId: String?, val sessionKey: String?) : DeepLinkTarget
+    data class NewChat(val agentId: String?) : DeepLinkTarget
+    data class Project(val projectId: String) : DeepLinkTarget
 }
 
 class HermesViewModel(application: Application) : AndroidViewModel(application) {
@@ -64,14 +66,20 @@ class MainActivity : ComponentActivity() {
             val sessionKey = intent.getStringExtra(DoomieDeepLinks.EXTRA_SESSION_KEY)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
+            val projectId = intent.getStringExtra(DoomieDeepLinks.EXTRA_PROJECT_ID)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
 
             return when (intent.action) {
                 DoomieDeepLinks.ACTION_OPEN_VOICE -> DeepLinkTarget.Voice(agentId = agentId)
+                DoomieDeepLinks.ACTION_NEW_CHAT -> DeepLinkTarget.NewChat(agentId = agentId)
+                DoomieDeepLinks.ACTION_OPEN_PROJECT -> projectId?.let { DeepLinkTarget.Project(projectId = it) }
                 DoomieDeepLinks.ACTION_OPEN_CHAT -> DeepLinkTarget.Chat(
                     agentId = agentId,
                     sessionKey = sessionKey,
                 )
                 else -> when {
+                    projectId != null -> DeepLinkTarget.Project(projectId = projectId)
                     sessionKey != null -> DeepLinkTarget.Chat(agentId = agentId, sessionKey = sessionKey)
                     agentId != null -> DeepLinkTarget.Chat(agentId = agentId, sessionKey = null)
                     else -> null

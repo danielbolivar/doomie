@@ -5,4 +5,6 @@
     <string name="widget_description">Quick voice and chat access to your pinned Doomie agent</string>
     <string name="widget_talk_button">Talk</string>
     <string name="widget_chat_button">Chat</string>
+    <string name="shortcut_new_chat_short">New chat</string>
+    <string name="shortcut_new_chat_long">Start a new chat</string>
 </resources>

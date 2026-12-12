@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Midnight elevated slate background -->
+    <path
+        android:fillColor="#222835"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
+    <!-- Clean geometric plus symbol in InkPrimary -->
+    <path
+        android:pathData="M54,36 L54,72"
+        android:strokeColor="#E8EAEE"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.4" />
+    <path
+        android:pathData="M36,54 L72,54"
+        android:strokeColor="#E8EAEE"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.4" />
+</vector>

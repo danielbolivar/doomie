@@ -45,6 +45,7 @@ import dev.hermes.android.DeepLinkTarget
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.data.HermesRepository
+import dev.hermes.android.shortcuts.DoomieShortcuts
 import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.components.UpdateBottomSheet
 import dev.hermes.android.ui.connect.ConnectScreen
@@ -58,7 +59,9 @@ import dev.hermes.android.ui.theme.MidnightBg
 import dev.hermes.android.ui.theme.MintMotion
 import dev.hermes.android.ui.voice.VoiceScreen
 import dev.hermes.android.ui.theme.MidnightMintTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 sealed interface ScreenRoute {
     data object Connect : ScreenRoute
@@ -113,6 +116,27 @@ fun HermesApp(
             }
         }
 
+        LaunchedEffect(
+            state.isHydrated,
+            state.defaultTalkAgent.id,
+            state.defaultTalkAgent.displayName,
+            state.settings.pinnedKeys,
+            state.agents,
+            state.groups,
+            state.projects,
+        ) {
+            if (!state.isHydrated) return@LaunchedEffect
+            val talkAgent = state.defaultTalkAgent
+            val shortcutItems = state.buildHomeItems()
+            withContext(Dispatchers.Default) {
+                DoomieShortcuts.syncDynamicShortcuts(
+                    context = context,
+                    defaultTalkAgent = talkAgent,
+                    items = shortcutItems,
+                )
+            }
+        }
+
         LaunchedEffect(deepLinkTarget, state.isHydrated) {
             if (!state.isHydrated) return@LaunchedEffect
             when (val target = deepLinkTarget) {
@@ -122,9 +146,45 @@ fun HermesApp(
                     pushRoute(ScreenRoute.Voice(agentId))
                     onConsumeDeepLink()
                 }
+                is DeepLinkTarget.NewChat -> {
+                    val agentId = target.agentId ?: state.defaultTalkAgent.id
+                    repository.openAgentSession(agentId)
+                    val sessionKey = PinnedEntry.keyFor(HomeItemKind.AGENT, agentId)
+                    repository.createNewSession(sessionKey)
+                    if (backStack.isEmpty()) backStack.add(ScreenRoute.Home)
+                    pushRoute(ScreenRoute.Chat(sessionKey))
+                    onConsumeDeepLink()
+                }
+                is DeepLinkTarget.Project -> {
+                    repository.openProject(target.projectId)
+                    if (backStack.isEmpty()) backStack.add(ScreenRoute.Home)
+                    pushRoute(ScreenRoute.Project(target.projectId))
+                    onConsumeDeepLink()
+                }
                 is DeepLinkTarget.Chat -> {
                     val resolvedKey = target.sessionKey?.let { raw ->
                         state.sessions.entries.firstOrNull { it.key == raw || it.value.id == raw }?.key
+                            ?: when {
+                                raw.startsWith("group:") -> {
+                                    val groupId = raw.removePrefix("group:")
+                                    if (groupId.isNotBlank()) {
+                                        repository.openGroupSession(groupId)
+                                        raw
+                                    } else {
+                                        null
+                                    }
+                                }
+                                raw.startsWith("agent:") -> {
+                                    val agentId = raw.removePrefix("agent:")
+                                    if (agentId.isNotBlank()) {
+                                        repository.openAgentSession(agentId)
+                                        raw
+                                    } else {
+                                        null
+                                    }
+                                }
+                                else -> null
+                            }
                     } ?: target.agentId?.takeIf { it.isNotBlank() }?.let { agentId ->
                         repository.openAgentSession(agentId)
                         PinnedEntry.keyFor(HomeItemKind.AGENT, agentId)
@@ -263,12 +323,16 @@ fun HermesApp(
                         ) {
                             state.buildHomeItems()
                         }
+                        val canPinShortcuts = remember(context) {
+                            DoomieShortcuts.isPinShortcutSupported(context)
+                        }
                         HomeScreen(
                             items = homeItems,
                             agents = state.agents,
                             defaultTalkAgent = state.defaultTalkAgent,
                             availableUpdate = state.availableUpdate,
                             isOfflineBannerVisible = state.isOfflineBannerVisible,
+                            canPinShortcuts = canPinShortcuts,
                             onOpenItem = { item ->
                                 if (item.kind == HomeItemKind.PROJECT) {
                                     repository.openProject(item.targetId)
@@ -280,6 +344,12 @@ fun HermesApp(
                             },
                             onTogglePin = repository::togglePin,
                             onMarkAsRead = repository::markAsRead,
+                            onPinToHomeScreen = { item ->
+                                DoomieShortcuts.requestPinHomeItemShortcut(context, item)
+                            },
+                            onPinTalkToHomeScreen = { agent ->
+                                DoomieShortcuts.requestPinTalkShortcut(context, agent)
+                            },
                             onOpenVoice = { agent ->
                                 pushRoute(ScreenRoute.Voice(agent.id))
                             },

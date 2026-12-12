@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -114,9 +115,12 @@ fun HomeScreen(
     defaultTalkAgent: AgentProfile,
     availableUpdate: ReleaseInfo?,
     isOfflineBannerVisible: Boolean = false,
+    canPinShortcuts: Boolean = false,
     onOpenItem: (HomeListItem) -> Unit,
     onTogglePin: (String) -> Unit,
     onMarkAsRead: (String) -> Unit = {},
+    onPinToHomeScreen: (HomeListItem) -> Unit = {},
+    onPinTalkToHomeScreen: (AgentProfile) -> Unit = {},
     onOpenVoice: (AgentProfile) -> Unit,
     onSelectDefaultTalkAgent: (String) -> Unit,
     onCreateGroup: (name: String, memberIds: List<String>, context: String?) -> Unit = { _, _, _ -> },
@@ -603,6 +607,19 @@ fun HomeScreen(
                     )
                 }
 
+                if (canPinShortcuts) {
+                    ContextActionRow(
+                        icon = Icons.Rounded.AddToHomeScreen,
+                        label = "Add to home screen",
+                        enabled = true,
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onPinToHomeScreen(selected)
+                            contextRowItem = null
+                        },
+                    )
+                }
+
                 ContextActionRow(
                     icon = Icons.Rounded.Check,
                     label = "Mark as read",
@@ -689,6 +706,19 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
+                if (canPinShortcuts) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ContextActionRow(
+                        icon = Icons.Rounded.AddToHomeScreen,
+                        label = "Add Talk shortcut to home screen",
+                        enabled = true,
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onPinTalkToHomeScreen(defaultTalkAgent)
+                            showTalkPicker = false
+                        },
+                    )
                 }
             }
         }
