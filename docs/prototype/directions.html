@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>hermes-android: three dark-first design directions</title>
-<meta name="description" content="Compare three dark-first directions for hermes-android, the Android app for talking to your Hermes Agent bots: Midnight Plush, Pocket Toy and Luma Calm.">
+<meta name="description" content="Compare three dark-first directions for hermes-android, the Android app for talking to your Hermes Agent bots: Midnight Mint, Pocket Toy and Nordic Ink.">
 <meta name="theme-color" content="#08090B">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2308090B'/%3E%3Ccircle cx='32' cy='34' r='18' fill='%234FE3B5'/%3E%3Crect x='24' y='29' width='5' height='8' rx='2.5' fill='%23071A14'/%3E%3Crect x='35' y='29' width='5' height='8' rx='2.5' fill='%23071A14'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -64,11 +64,11 @@ button{border:0;background:none;padding:0;cursor:pointer;-webkit-tap-highlight-c
 
 /* ---------- device + per-direction tokens ---------- */
 .device{width:414px;height:868px;padding:12px;border-radius:58px;background:#050506;box-shadow:0 0 0 1px rgba(255,255,255,.09),0 40px 80px -40px rgba(0,0,0,.9);flex:none;font-family:var(--f);color:var(--ink)}
-.device[data-dir="plush"]{--bg:#0D1016;--surface:#161B24;--surface-2:#202733;--sheet:#161B24;--ink:#EEF2F7;--ink-2:#C5CDD8;--muted:#8D97A7;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.2);--accent:#4FE3B5;--accent-ink:#071A14;--accent-soft:rgba(79,227,181,.14);--warn:#FFC862;--warn-soft:rgba(255,200,98,.09);--warn-line:rgba(255,200,98,.34);--ok:#4FE3B5;--ok-soft:rgba(79,227,181,.15);--bubble:#253041;--bubble-ink:#EEF2F7;--inverse:#EEF2F7;--inverse-ink:#0D1016;--f:"Plus Jakarta Sans",system-ui,sans-serif;--f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--r-card:28px;--r-btn:999px;--h-weight:800}
-.device[data-dir="toy"]{--bg:#101215;--surface:#1B1E24;--surface-2:#262A33;--sheet:#1B1E24;--ink:#F2F4F6;--ink-2:#C9CED6;--muted:#959CA8;--line:rgba(255,255,255,.07);--line-strong:rgba(255,255,255,.2);--accent:#B8F25A;--accent-ink:#101606;--accent-soft:rgba(184,242,90,.13);--warn:#FFC862;--warn-soft:rgba(255,200,98,.09);--warn-line:rgba(255,200,98,.34);--ok:#B8F25A;--ok-soft:rgba(184,242,90,.14);--bubble:#2B3039;--bubble-ink:#F2F4F6;--inverse:#F2F4F6;--inverse-ink:#101215;--f:"Outfit",system-ui,sans-serif;--f-mono:"DM Mono",ui-monospace,Menlo,monospace;--r-card:24px;--r-btn:18px;--h-weight:700}
-.device[data-dir="luma"]{--bg:#0A0D14;--surface:rgba(255,255,255,.055);--surface-2:rgba(255,255,255,.09);--sheet:rgba(17,22,33,.94);--ink:#EEF3FB;--ink-2:#C6D0DF;--muted:#96A3B8;--line:rgba(255,255,255,.10);--line-strong:rgba(255,255,255,.22);--accent:#68A8FF;--accent-ink:#061326;--accent-soft:rgba(104,168,255,.15);--warn:#FFC862;--warn-soft:rgba(255,200,98,.08);--warn-line:rgba(255,200,98,.36);--ok:#7FD8C0;--ok-soft:rgba(127,216,192,.14);--bubble:rgba(104,168,255,.17);--bubble-ink:#EEF3FB;--inverse:#EEF3FB;--inverse-ink:#0A0D14;--f:"Manrope",system-ui,sans-serif;--f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--r-card:24px;--r-btn:999px;--h-weight:800}
+.device[data-dir="plush"]{--bg:#0E1117;--surface:#171B24;--surface-2:#222835;--sheet:#171B24;--ink:#EEF2F7;--ink-2:#C5CDD8;--muted:#8D97A7;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.2);--accent:#46DCA8;--accent-ink:#06180F;--accent-soft:rgba(70,220,168,.14);--warn:#FFC862;--warn-soft:rgba(255,200,98,.09);--warn-line:rgba(255,200,98,.34);--ok:#46DCA8;--ok-soft:rgba(70,220,168,.15);--bubble:#253041;--bubble-ink:#EEF2F7;--inverse:#EEF2F7;--inverse-ink:#0E1117;--f:"Plus Jakarta Sans",system-ui,sans-serif;--f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--r-card:28px;--r-btn:999px;--h-weight:800}
+.device[data-dir="toy"]{--bg:#111316;--surface:#1B1E24;--surface-2:#262A33;--sheet:#1B1E24;--ink:#F2F4F6;--ink-2:#C9CED6;--muted:#959CA8;--line:rgba(255,255,255,.07);--line-strong:rgba(255,255,255,.2);--accent:#B8F25A;--accent-ink:#101606;--accent-soft:rgba(184,242,90,.13);--warn:#FFC862;--warn-soft:rgba(255,200,98,.09);--warn-line:rgba(255,200,98,.34);--ok:#B8F25A;--ok-soft:rgba(184,242,90,.14);--bubble:#2B3039;--bubble-ink:#F2F4F6;--inverse:#F2F4F6;--inverse-ink:#111316;--f:"Outfit",system-ui,sans-serif;--f-mono:"DM Mono",ui-monospace,Menlo,monospace;--r-card:24px;--r-btn:18px;--h-weight:700}
+.device[data-dir="luma"]{--bg:#0D111A;--surface:#151B28;--surface-2:#1E2636;--sheet:#151B28;--ink:#EEF3FB;--ink-2:#C6D0DF;--muted:#96A3B8;--line:rgba(255,255,255,.10);--line-strong:rgba(255,255,255,.22);--accent:#6BA6FF;--accent-ink:#061326;--accent-soft:rgba(107,166,255,.15);--warn:#FFC862;--warn-soft:rgba(255,200,98,.08);--warn-line:rgba(255,200,98,.36);--ok:#7FD8C0;--ok-soft:rgba(127,216,192,.14);--bubble:#22314A;--bubble-ink:#EEF3FB;--inverse:#EEF3FB;--inverse-ink:#0D111A;--f:"Manrope",system-ui,sans-serif;--f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--r-card:20px;--r-btn:14px;--h-weight:800}
 .screen{position:relative;width:390px;height:844px;border-radius:46px;overflow:hidden;background:var(--bg);isolation:isolate}
-.device[data-dir="luma"] .screen{background:radial-gradient(70% 38% at 10% 6%,rgba(104,168,255,.24),transparent 70%),radial-gradient(60% 34% at 100% 58%,rgba(90,200,215,.13),transparent 72%),radial-gradient(50% 30% at 20% 100%,rgba(104,168,255,.10),transparent 70%),#0A0D14}
+.device[data-dir="luma"] .screen{background:#0D111A}
 .statusbar{position:absolute;inset:0 0 auto 0;height:40px;display:flex;align-items:center;justify-content:space-between;padding:4px 30px 0;font-size:15px;font-weight:600;z-index:6;pointer-events:none}
 .statusbar svg{height:13px;fill:currentColor}
 .navbar{position:absolute;inset:auto 0 0 0;height:22px;display:grid;place-items:center;z-index:6;pointer-events:none}
@@ -104,7 +104,7 @@ button{border:0;background:none;padding:0;cursor:pointer;-webkit-tap-highlight-c
 .device[data-dir="toy"] .btn-primary{box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 3px 0 #5C8A1C}
 .device[data-dir="toy"] .btn-primary:active{box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 1px 0 #5C8A1C}
 .device[data-dir="toy"] .icon-btn{border-radius:16px}
-.device[data-dir="luma"] .glass,.device[data-dir="luma"] .btn-secondary,.device[data-dir="luma"] .icon-btn.tonal{background:rgba(255,255,255,.07);border:1px solid var(--line);backdrop-filter:blur(18px) saturate(1.3);-webkit-backdrop-filter:blur(18px) saturate(1.3)}
+.device[data-dir="luma"] .btn-secondary,.device[data-dir="luma"] .icon-btn.tonal{background:var(--surface-2);border:1px solid var(--line)}
 .spin{width:18px;height:18px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin 1s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -126,66 +126,85 @@ button{border:0;background:none;padding:0;cursor:pointer;-webkit-tap-highlight-c
 .st.is-warn{color:var(--warn)}
 .st .spin{width:13px;height:13px;border-width:1.8px}
 
-/* ---------- Home · Midnight Plush: 2x2 character grid ---------- */
-.hp{padding:8px 20px 24px}
-.hp .headrow{padding:12px 0 18px}
-.hp .hello{margin:0;font-size:15px;font-weight:600;color:var(--muted)}
-.hp h1{margin:6px 0 0;font-size:32px;line-height:1.08;font-weight:800;letter-spacing:-.03em}
-.hp .banner,.hp .offline{margin-bottom:14px}
-.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.ptile{position:relative;height:218px;border-radius:var(--r-card);background:var(--surface);border:1px solid var(--line);overflow:hidden;transition:transform .18s cubic-bezier(.2,.8,.2,1)}
-.ptile:has(.tile-open:active){transform:scale(.97);transition-duration:.09s}
-.ptile.is-pending{border-color:var(--warn-line)}
-.tile-open{position:absolute;inset:0;z-index:0;border-radius:inherit}
-.tile-art{position:absolute;left:0;right:0;top:22px;height:118px;display:grid;place-items:center;pointer-events:none}
-.tile-art .glow{position:absolute;width:150px;height:150px;border-radius:50%;background:radial-gradient(circle,color-mix(in oklab,var(--tint) 42%,transparent) 0%,color-mix(in oklab,var(--tint) 10%,transparent) 45%,transparent 70%)}
-.tile-art .hm{position:relative}
-.tile-meta{position:absolute;left:16px;right:14px;bottom:16px;pointer-events:none}
-.tile-meta h2{margin:0 0 4px;font-size:19px;font-weight:800;letter-spacing:-.02em}
-.tile-meta .st{font-size:13px}
-.tile-mic{position:absolute;right:10px;top:10px;z-index:1;width:48px;height:48px;border-radius:50%;background:var(--surface-2);display:grid;place-items:center;transition:transform .18s}
-.tile-mic:active{transform:scale(.92)}
-.floatbar{padding:12px 20px 16px;background:linear-gradient(to top,var(--bg) 70%,transparent)}
-
-/* ---------- Home · Pocket Toy: hero stage + face keys ---------- */
-.ht{display:flex;flex-direction:column;height:100%;padding:6px 18px 16px;gap:12px}
-.ht .headrow{align-items:center;min-height:52px}
-.wordmark{font-size:22px;font-weight:700;letter-spacing:-.02em}
-.wordmark i{font-style:normal;color:var(--accent)}
-.key{background:var(--surface);border-radius:18px}
-.stage-box{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:18px 16px 20px;border-radius:30px;background:var(--surface);box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 4px 0 #07080A}
-.stage-screen{width:100%;flex:1;min-height:0;border-radius:22px;background:#0A0C0F;box-shadow:inset 0 2px 8px rgba(0,0,0,.6);display:grid;place-items:center;position:relative;overflow:hidden}
-.stage-screen::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 3px);pointer-events:none}
-.stage-screen .hm{animation:pop .34s cubic-bezier(.22,1,.36,1)}
-.stage-box h1{margin:10px 0 0;font-size:28px;font-weight:700;letter-spacing:-.02em}
-.stage-box .st{font-size:15px}
-.switcher{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-.facekey{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0 8px;border-radius:18px;background:var(--surface);font-size:13px;font-weight:600;color:var(--ink-2)}
-.facekey[aria-selected="true"]{background:var(--surface-2);color:var(--ink);outline:2px solid var(--accent);outline-offset:-2px}
-.facekey .ping{position:absolute;top:8px;right:10px;width:10px;height:10px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 3px var(--surface)}
-.toy-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-
-/* ---------- Home · Luma Calm: spotlight + pills + inline approval ---------- */
-.hl{padding:8px 20px 24px;display:flex;flex-direction:column;gap:14px}
-.hl .headrow{padding:12px 0 2px}
-.hl h1{margin:0;font-size:30px;font-weight:800;letter-spacing:-.025em}
-.hl .sub{margin:4px 0 0;font-size:15px;font-weight:500;color:var(--muted)}
-.spot{border-radius:28px;padding:18px;display:flex;flex-direction:column;gap:16px}
-.spot-top{display:flex;align-items:center;gap:14px}
-.spot-art{width:108px;height:108px;display:grid;place-items:center;flex:none}
-.spot h2{margin:0;font-size:24px;font-weight:800;letter-spacing:-.02em}
-.spot .role{margin:2px 0 8px;font-size:15px;color:var(--ink-2)}
-.spot .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.pills{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.pill{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:72px;padding:8px 4px;border-radius:20px;font-size:13px;font-weight:700;white-space:nowrap}
-.pill[aria-selected="true"]{background:rgba(104,168,255,.18);border-color:rgba(104,168,255,.55)}
-.pill .dotw{position:absolute;top:6px;right:8px}
-.okcard{border-radius:24px;padding:16px;border-color:var(--warn-line)!important;animation:rise .3s cubic-bezier(.22,1,.36,1)}
-.okcard .ok-head{display:flex;align-items:center;gap:12px}
-.okcard .eyebrow{font-size:13px;font-weight:700;color:var(--warn)}
-.okcard h3{margin:2px 0 0;font-size:17px;font-weight:800;letter-spacing:-.01em}
-.okcard code{display:block;margin:12px 0;padding:12px 14px;border-radius:14px;background:rgba(0,0,0,.28);font:500 14px var(--f-mono)}
-.okcard .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+/* ---------- Home: one messenger-style chat list, styled per direction ---------- */
+.home{display:flex;flex-direction:column;height:100%;position:relative}
+.appbar{display:flex;align-items:center;gap:4px;height:64px;padding:0 8px 0 20px;flex:none}
+.appbar h1{flex:1;margin:0;font-size:28px;font-weight:var(--h-weight);letter-spacing:-.025em}
+.device[data-dir="toy"] .appbar h1 i{font-style:normal;color:var(--accent)}
+.searchbox{display:flex;align-items:center;gap:10px;height:48px;margin:0 16px 8px;padding:0 16px;border-radius:24px;background:var(--surface-2);flex:none}
+.device[data-dir="toy"] .searchbox{border-radius:16px}
+.searchbox input{flex:1;min-width:0;border:0;outline:0;background:none;font-size:16px;color:var(--ink)}
+.searchbox input::placeholder{color:var(--muted)}
+.chips{display:flex;gap:8px;padding:4px 16px 12px;flex:none}
+.chip{height:44px;padding:0 18px;border-radius:999px;background:var(--surface-2);font-size:14px;font-weight:700;color:var(--ink-2);position:relative}
+.device[data-dir="toy"] .chip{border-radius:12px}
+.chip[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+.chip .n{margin-left:6px;opacity:.85}
+.list{flex:1;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;padding-bottom:104px}
+.list::-webkit-scrollbar{display:none}
+.pinned,.row{display:flex;align-items:center;gap:14px;width:100%;text-align:left;position:relative;transition:background-color .15s}
+.pinned{min-height:52px;padding:4px 20px}
+.pinned .pt{width:58px;display:grid;place-items:center;flex:none}
+.pinned .pt span{width:34px;height:34px;border-radius:12px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent)}
+.pinned .pt .ic{width:20px;height:20px}
+.pinned b{flex:1;font-size:15px;font-weight:600;color:var(--ink-2)}
+.pinned em{font-style:normal;font-size:15px;font-weight:700;color:var(--accent)}
+.row{min-height:80px;padding:10px 20px}
+.row:active,.pinned:active{background:var(--surface-2)}
+.row + .row::before,.pinned + .row::before{content:"";position:absolute;top:0;left:92px;right:0;height:1px;background:var(--line)}
+.av{position:relative;width:58px;height:58px;flex:none;display:grid;place-items:center}
+.av > .hm{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)}
+.stack{position:relative;display:block}
+.stack .hm{position:absolute}
+.stack .hm:first-child{left:-14%;top:-14%}
+.stack .hm:last-child{right:-14%;bottom:-14%}
+.hav{position:relative;display:grid;place-items:center;width:46px;height:46px;flex:none}
+.av .badge-dot{position:absolute;right:1px;bottom:3px;width:14px;height:14px;border-radius:50%;border:2.5px solid var(--bg);background:var(--accent)}
+.av .badge-dot.warn{background:var(--warn)}
+.rmid{flex:1;min-width:0}
+.rname{display:block;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rlast{display:flex;align-items:center;gap:6px;margin-top:3px;font-size:15px;color:var(--muted);min-width:0}
+.rlast .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rlast.is-warn{color:var(--warn);font-weight:600}
+.rlast.is-live{color:var(--accent);font-weight:600}
+.rlast .spin{width:12px;height:12px;border-width:1.8px}
+.rright{display:flex;flex-direction:column;align-items:flex-end;gap:7px;flex:none;align-self:stretch;justify-content:center}
+.rtime{font-size:13px;font-weight:600;color:var(--muted)}
+.rtime.is-hot{color:var(--accent)}
+.pillb{min-width:22px;height:22px;padding:0 7px;border-radius:11px;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink);font-size:12.5px;font-weight:800}
+.pillb.warn{background:var(--warn);color:#2A1C00}
+.device[data-dir="toy"] .pillb{border-radius:7px}
+.proj{position:relative;width:58px;height:58px;border-radius:18px;display:grid;place-items:center;background:var(--surface-2);color:var(--ink);border:1px solid var(--line)}
+.proj .ic{width:26px;height:26px}
+.proj-bot{position:absolute;right:-8px;bottom:-8px;width:30px;height:30px;border-radius:50%;background:var(--bg);display:grid;place-items:center;overflow:hidden}
+.proj-bot .hm{flex:none}
+.av.is-proj{background:transparent!important;box-shadow:none!important}
+.ptitle{flex:1;min-width:0}
+.ptitle h1{margin:0;font-size:21px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ptitle p{margin:2px 0 0;font-size:13px;font-weight:600;color:var(--muted)}
+.nothing{padding:56px 32px;text-align:center;color:var(--ink-2);font-size:16px;line-height:1.5}
+.homenote{margin:0 16px 10px}
+.homenote .offline{width:100%}
+.fab{position:absolute;right:18px;bottom:20px;z-index:3;height:64px;display:flex;align-items:center;justify-content:center;gap:10px;padding:0 24px 0 20px;border-radius:32px;background:var(--accent);color:var(--accent-ink);font-size:18px;font-weight:800;transition:transform .18s cubic-bezier(.2,.8,.2,1),box-shadow .12s}
+.fab .ic{width:26px;height:26px;stroke-width:2.1}
+.fab:active{transform:scale(.95)}
+/* Midnight Mint: buddies on solid tinted discs, flat pill FAB */
+.device[data-dir="plush"] .av,.device[data-dir="luma"] .av{border-radius:50%;background:color-mix(in oklab,var(--tint) 24%,var(--bg))}
+.device[data-dir="luma"] .av{box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.device[data-dir="plush"] .fab{box-shadow:none}
+/* Toy: avatars sit on little keycaps; the FAB is a lime key with a press lip */
+.device[data-dir="toy"] .av{border-radius:18px;background:var(--surface);box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 3px 0 #07080A}
+.device[data-dir="toy"] .av .badge-dot{right:-3px;bottom:-3px;border-color:var(--bg)}
+.device[data-dir="toy"] .row + .row::before,.device[data-dir="toy"] .pinned + .row::before{left:20px;right:20px}
+.device[data-dir="toy"] .fab{width:72px;padding:0;border-radius:22px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 4px 0 #5C8A1C}
+.device[data-dir="toy"] .fab:active{transform:translateY(3px);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 1px 0 #5C8A1C}
+.device[data-dir="toy"] .fab .lbl{display:none}
+/* Nordic Ink: flat cards, sharp hairlines, solid discs, square-ish FAB */
+.device[data-dir="luma"] .row + .row::before,.device[data-dir="luma"] .pinned + .row::before{background:rgba(255,255,255,.07)}
+.device[data-dir="luma"] .fab{width:64px;padding:0;border-radius:20px}
+.device[data-dir="luma"] .fab .lbl{display:none}
+.device[data-dir="luma"] .chip,.device[data-dir="luma"] .searchbox{background:var(--surface);border:1px solid var(--line)}
+.device[data-dir="luma"] .chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 
 /* ---------- Chat ---------- */
 .chat-head{display:flex;align-items:center;gap:4px;height:68px;padding:0 10px 0 6px;border-bottom:1px solid var(--line)}
@@ -252,8 +271,8 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
 .v-title .who-status{margin-top:4px}
 .v-stage{flex:1;display:grid;place-items:center;position:relative;min-height:0}
 .aura{position:absolute;width:280px;height:280px;border-radius:50%;transform:scale(calc(1 + var(--lvl,0) * .16));transition:transform .09s linear}
-.device[data-dir="plush"] .aura{background:radial-gradient(circle,color-mix(in oklab,var(--tint) 40%,transparent) 0%,color-mix(in oklab,var(--tint) 10%,transparent) 50%,transparent 70%)}
-.device[data-dir="toy"] .aura{width:250px;height:250px;border-radius:64px;background:#0A0C0F;box-shadow:inset 0 2px 10px rgba(0,0,0,.7),0 0 0 10px var(--surface),0 14px 0 0 #07080A}
+.device[data-dir="plush"] .aura{background:color-mix(in oklab,var(--tint) 18%,var(--bg))}
+.device[data-dir="toy"] .aura{width:250px;height:250px;border-radius:64px;background:#0A0C0F;box-shadow:inset 0 3px 0 rgba(0,0,0,.55),0 0 0 10px var(--surface),0 14px 0 0 #07080A}
 .device[data-dir="luma"] .aura{display:none}
 .v-stage .hm{position:relative}
 .v-caption{min-height:150px;padding:0 30px;text-align:center}
@@ -269,8 +288,8 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
 .device[data-dir="toy"] .v-side{border-radius:20px;box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 3px 0 #07080A}
 .v-side:active{transform:scale(.93)}
 .v-side[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
-.v-main{width:88px;height:88px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;box-shadow:0 0 0 calc(var(--lvl,0) * 16px) var(--accent-soft);transition:box-shadow .09s linear,transform .18s,background-color .2s}
-.device[data-dir="toy"] .v-main{border-radius:28px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 4px 0 #5C8A1C,0 0 0 calc(var(--lvl,0) * 14px) var(--accent-soft)}
+.v-main{width:88px;height:88px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;outline:3px solid color-mix(in oklab,var(--accent) 45%,transparent);outline-offset:calc(var(--lvl,0) * 12px);transition:outline-offset .09s linear,transform .18s,background-color .2s}
+.device[data-dir="toy"] .v-main{border-radius:28px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 4px 0 #5C8A1C}
 .v-main:active{transform:scale(.94)}
 .v-main .ic{width:34px;height:34px;stroke-width:2}
 .v-main .spin{width:28px;height:28px;border-width:2.6px}
@@ -280,7 +299,7 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
 .scrim{position:absolute;inset:0;z-index:20;background:rgba(0,0,0,.55);opacity:0;transition:opacity .24s}
 .scrim.is-on{opacity:1}
 .sheet{position:absolute;left:0;right:0;bottom:0;z-index:21;max-height:90%;overflow-y:auto;scrollbar-width:none;padding:10px 20px 34px;border-radius:32px 32px 0 0;background:var(--sheet);border-top:1px solid var(--line);transform:translateY(104%);transition:transform .36s cubic-bezier(.22,1,.36,1)}
-.device[data-dir="luma"] .sheet{backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px)}
+.device[data-dir="luma"] .sheet{border-top:1px solid var(--line-strong)}
 .sheet.is-on{transform:none}
 .grabber{width:40px;height:4px;border-radius:2px;background:var(--line-strong);margin:0 auto 18px}
 .sheet-hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px}
@@ -332,7 +351,7 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
 .hm[data-mood="speaking"] .h-bob{animation:hm-breathe 2.4s ease-in-out infinite}
 .hm[data-mood="happy"] .h-bob{animation:hm-hop .72s cubic-bezier(.3,1.5,.5,1) 1}
 .hm[data-mood="happy"] .h-blink,.hm[data-mood="sleep"] .h-blink,.hm[data-mood="using_tool"] .h-blink{animation:none}
-/* plush: ears tilt, antenna glows */
+/* mint: ears tilt, antenna turns amber */
 .hm .wl{transform-origin:31px 66px;transition:transform .42s cubic-bezier(.22,1,.36,1)}
 .hm .wr{transform-origin:89px 66px;transition:transform .42s cubic-bezier(.22,1,.36,1)}
 .hm[data-mood="listening"] .wl{transform:rotate(14deg)}
@@ -340,17 +359,14 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
 .hm[data-mood="waiting_approval"] .wr{transform:rotate(-40deg);animation:hm-wave 1.8s ease-in-out infinite}
 .hm[data-mood="happy"] .wl{transform:rotate(22deg)}
 .hm[data-mood="happy"] .wr{transform:rotate(-22deg)}
-.hm-plush .led{filter:drop-shadow(0 0 2.6px var(--glow))}
-.hm-plush .h-ant{filter:drop-shadow(0 0 5px var(--glow))}
-/* toy: side keys, progress bar, LED glow */
-.hm-toy .led{filter:drop-shadow(0 0 2.4px var(--glow))}
+/* toy: side keys, progress bar */
 .hm-toy[data-mood="waiting_approval"] .wr{transform:translateY(-7px);animation:none}
 .hm-toy[data-mood="waiting_approval"] .wl,.hm-toy[data-mood="listening"] .wl,.hm-toy[data-mood="listening"] .wr,.hm-toy[data-mood="happy"] .wl,.hm-toy[data-mood="happy"] .wr{transform:none}
 .hm-toy[data-mood="happy"] .wl,.hm-toy[data-mood="happy"] .wr{transform:translateY(-4px)}
 .hm .h-prog{transform-origin:40px 75px;animation:prog 1.4s cubic-bezier(.65,0,.35,1) infinite}
 @keyframes prog{0%{transform:scaleX(.05)}80%,100%{transform:scaleX(1)}}
 /* luma: halo breathes, ring follows the mic, a moon orbits while working */
-.hm .h-halo{transform-origin:60px 60px;animation:halo 4s ease-in-out infinite}
+.hm .h-halo{transform-origin:60px 60px}
 .hm .h-ring{transform-origin:60px 60px;transform:scale(calc(1 + var(--lvl,0) * .14));transition:transform .09s linear}
 .hm .h-orbit{transform-origin:60px 60px;animation:spin 2.6s linear infinite}
 .hm-luma .h-bob,.hm-luma .h-lean{transform-origin:60px 60px}
@@ -395,6 +411,7 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4.5 7.5h9M18.5 7.5h1M4.5 16.5h1M10.5 16.5h9"/><circle cx="16" cy="7.5" r="2.4"/><circle cx="8" cy="16.5" r="2.4"/></symbol>
   <symbol id="i-steer" viewBox="0 0 24 24"><path d="M5 19v-5.5a4.5 4.5 0 0 1 4.5-4.5H19M15 5l4 4-4 4"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="3"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M3.5 9.5a12 12 0 0 1 4.2-2.7M12.5 6.5a12 12 0 0 1 8 3M6.5 12.6a8 8 0 0 1 3-1.8M9.4 15.6a4 4 0 0 1 5.2 0M12 19h.01M4 4l16 16"/></symbol>
 </svg>
 
@@ -409,9 +426,9 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
       <button data-mode="focus" aria-pressed="false">Focus one</button>
     </div>
     <div class="pseg" role="group" aria-label="Direction" data-only="focus" hidden>
-      <button data-dir-pick="plush" aria-pressed="true">Midnight Plush</button>
+      <button data-dir-pick="plush" aria-pressed="true">Midnight Mint</button>
       <button data-dir-pick="toy" aria-pressed="false">Pocket Toy</button>
-      <button data-dir-pick="luma" aria-pressed="false">Luma Calm</button>
+      <button data-dir-pick="luma" aria-pressed="false">Nordic Ink</button>
     </div>
   </div>
 </header>
@@ -420,7 +437,7 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
   <section class="compare" id="compare" aria-label="Three Home screens side by side"></section>
   <section class="focus" id="focus" hidden>
     <aside class="panel" aria-label="Direction details">
-      <div><h2 id="f-name">Midnight Plush</h2><p id="f-tag" style="margin-top:6px"></p></div>
+      <div><h2 id="f-name">Midnight Mint</h2><p id="f-tag" style="margin-top:6px"></p></div>
       <div><div class="plabel">Palette and type</div><div class="sw" id="f-sw"></div></div>
       <ul id="f-notes"></ul>
       <div><div class="plabel">Screen</div>
@@ -443,6 +460,7 @@ code{font:500 14.5px/1 var(--f-mono);background:var(--surface-2);padding:2px 6px
       <section class="view" data-view="home" aria-label="Bots"></section>
       <section class="view" data-view="chat" aria-label="Chat"></section>
       <section class="view" data-view="voice" aria-label="Voice"></section>
+      <section class="view" data-view="project" aria-label="Project"></section>
       <div class="scrim" data-act="close-sheet" hidden></div>
       <div class="sheet" role="dialog" aria-modal="true" aria-label="Sheet" hidden><div class="grabber"></div><div class="sheet-body"></div></div>
       <div class="toast" role="status" aria-live="polite"></div>
@@ -470,22 +488,22 @@ const GEAR = (() => { let d = ''; for (let i = 0; i < 8; i++) { const a = i * Ma
 let HID = 0;
 const svgOpen = (cls, size, mood, label, style) => `<svg class="hm ${cls}" viewBox="0 0 120 120" width="${size}" height="${size}" data-mood="${mood}" role="img" aria-label="${esc(label || 'Bot')}"${style ? ` style="${style}"` : ''}>`;
 
-/* ---------- Mascot 1 · plush buddy: matte gradient body, dark face plate, glowing eyes ---------- */
+/* ---------- Mascot 1 · mint buddy: flat matte body, dark face plate, bright eyes ---------- */
 function plushBot(tint, size, mood, label) {
   const id = 'pl' + (++HID);
   const top = mix(tint, '#FFFFFF', .3), bot = mix(tint, '#000000', .22), dark = mix(tint, '#000000', .4), glow = mix(tint, '#FFFFFF', .72);
   const L = 'class="led" fill="#F4FFFB"', LS = 'class="led" fill="none" stroke="#F4FFFB" stroke-linecap="round" stroke-linejoin="round"';
   return svgOpen('hm-plush', size, mood, label, `--glow:${tint}`) + `
-  <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${bot}"/></linearGradient></defs>
-  <ellipse cx="60" cy="109" rx="26" ry="4" fill="#000" opacity=".5"/>
+  <ellipse cx="60" cy="109" rx="26" ry="4" fill="#000" opacity=".35"/>
   <g class="h-bob"><g class="h-lean">
     <g class="wl"><ellipse cx="25" cy="66" rx="7.5" ry="11.5" fill="${dark}"/></g>
     <g class="wr"><ellipse cx="95" cy="66" rx="7.5" ry="11.5" fill="${dark}"/></g>
     <path d="M60 33V20" stroke="${dark}" stroke-width="3.2" stroke-linecap="round"/>
     <circle class="h-ant" cx="60" cy="16.5" r="5.2" fill="${glow}"/>
     ${F('waiting_approval', '<circle class="h-ant" cx="60" cy="16.5" r="5.2" fill="#FFC862" style="--glow:#FFC862"/>')}
-    <path d="M60 31c25 0 37 13 37 36c0 22-15 36-37 36S23 89 23 67c0-23 12-36 37-36z" fill="url(#${id})"/>
-    <ellipse cx="45" cy="43" rx="12" ry="6" fill="#fff" opacity=".22" transform="rotate(-18 45 43)"/>
+    <clipPath id="${id}c"><path d="M60 31c25 0 37 13 37 36c0 22-15 36-37 36S23 89 23 67c0-23 12-36 37-36z"/></clipPath>
+    <path d="M60 31c25 0 37 13 37 36c0 22-15 36-37 36S23 89 23 67c0-23 12-36 37-36z" fill="${tint}"/>
+    <ellipse cx="60" cy="112" rx="46" ry="22" fill="${bot}" clip-path="url(#${id}c)"/>
     <rect x="32" y="50" width="56" height="35" rx="17.5" fill="#0A0D12"/>
     <g class="h-face">
       ${F('idle thinking speaking', `<g class="h-blink"><rect x="44" y="59" width="8" height="12" rx="4" ${L}/><rect x="68" y="59" width="8" height="12" rx="4" ${L}/></g>`)}
@@ -525,7 +543,7 @@ function toyBot(tint, size, mood, label) {
     <circle class="led" cx="60" cy="13" r="4.6" fill="${led}"/>
     ${F('waiting_approval', '<circle class="led" cx="60" cy="13" r="4.6" fill="#FFC862" style="--glow:#FFC862"/>')}
     <rect x="21" y="31" width="78" height="70" rx="22" fill="${dark}"/>
-    <rect x="21" y="26" width="78" height="70" rx="22" fill="url(#${id})"/>
+    <rect x="21" y="26" width="78" height="70" rx="22" fill="${tint}"/>
     <rect x="31" y="29" width="58" height="3" rx="1.5" fill="#fff" opacity=".35"/>
     <rect x="30" y="37" width="60" height="47" rx="12" fill="#07090B"/>
     <rect x="34" y="40" width="22" height="2" rx="1" fill="#fff" opacity=".08"/>
@@ -552,15 +570,13 @@ function lumaOrb(tint, size, mood, label) {
   const core = mix(tint, '#FFFFFF', .62), edge = mix(tint, '#0A0D14', .35), moon = mix(tint, '#FFFFFF', .6);
   const EY = 'fill="#0A0D14" opacity=".86"', ES = 'fill="none" stroke="#0A0D14" stroke-opacity=".86" stroke-linecap="round"';
   return svgOpen('hm-luma', size, mood, label) + `
-  <defs><radialGradient id="${id}" cx=".4" cy=".34" r=".72"><stop offset="0" stop-color="${core}"/><stop offset=".55" stop-color="${tint}"/><stop offset="1" stop-color="${edge}"/></radialGradient>
-    <radialGradient id="${id}h"><stop offset=".6" stop-color="${tint}" stop-opacity=".42"/><stop offset="1" stop-color="${tint}" stop-opacity="0"/></radialGradient>
-    <radialGradient id="${id}w"><stop offset=".6" stop-color="#FFC862" stop-opacity=".5"/><stop offset="1" stop-color="#FFC862" stop-opacity="0"/></radialGradient></defs>
-  <circle class="h-halo" cx="60" cy="60" r="52" fill="url(#${id}h)"/>
-  ${F('waiting_approval', `<circle class="h-halo" cx="60" cy="60" r="52" fill="url(#${id}w)"/>`)}
-  ${F('listening speaking', `<circle class="h-ring" cx="60" cy="60" r="51" fill="none" stroke="${tint}" stroke-opacity=".45" stroke-width="1.6"/>`)}
+  <defs><clipPath id="${id}"><circle cx="60" cy="60" r="33"/></clipPath></defs>
+  ${F('waiting_approval', `<circle cx="60" cy="60" r="46" fill="none" stroke="#FFC862" stroke-width="3"/>`)}
+  ${F('listening speaking', `<circle class="h-ring" cx="60" cy="60" r="51" fill="none" stroke="${tint}" stroke-opacity=".7" stroke-width="2"/>`)}
   <g class="h-bob"><g class="h-lean"><g class="h-orb">
-    <circle cx="60" cy="60" r="33" fill="url(#${id})"/>
-    <ellipse cx="49" cy="46" rx="11" ry="5.6" fill="#fff" opacity=".32" transform="rotate(-24 49 46)"/>
+    <circle cx="60" cy="60" r="33" fill="${tint}"/>
+    <circle cx="60" cy="96" r="30" fill="${edge}" opacity=".55" clip-path="url(#${id})"/>
+    <path d="M60 27c-1-5 2-9 7-10c0 5-3 8.5-7 10z" fill="${edge}"/>
     <g class="h-face">
       ${F('idle thinking speaking', `<g class="h-blink"><rect x="50" y="53" width="6" height="12" rx="3" ${EY}/><rect x="64" y="53" width="6" height="12" rx="3" ${EY}/></g>`)}
       ${F('listening waiting_approval', `<g class="h-blink"><rect x="49" y="51" width="8" height="15" rx="4" ${EY}/><rect x="63" y="51" width="8" height="15" rx="4" ${EY}/></g>`)}
@@ -592,12 +608,12 @@ function setMood(svg, mood, label) {
 
 /* ---------- directions ---------- */
 const DIRS = {
-  plush: { name: 'Midnight Plush', tag: 'Grok Bot meets a soft plush toy. Deep obsidian, matte slate tiles, electric mint for the one main action, and a pastel glow behind each buddy.', sw: ['#0D1016', '#161B24', '#4FE3B5'], font: 'Plus Jakarta Sans', mascot: plushBot,
-    notes: ['Home is a 2×2 grid of big character tiles: you pick a companion, not a row in a list.', 'Each tile: the buddy, its name, one status line and a 48dp mic.', 'One floating 64dp “Talk to …” pill in the thumb zone.', 'Mascot: plush body with a dark face plate and glowing eyes; the antenna turns amber when it needs your OK.'] },
-  toy: { name: 'Pocket Toy', tag: 'Openbot and MausBot as physical hardware. Graphite keycaps with a top highlight and a press lip, and one signal-lime key.', sw: ['#101215', '#1B1E24', '#B8F25A'], font: 'Outfit', mascot: toyBot,
-    notes: ['Home is one companion, huge, on its own pocket screen, with a live status line.', 'A row of face keys swaps bots in one tap; a dot marks the one waiting for you.', 'Two giant 64dp keys in the thumb zone: Talk and Chat (Review when it needs your OK).', 'Mascot: chunky shell with an LED pixel face; the side key goes up like a raised hand.'] },
-  luma: { name: 'Luma Calm', tag: 'Muse at night. Deep midnight, frosted cards with a crisp hairline and one glacial-sky accent. Quiet and elegant.', sw: ['#0A0D14', 'rgba(255,255,255,.08)', '#68A8FF'], font: 'Manrope', mascot: lumaOrb,
-    notes: ['Home is a spotlight card for one companion with Talk and Open chat.', 'Bot pills switch the spotlight.', 'A “Needs your OK” card lets you approve or deny right from Home.', 'Mascot: a luminous orb with floating eyes; the halo breathes, turns amber for approvals and follows your voice.'] },
+  plush: { name: 'Midnight Mint', tag: 'Friendly and crisp. Obsidian and solid slate, one mint accent, and cute matte buddies on solid tinted discs.', sw: ['#0E1117', '#171B24', '#46DCA8'], font: 'Plus Jakarta Sans', mascot: plushBot,
+    notes: ['Home is a plain chat list, like WhatsApp or Telegram: tap a row and you are in the chat.', 'Filters for All, Agents, Groups and Projects, straight from Hermes profiles, groups and projects.', 'Rows are 80dp: a buddy on a solid tinted disc, name, last message, time and an unread or OK badge.', 'One mint “Talk” pill, bottom right, starts voice with your last bot.'] },
+  toy: { name: 'Pocket Toy', tag: 'Openbot and MausBot as physical hardware. Graphite keycaps with a crisp top rim and a press lip, and one signal-lime key.', sw: ['#111316', '#1B1E24', '#B8F25A'], font: 'Outfit', mascot: toyBot,
+    notes: ['Home is a plain chat list, like WhatsApp or Telegram, with a little hardware feel.', 'Filters for All, Agents, Groups and Projects.', 'Each avatar sits on its own keycap; badges are small lime keys.', 'The FAB is a 72dp lime mic key with a real press lip.'] },
+  luma: { name: 'Nordic Ink', tag: 'Calm and exact. Deep slate-navy, flat cards with sharp 1px hairlines, and one sky-blue accent. No blur, no glow.', sw: ['#0D111A', '#151B28', '#6BA6FF'], font: 'Manrope', mascot: lumaOrb,
+    notes: ['Home is a plain chat list, like WhatsApp or Telegram, on a flat slate-navy ground.', 'Filters for All, Agents, Groups and Projects; the active filter is a solid sky key.', 'Minimal flat companions on solid discs with a hairline edge.', 'A 64dp sky FAB with soft-square corners starts voice.'] },
 };
 const MOODS = [
   ['idle', 'Ready', 'Connected, no active turn'],
@@ -610,10 +626,20 @@ const MOODS = [
   ['sleep', 'Offline', 'WebSocket closed · reconnecting'],
 ];
 const BOTS = () => [
-  { id: 'hermes', name: 'Hermes', role: 'Your everyday assistant', tint: '#F2A88A', mood: 'idle', state: 'Yesterday: meeting summary' },
-  { id: 'spark', name: 'Spark', role: 'Codes with you', tint: '#7FE0B6', mood: 'waiting_approval', state: 'Needs your OK', pending: true },
-  { id: 'compass', name: 'Compass', role: 'Searches and sums up', tint: '#8EC3FF', mood: 'using_tool', state: 'Searching the web', busy: true },
-  { id: 'crumb', name: 'Crumb', role: 'Recipes and groceries', tint: '#FFD27A', mood: 'idle', state: 'Monday: weekly list' },
+  { id: 'hermes', name: 'Hermes', role: 'Your everyday assistant', tint: '#F2A88A', mood: 'idle', state: 'Ready', last: 'Yesterday’s meeting summary', time: '12:41', unread: 0 },
+  { id: 'spark', name: 'Spark', role: 'Codes with you', tint: '#7FE0B6', mood: 'waiting_approval', state: 'Needs your OK', pending: true, last: '42 of 44 tests pass', time: 'now', unread: 0 },
+  { id: 'compass', name: 'Compass', role: 'Searches and sums up', tint: '#8EC3FF', mood: 'using_tool', state: 'Searching the web', busy: true, last: 'Go with the second power bank', time: 'now', unread: 0 },
+  { id: 'crumb', name: 'Crumb', role: 'Recipes and groceries', tint: '#FFD27A', mood: 'idle', state: 'Ready', last: 'Added oat milk to your list', time: 'Mon', unread: 1 },
+];
+const GROUP = () => ({ id: 'crew', name: 'Launch Crew', group: true, members: ['hermes', 'spark'], mood: 'idle', state: 'Hermes, Spark', last: 'Spark: Build passed, ready to ship?', time: '2m', unread: 2 });
+const PROJECTS = () => [
+  { id: 'p-android', name: 'hermes-android', project: true, bot: 'spark', last: '3 chats · Kotlin setup & UI specs', time: '1h', unread: 0, sessions: [
+    { id: 's1', title: 'Kotlin setup', bot: 'spark', time: '1h', last: 'Gradle 9.6 and AGP 9.5 are in', q: 'Set up the Kotlin project with Compose.', a: 'Done. Gradle 9.6, AGP 9.5 and the Compose BOM are in, and the debug build runs.', tool: ['terminal', 'Ran the build', '41\u00a0s'] },
+    { id: 's2', title: 'UI specs', bot: 'hermes', time: '3h', last: 'Three directions ready to compare', q: 'Where are we with the UI?', a: 'Three dark-first directions are ready to compare: Midnight Mint, Pocket Toy and Nordic Ink.' },
+    { id: 's3', title: 'Release workflow', bot: 'spark', time: 'Mon', last: 'release.yml signs and uploads the APK', q: 'Add the GitHub release workflow.', a: 'release.yml now builds on every v* tag, signs the APK, writes SHA256SUMS.txt and uploads both.', tool: ['file', 'Wrote 1 file', '0.2\u00a0s'] } ] },
+  { id: 'p-server', name: 'home-server', project: true, bot: 'compass', last: '2 chats · Tailscale backup check', time: 'Yesterday', unread: 0, sessions: [
+    { id: 's4', title: 'Tailscale backup check', bot: 'compass', time: 'Yesterday', last: 'Last backup finished at 03:10', q: 'Did last night’s backup run?', a: 'Yes. It finished at 03:10 over Tailscale and the checksum matches.', tool: ['terminal', 'Checked the backup log', '1.2\u00a0s'] },
+    { id: 's5', title: 'Disk space', bot: 'hermes', time: 'Sat', last: '72% used on the data disk', q: 'How full is the data disk?', a: '72% used. At the current pace that’s about four months before it needs attention.' } ] },
 ];
 const VOICE_CODE = [
   { user: 'How are the project tests doing?', bot: 'Forty-two of forty-four pass. The two failing ones still expect the old login error text.' },
@@ -645,6 +671,9 @@ class Phone {
     this.v = {};
     $$(this.root, '.view').forEach(el => { this.v[el.dataset.view] = el; });
     this.bots = BOTS();
+    const g = GROUP();
+    const pr = PROJECTS();
+    this.chats = [this.bots[1], this.bots[2], g, pr[0], this.bots[0], pr[1], this.bots[3]];
     this.active = this.bots[1];
     this.lastBot = this.bots[0];
     this.bot = this.bots[1];
@@ -654,7 +683,7 @@ class Phone {
     this.cur = null; this.prev = 'home';
     this.screen.addEventListener('click', e => this.onClick(e));
     this.screen.addEventListener('submit', e => { e.preventDefault(); this.onSend(); });
-    this.screen.addEventListener('input', e => { if (e.target.matches('[data-ref="input"]')) this.syncSend(); });
+    this.screen.addEventListener('input', e => { if (e.target.matches('[data-ref="input"]')) this.syncSend(); if (e.target.matches('[data-ref="q"]')) { this.query = e.target.value; this._focusSearch = true; this.renderHome(); } });
     this.renderChat(this.bot);
     this.go(screen || 'home', true);
     PHONES.push(this);
@@ -662,7 +691,8 @@ class Phone {
   t(scope, fn, ms) { const id = setTimeout(() => { this.timers[scope].delete(id); fn(); }, ms); this.timers[scope].add(id); return id; }
   iv(scope, fn, ms) { const id = setInterval(fn, ms); this.timers[scope].add(id); return id; }
   clear(scope) { this.timers[scope].forEach(id => { clearTimeout(id); clearInterval(id); }); this.timers[scope].clear(); }
-  getBot(id) { return this.bots.find(b => b.id === id) || this.bot; }
+  getBot(id) { return this.chats.find(b => b.id === id) || this.bot; }
+  speaker() { const c = this.chatBot; return c.group ? this.getBot(c.members[0]) : c; }
   m(b, size, mood, label) { return this.mascot(b.tint, size, mood || (this.offline ? 'sleep' : b.mood), label || b.name + ': ' + b.state); }
 
   go(name, instant) {
@@ -688,9 +718,12 @@ class Phone {
     const d = a.dataset;
     switch (d.act) {
       case 'go': this.go(d.to); break;
-      case 'chat': { const b = this.getBot(d.bot); this.lastBot = b; this.active = b; if (b !== this.chatBot) this.renderChat(b); this.go('chat'); break; }
-      case 'talk': { const b = this.getBot(d.bot); this.bot = b; this.lastBot = b; this.active = b; if (this.chatBot !== b) this.renderChat(b); this.go('voice'); break; }
-      case 'pick': this.active = this.getBot(d.bot); this.lastBot = this.active; this.renderHome(); break;
+      case 'chat': { const b = this.getBot(d.bot); b.unread = 0; if (!b.group) this.lastBot = b; this.active = b; this.chatBack = this.cur === 'project' ? 'project' : 'home'; if (b !== this.chatBot || this.session) this.renderChat(b); this.go('chat'); break; }
+      case 'talk': { let b = this.getBot(d.bot); if (b.group) b = this.getBot(b.members[0]); this.bot = b; this.lastBot = b; if (this.chatBot !== b && !(this.chatBot && this.chatBot.group && this.cur === 'chat')) this.renderChat(b); this.go('voice'); break; }
+      case 'filter': this.filter = d.f; this.renderHome(); break;
+      case 'project': this.openProject(d.bot); break;
+      case 'session': this.openSession(d.p, d.s); break;
+      case 'search': this.searching = !this.searching; if (!this.searching) this.query = ''; this._focusSearch = this.searching; this.renderHome(); break;
       case 'voice-close': this.go(this.prev === 'voice' ? 'home' : this.prev); break;
       case 'settings': this.openSettings(); break;
       case 'update': this.openUpdate(); break;
@@ -700,7 +733,6 @@ class Phone {
       case 'toggle-step': { const open = a.getAttribute('aria-expanded') !== 'true'; a.setAttribute('aria-expanded', open); a.nextElementSibling.hidden = !open; break; }
       case 'toggle-cmd': { const open = a.getAttribute('aria-expanded') !== 'true'; a.setAttribute('aria-expanded', open); a.nextElementSibling.hidden = !open; $(a, '.more').textContent = open ? 'Hide' : 'Details'; break; }
       case 'approve': this.decide(d.choice, a.closest('.approval')); break;
-      case 'home-approve': this.decideHome(d.choice); break;
       case 'stop': this.stopStream(); break;
       case 'attach': this.openAttach(); break;
       case 'attach-pick': this.closeSheet(); this.toast(d.kind === 'photo' ? 'Photo goes with your next message' : 'File goes with your next message', 'check'); break;
@@ -737,88 +769,83 @@ class Phone {
     if (this._onSheetClose) { const f = this._onSheetClose; this._onSheetClose = null; f(); }
   }
 
-  /* ---------- Home (one per direction) ---------- */
-  stateHtml(b, toy) {
-    if (this.offline) return `<span class="t">Offline</span>`;
-    if (b.pending) return `<span class="dotw"></span><span class="t">${toy ? 'Wants to run npm test' : esc(b.state)}</span>`;
-    if (b.busy) return `${SPIN}<span class="t">${esc(b.state)}</span>`;
-    return `<span class="t">${toy && b.mood === 'idle' ? 'Ready when you are' : esc(b.state)}</span>`;
+  /* ---------- Home: messenger-style chat list ---------- */
+  avatar(c, size, mood) {
+    if (c.project) { const b = this.getBot(c.bot); return `<span class="proj">${ic('folder')}<span class="proj-bot">${this.m(b, 34, mood || (this.offline ? 'sleep' : b.mood))}</span></span>`; }
+    if (c.group) { const ms = c.members.map(id => this.getBot(id)); const box = Math.min(size, 58); const k = Math.round(size * .64); return `<span class="stack" style="width:${box}px;height:${box}px">${ms.map(b => this.m(b, k, mood || 'idle')).join('')}</span>`; }
+    return this.m(c, size, mood);
   }
-  extras() {
-    let h = '';
-    if (this.offline) h += `<div class="offline" role="status">${ic('wifi-off')}Can’t reach your server. Retrying…</div>`;
-    if (this.update.available) h += `<button class="banner${this.dir === 'luma' ? ' glass' : ''}" data-act="update"><span class="bt">${ic('update')}</span><span class="grow">Version 1.2.0 is ready<small>See what’s new</small></span>${ic('right', 'muted')}</button>`;
-    return h;
+  rowLast(c) {
+    if (this.offline) return { cls: '', html: `<span class="t">Waiting for your server</span>` };
+    if (c.pending) return { cls: ' is-warn', html: `<span class="t">Wants to run npm test</span>` };
+    if (c.busy) return { cls: ' is-live', html: `${SPIN}<span class="t">${esc(c.state)}…</span>` };
+    return { cls: '', html: `<span class="t">${esc(c.last)}</span>` };
+  }
+  chatRow(c) {
+    const last = this.rowLast(c);
+    const dot = '';
+    const badge = this.offline ? '' : c.pending ? '<span class="pillb warn">OK</span>' : c.unread ? `<span class="pillb">${c.unread}</span>` : '';
+    const hot = !this.offline && (c.pending || c.unread || c.busy);
+    const label = `${c.project ? 'Project ' : c.group ? 'Group ' : ''}${c.name}. ${c.pending ? 'Needs your OK: wants to run npm test' : c.busy ? c.state : c.last}. ${c.time}${c.unread ? ', ' + c.unread + ' unread' : ''}`;
+    const tint = c.group ? this.getBot(c.members[0]).tint : c.project ? this.getBot(c.bot).tint : c.tint;
+    return `<button class="row" data-act="${c.project ? 'project' : 'chat'}" data-bot="${c.id}" aria-label="${esc(label)}" style="--tint:${tint}">
+        <span class="av${c.project ? ' is-proj' : ''}">${this.avatar(c, { plush: 70, toy: 56, luma: 86 }[this.dir])}${dot || ''}</span>
+        <span class="rmid"><span class="rname">${esc(c.name)}</span><span class="rlast${last.cls}">${last.html}</span></span>
+        <span class="rright"><span class="rtime${hot ? ' is-hot' : ''}">${esc(c.time)}</span>${badge}</span>
+      </button>`;
   }
   renderHome() {
-    const fn = { plush: 'homePlush', toy: 'homeToy', luma: 'homeLuma' }[this.dir];
-    this.v.home.innerHTML = this[fn]();
-  }
-  homePlush() {
-    const tile = b => `<article class="ptile${b.pending && !this.offline ? ' is-pending' : ''}" style="--tint:${b.tint}">
-        <button class="tile-open" data-act="chat" data-bot="${b.id}" aria-label="Open chat with ${esc(b.name)}"></button>
-        <div class="tile-art"><span class="glow"></span>${this.m(b, 100)}</div>
-        <div class="tile-meta"><h2>${esc(b.name)}</h2><p class="st${b.pending && !this.offline ? ' is-warn' : ''}" style="margin:0">${this.stateHtml(b)}</p></div>
-        <button class="tile-mic" data-act="talk" data-bot="${b.id}" aria-label="Talk to ${esc(b.name)}">${ic('mic')}</button>
-      </article>`;
-    return `<div class="scroll hp">
-        <div class="headrow"><div><p class="hello">${greeting()}</p><h1>Pick a buddy</h1></div><button class="icon-btn tonal" data-act="settings" aria-label="Settings">${ic('settings')}</button></div>
-        ${this.extras()}
-        <div class="grid2">${this.bots.map(tile).join('')}</div>
+    const f = this.filter || 'all', q = (this.query || '').toLowerCase();
+    const pendingN = this.chats.filter(c => c.pending).length;
+    const kind = c => c.project ? 'projects' : c.group ? 'groups' : 'agents';
+    let rows = this.chats.filter(c => (f === 'all' || kind(c) === f) && (!q || c.name.toLowerCase().includes(q)));
+    const title = this.dir === 'toy' ? 'hermes<i>.</i>' : 'Hermes';
+    const empty = q ? 'Nothing matches that name.' : 'Nothing here yet.';
+    this.v.home.innerHTML = `<div class="home">
+      <header class="appbar"><h1>${title}</h1>
+        <button class="icon-btn" data-act="search" aria-label="Search chats" aria-expanded="${!!this.searching}">${ic('search')}</button>
+        <button class="icon-btn" data-act="settings" aria-label="Settings">${ic('settings')}</button></header>
+      ${this.searching ? `<label class="searchbox">${ic('search', 'muted')}<span class="sr">Search chats</span><input data-ref="q" type="search" placeholder="Search" value="${esc(this.query || '')}" autocomplete="off"></label>` : ''}
+      ${this.offline ? `<div class="homenote"><div class="offline" role="status">${ic('wifi-off')}Can’t reach your server. Retrying…</div></div>` : ''}
+      <div class="chips" role="group" aria-label="Filter chats">
+        ${[['all', 'All'], ['agents', 'Agents'], ['groups', 'Groups'], ['projects', 'Projects']].map(([k, l]) => `<button class="chip" data-act="filter" data-f="${k}" aria-pressed="${f === k}">${l}</button>`).join('')}
       </div>
-      <div class="floatbar"><button class="btn btn-primary btn-lg btn-block" data-act="talk" data-bot="${this.lastBot.id}">${ic('mic')}Talk to ${esc(this.lastBot.name)}</button></div>`;
+      <div class="list">
+        ${this.update.available && f === 'all' && !q ? `<button class="pinned" data-act="update"><span class="pt"><span>${ic('update')}</span></span><b>Version 1.2.0 is ready</b><em>Update</em></button>` : ''}
+        ${rows.length ? rows.map(c => this.chatRow(c)).join('') : `<p class="nothing">${empty}</p>`}
+      </div>
+      <button class="fab" data-act="talk" data-bot="${this.lastBot.id}" aria-label="Talk to ${esc(this.lastBot.name)}">${ic('mic')}<span class="lbl">Talk</span></button>
+    </div>`;
+    if (this.searching && this._focusSearch) { this._focusSearch = false; const i = $(this.v.home, '[data-ref="q"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
   }
-  homeToy() {
-    const a = this.active;
-    const key = b => `<button class="facekey key" role="tab" aria-selected="${b === a}" data-act="pick" data-bot="${b.id}" aria-label="${esc(b.name)}${b.pending ? ', needs your OK' : ''}">${this.m(b, 52)}<span>${esc(b.name)}</span>${b.pending && !this.offline ? '<i class="ping"></i>' : ''}</button>`;
-    return `<div class="ht">
-        <div class="headrow"><span class="wordmark">hermes<i>.</i></span><button class="icon-btn tonal" data-act="settings" aria-label="Settings">${ic('settings')}</button></div>
-        ${this.extras()}
-        <section class="stage-box" aria-live="polite">
-          <div class="stage-screen">${this.m(a, 172)}</div>
-          <h1>${esc(a.name)}</h1>
-          <p class="st${a.pending && !this.offline ? ' is-warn' : ''}" style="margin:0">${this.stateHtml(a, true)}</p>
-        </section>
-        <div class="switcher" role="tablist" aria-label="Switch bot">${this.bots.map(key).join('')}</div>
-        <div class="toy-actions">
-          <button class="btn btn-primary btn-lg" data-act="talk" data-bot="${a.id}">${ic('mic')}Talk</button>
-          <button class="btn btn-secondary btn-lg" data-act="chat" data-bot="${a.id}">${ic('chat')}${a.pending ? 'Review' : 'Chat'}</button>
-        </div>
-      </div>`;
+  openProject(id) {
+    const pr = this.getBot(id); this.project = pr;
+    const row = sx => { const b = this.getBot(sx.bot); return `<button class="row" data-act="session" data-p="${pr.id}" data-s="${sx.id}" aria-label="${esc(sx.title + '. ' + b.name + ': ' + sx.last + '. ' + sx.time)}" style="--tint:${b.tint}">
+        <span class="av">${this.m(b, { plush: 70, toy: 56, luma: 86 }[this.dir], 'idle')}</span>
+        <span class="rmid"><span class="rname">${esc(sx.title)}</span><span class="rlast"><span class="t">${esc(b.name)}: ${esc(sx.last)}</span></span></span>
+        <span class="rright"><span class="rtime">${esc(sx.time)}</span></span></button>`; };
+    const lead = this.getBot(pr.bot);
+    this.v.project.innerHTML = `<div class="home">
+      <header class="appbar" style="padding-left:6px"><button class="icon-btn" data-act="go" data-to="home" aria-label="Back to chats">${ic('back')}</button>
+        <div class="ptitle"><h1>${esc(pr.name)}</h1><p>${pr.sessions.length} chats · Hermes project</p></div>
+        <button class="icon-btn" data-act="settings" aria-label="Settings">${ic('settings')}</button></header>
+      <div class="list" style="padding-top:4px">${pr.sessions.map(row).join('')}</div>
+      <button class="fab" data-act="talk" data-bot="${lead.id}" aria-label="Talk to ${esc(lead.name)}">${ic('mic')}<span class="lbl">Talk</span></button>
+    </div>`;
+    this.go('project');
   }
-  homeLuma() {
-    if (!this._lumaInit) { this._lumaInit = true; if (this.active.pending) this.active = this.bots[0]; }
-    const a = this.active;
-    const pend = !this.offline && this.bots.find(b => b.pending);
-    const ready = this.offline ? 0 : this.bots.length;
-    const pill = b => `<button class="pill glass" role="tab" aria-selected="${b === a}" data-act="pick" data-bot="${b.id}">${this.m(b, 40)}<span>${esc(b.name)}</span>${b.pending && !this.offline ? '<span class="dotw" aria-label="needs your OK"></span>' : ''}</button>`;
-    return `<div class="scroll hl">
-        <div class="headrow"><div><h1>${greeting()}</h1><p class="sub">${ready ? ready + ' companions ready' : 'Waiting for your server'}</p></div><button class="icon-btn tonal" data-act="settings" aria-label="Settings">${ic('settings')}</button></div>
-        ${this.extras()}
-        <section class="spot glass" aria-live="polite">
-          <div class="spot-top"><div class="spot-art">${this.m(a, 108)}</div><div style="min-width:0"><h2>${esc(a.name)}</h2><p class="role">${esc(a.role)}</p><p class="st" style="margin:0">${this.stateHtml(a)}</p></div></div>
-          <div class="two"><button class="btn btn-primary" data-act="talk" data-bot="${a.id}">${ic('mic')}Talk</button><button class="btn btn-secondary" data-act="chat" data-bot="${a.id}">${ic('chat')}Open chat</button></div>
-        </section>
-        <div class="pills" role="tablist" aria-label="Switch companion">${this.bots.map(pill).join('')}</div>
-        ${pend ? `<section class="okcard glass" data-ref="okcard" aria-label="Needs your OK">
-          <div class="ok-head">${this.m(pend, 44, 'waiting_approval')}<div><div class="eyebrow">Needs your OK</div><h3>${esc(pend.name)} wants to run the tests</h3></div></div>
-          <code>npm test</code>
-          <div class="two"><button class="btn btn-primary btn-sm" data-act="home-approve" data-choice="once">${ic('check')}Approve</button><button class="btn btn-secondary btn-sm" data-act="home-approve" data-choice="deny">Deny</button></div>
-        </section>` : ''}
-      </div>`;
+  openSession(pid, sid) {
+    const pr = this.getBot(pid), sx = pr.sessions.find(x => x.id === sid), b = this.getBot(sx.bot);
+    this.chatBack = 'project';
+    this.renderChat(b, sx);
+    this.go('chat');
   }
-  decideHome(choice) {
-    const spark = this.bots.find(b => b.pending); if (!spark) return;
-    spark.pending = false; spark.decision = choice;
-    const card = $(this.v.home, '[data-ref="okcard"]');
-    if (card) card.innerHTML = `<div class="resolved${choice === 'deny' ? ' is-deny' : ''}"><span class="step-ic">${ic(choice === 'deny' ? 'x' : 'check')}</span>${choice === 'deny' ? 'Denied' : 'Approved once'} · <code>npm test</code></div>`;
-    if (choice === 'deny') { spark.mood = 'idle'; spark.state = 'Today: login review'; }
-    else { spark.mood = 'using_tool'; spark.state = 'Running the tests'; spark.busy = true; }
-    if (this.chatBot === spark) this.renderChat(spark);
-    this.t('misc', () => {
-      if (choice !== 'deny') { spark.busy = false; spark.mood = 'idle'; spark.state = 'Today: 42 of 44 tests pass'; }
-      if (this.cur === 'home') this.renderHome();
-    }, 1800);
+  seedSession(sx) {
+    this.thread.innerHTML = `<div class="daymark">${esc(this.project.name)} · ${esc(sx.title)}</div>`;
+    this.addUser(sx.q);
+    const turn = this.addTurn();
+    if (sx.tool) this.addStep(turn, { icon: sx.tool[0], label: sx.tool[1], meta: sx.tool[2] });
+    this.addText(turn, sx.a);
   }
   openSettings() {
     this.openSheet(`
@@ -877,15 +904,16 @@ class Phone {
   }
 
   /* ---------- Chat ---------- */
-  renderChat(b) {
+  renderChat(b, sx) {
     this.clear('chat');
-    this.chatBot = b; this.bot = b; this.streaming = null;
+    this.chatBot = b; this.bot = b; this.streaming = null; this.session = sx || null;
+    if (!sx) this.chatBack = this.chatBack === 'project' && this.cur === 'project' ? 'project' : (this.chatBack || 'home');
     this.v.chat.innerHTML = `
       <header class="chat-head">
-        <button class="icon-btn" data-act="go" data-to="home" aria-label="Back to bots">${ic('back')}</button>
-        <div class="who">${this.m(b, 46, b.mood)}<div><div class="who-name">${esc(b.name)}</div><div class="who-status" data-ref="status" aria-live="polite"></div></div></div>
+        <button class="icon-btn" data-act="go" data-to="${this.chatBack || 'home'}" aria-label="${this.chatBack === 'project' ? 'Back to project' : 'Back to chats'}">${ic('back')}</button>
+        <div class="who"><span class="hav">${this.avatar(b, 46, b.group ? 'idle' : b.mood)}</span><div><div class="who-name">${esc(b.name)}</div><div class="who-status" data-ref="status" aria-live="polite"></div></div></div>
         <button class="icon-btn" data-act="new-chat" aria-label="New conversation">${ic('new')}</button>
-        <button class="icon-btn tonal" data-act="talk" data-bot="${b.id}" aria-label="Talk to ${esc(b.name)}">${ic('wave')}</button>
+        <button class="icon-btn tonal" data-act="talk" data-bot="${b.id}" aria-label="Talk to ${esc(b.group ? this.getBot(b.members[0]).name : b.name)}">${ic('wave')}</button>
       </header>
       <div class="scroll" data-ref="scroll"><div class="thread" data-ref="thread"></div></div>
       <div class="live" data-ref="live" hidden><button class="btn btn-secondary btn-sm" data-act="stop">${ic('stop')}Stop</button></div>
@@ -896,19 +924,30 @@ class Phone {
       </form>`;
     this.thread = $(this.v.chat, '[data-ref="thread"]');
     this.setStatus(b.pending ? 'waiting_approval' : (b.busy ? 'using_tool' : 'idle'), b.busy ? b.state : null);
-    if (b.fresh) this.showEmpty();
+    if (sx) this.seedSession(sx);
+    else if (b.fresh) this.showEmpty();
     else if (b.id === 'spark') this.seedSpark();
     else if (b.id === 'hermes') this.seedSimple('Can you sum up yesterday’s meeting?', 'Three decisions: delivery moves up to Friday, the budget gets reviewed on Thursday and the demo moves to Tuesday. It’s in your notes too.', 'Yesterday');
-    else if (b.id === 'crumb') this.seedSimple('What should I buy this week?', 'For the meals you picked: tomatoes, chickpeas, spinach, eggs, bread and yogurt. It’s already on your grocery list.', 'Monday');
+    else if (b.id === 'crumb') this.seedSimple('Add oat milk to the list, please.', 'Added oat milk to your list. With the meals you picked that makes tomatoes, chickpeas, spinach, eggs, bread, yogurt and oat milk.', 'Monday');
+    else if (b.group) this.seedGroup();
     else if (b.id === 'compass') this.seedCompass();
   }
-  showEmpty() { const b = this.chatBot; this.thread.innerHTML = `<div class="empty" data-ref="empty">${this.m(b, 132, 'idle')}<h2>${esc(b.name)}</h2><p>Write something, or tap the mic to talk out loud.</p></div>`; }
+  showEmpty() { const b = this.chatBot; this.thread.innerHTML = `<div class="empty" data-ref="empty">${this.avatar(b, 132, 'idle')}<h2>${esc(b.name)}</h2><p>Write something, or tap the mic to talk out loud.</p></div>`; }
   seedSimple(q, a, day) {
     this.thread.innerHTML = `<div class="daymark">${esc(day)}</div>`;
     this.addUser(q);
     const turn = this.addTurn();
     this.addStep(turn, { icon: 'bulb', label: 'Thought', meta: '1\u00a0s', body: '<p style="margin:0">It’s in this profile’s memory, so no tools needed.</p>' });
     this.addText(turn, a);
+  }
+  seedGroup() {
+    this.thread.innerHTML = '<div class="daymark">Today</div>';
+    this.addUser('Are we ready to ship 0.3?');
+    let turn = this.addTurn(this.getBot('hermes'));
+    this.addText(turn, 'The changelog is drafted and the release notes are in plain English.');
+    turn = this.addTurn(this.getBot('spark'));
+    this.addStep(turn, { icon: 'terminal', label: 'Ran the build', meta: '48\u00a0s', body: '<pre>BUILD SUCCESSFUL in 48s\napp-release.apk  14.2 MB</pre>' });
+    this.addText(turn, 'Build passed, ready to ship?');
   }
   seedCompass() {
     const b = this.chatBot;
@@ -924,7 +963,7 @@ class Phone {
     this.t('chat', () => {
       clearInterval(iv);
       this.finishStep(st, 'search', 'Searched the web', '6 sources', '<pre>3 spec sheets\n2 reviews\n1 store</pre>');
-      b.busy = false; b.state = 'Today: power bank pick';
+      b.busy = false; b.state = 'Ready';
       this.stream(turn, answer);
     }, 3800);
   }
@@ -956,6 +995,7 @@ class Phone {
     const labels = { idle: 'Ready', thinking: 'Thinking', using_tool: 'Using the terminal', waiting_approval: 'Needs your OK', happy: 'Done', speaking: 'Speaking', listening: 'Listening' };
     const st = $(this.v.chat, '[data-ref="status"]');
     if (st) { st.textContent = text || labels[mood] || ''; st.classList.toggle('is-warn', mood === 'waiting_approval'); }
+    if (b.group && mood === 'idle' && !text) { if (st) st.textContent = b.members.map(id => this.getBot(id).name).join(', '); }
     setMood($(this.v.chat, '.who .hm'), mood, b.name + ': ' + (text || labels[mood]));
     b.mood = mood === 'happy' ? 'idle' : mood;
   }
@@ -964,8 +1004,8 @@ class Phone {
     this.thread.insertAdjacentHTML('beforeend', `<div class="msg-user">${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${md(text)}</div>`);
     this.scrollThread();
   }
-  addTurn() {
-    const b = this.chatBot, el = document.createElement('div');
+  addTurn(who) {
+    const b = who || this.speaker(), el = document.createElement('div');
     el.className = 'turn';
     el.innerHTML = `<div class="turn-who">${this.m(b, 28, 'idle')}<span>${esc(b.name)}</span></div>`;
     this.thread.appendChild(el); this.scrollThread();
@@ -1003,6 +1043,8 @@ class Phone {
     $(this.v.chat, '[data-ref="live"]').hidden = true;
     this.syncSend();
     if (!ok) { s.turn.insertAdjacentHTML('beforeend', '<span class="stopped">Stopped</span>'); this.setStatus('idle'); return; }
+    const said = s.words.join(' ').replace(/`/g, '');
+    const c = this.chatBot; c.last = (c.group ? this.speaker().name + ': ' : '') + (said.length > 46 ? said.slice(0, 44).replace(/\s+\S*$/, '') + '…' : said); c.time = 'now';
     this.setStatus('happy');
     this.t('chat', () => this.setStatus('idle'), 1500);
     if (s.done) s.done();
