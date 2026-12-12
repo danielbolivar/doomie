@@ -1,0 +1,274 @@
+package dev.hermes.android.ui
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import dev.hermes.android.audio.VoiceStreamEngine
+import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.BackgroundSyncMode
+import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.ChatMessage
+import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.HomeListItem
+import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.NotificationScope
+import dev.hermes.android.core.model.VoiceNoteData
+import dev.hermes.android.data.ConnectProgressStep
+import dev.hermes.android.data.DiscoveredServer
+import dev.hermes.android.data.StoredSettings
+import dev.hermes.android.ui.chat.ChatScreen
+import dev.hermes.android.ui.connect.ConnectScreen
+import dev.hermes.android.ui.home.HomeScreen
+import dev.hermes.android.ui.settings.SettingsConnectScreen
+import dev.hermes.android.ui.theme.MidnightMintTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class V040ExperienceUpgradeTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `StoredSettings filters agent notifications accurately across All, Default, and Custom`() {
+        val allSettings = StoredSettings(
+            privateNotificationsEnabled = true,
+            notificationScope = NotificationScope.ALL,
+        )
+        assertTrue(allSettings.isAgentNotificationsAllowed("doomie", "doomie"))
+        assertTrue(allSettings.isAgentNotificationsAllowed("research", "doomie"))
+
+        val defaultOnly = allSettings.copy(notificationScope = NotificationScope.DEFAULT_ONLY)
+        assertTrue(defaultOnly.isAgentNotificationsAllowed("doomie", "doomie"))
+        assertFalse(defaultOnly.isAgentNotificationsAllowed("research", "doomie"))
+
+        val custom = allSettings.copy(
+            notificationScope = NotificationScope.CUSTOM,
+            notifiedAgentIds = setOf("research"),
+        )
+        assertFalse(custom.isAgentNotificationsAllowed("doomie", "doomie"))
+        assertTrue(custom.isAgentNotificationsAllowed("research", "doomie"))
+        assertEquals(BackgroundSyncMode.QUIET, StoredSettings().backgroundSyncMode)
+    }
+
+    @Test
+    fun `VoiceStreamEngine uses fast 1-frame waveform sampling and downsamples cleanly`() {
+        assertEquals(1, VoiceStreamEngine.WAVEFORM_FRAMES_PER_BAR)
+        val raw = List(120) { idx -> (idx % 10) / 10f }
+        val sampled = VoiceStreamEngine.downsampleWaveform(raw, targetCount = 32)
+        assertEquals(32, sampled.size)
+        assertTrue(sampled.all { it in 0.12f..1f })
+    }
+
+    @Test
+    fun `HomeScreen opens focused search overlay, filters items, and cancels cleanly`() {
+        val items = listOf(
+            HomeListItem(
+                key = "agent:doomie",
+                kind = HomeItemKind.AGENT,
+                targetId = "doomie",
+                title = "Doomie",
+                preview = "Daily brief ready",
+                timestampLabel = "09:12",
+                isPinned = true,
+            ),
+            HomeListItem(
+                key = "agent:ops",
+                kind = HomeItemKind.AGENT,
+                targetId = "ops",
+                title = "Ops Bot",
+                preview = "Deploy completed",
+                timestampLabel = "08:40",
+                draftPreview = "Check staging logs",
+                isMuted = true,
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                HomeScreen(
+                    items = items,
+                    agents = emptyList(),
+                    availableUpdate = null,
+                    onOpenItem = {},
+                    onTogglePin = {},
+                    onOpenSettings = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+
+        // Open focused search overlay
+        composeRule.onNodeWithTag("home_search_button").performClick()
+        composeRule.onNodeWithTag("focused_search_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_search_field").performTextInput("Ops")
+        composeRule.onNodeWithText("Ops Bot").assertIsDisplayed()
+
+        // Cancel returns cleanly
+        composeRule.onNodeWithTag("search_cancel_button").performClick()
+        composeRule.onNodeWithTag("focused_search_overlay").assertDoesNotExist()
+    }
+
+    @Test
+    fun `SettingsConnectScreen renders per-agent notification scope and Quiet vs Live background sync`() {
+        var selectedScope = NotificationScope.ALL
+        var selectedSync = BackgroundSyncMode.QUIET
+        var toggledAgentId: String? = null
+        val sampleAgents = listOf(
+            AgentProfile(id = "doomie", displayName = "Doomie", buddyShape = BuddyShape.CLASSIC),
+            AgentProfile(id = "research", displayName = "Research", buddyShape = BuddyShape.CIRCLE),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                SettingsConnectScreen(
+                    settings = StoredSettings(
+                        serverUrl = "https://hpnode.ts.net:9120",
+                        privateNotificationsEnabled = true,
+                        notificationScope = NotificationScope.CUSTOM,
+                        notifiedAgentIds = setOf("doomie"),
+                        backgroundSyncMode = BackgroundSyncMode.QUIET,
+                    ),
+                    connectionState = ConnectionState.Connected(
+                        serverUrl = "https://hpnode.ts.net:9120",
+                        serverVersion = "1.0.0",
+                    ),
+                    availableUpdate = null,
+                    updateStatusMessage = null,
+                    agents = sampleAgents,
+                    defaultAgentId = "doomie",
+                    onBack = {},
+                    onOpenConnect = {},
+                    onOpenQrScanner = {},
+                    onDisconnect = {},
+                    onTogglePrivateNotifications = {},
+                    onSetNotificationScope = { selectedScope = it },
+                    onToggleAgentNotification = { toggledAgentId = it },
+                    onSetBackgroundSyncMode = { selectedSync = it },
+                    onSetCapabilityEnabled = { _, _ -> },
+                    onCheckUpdates = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("notif_scope_default").performScrollTo().performClick()
+        assertEquals(NotificationScope.DEFAULT_ONLY, selectedScope)
+
+        composeRule.onNodeWithTag("notif_custom_agent_list").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("notif_agent_switch_research").performScrollTo().performClick()
+        assertEquals("research", toggledAgentId)
+
+        composeRule.onNodeWithTag("bg_sync_live").performScrollTo().performClick()
+        assertEquals(BackgroundSyncMode.LIVE, selectedSync)
+    }
+
+    @Test
+    fun `ConnectScreen auto-starts LAN discovery and displays 3-step onboarding and discovered server`() {
+        var discoveryStarted = false
+        val discovered = listOf(
+            DiscoveredServer(
+                name = "hpnode",
+                host = "100.103.217.98",
+                port = 9120,
+                url = "https://100.103.217.98:9120",
+                kindLabel = "Tailscale",
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                ConnectScreen(
+                    settings = StoredSettings(),
+                    connectionState = ConnectionState.Disconnected,
+                    connectionTestStatus = null,
+                    discoveredServers = discovered,
+                    authProviders = emptyList(),
+                    isConnectingFlow = false,
+                    connectSteps = emptyList(),
+                    connectorAvailable = false,
+                    canNavigateBack = false,
+                    onStartDiscovery = { discoveryStarted = true },
+                    onStopDiscovery = {},
+                    onBack = {},
+                    onOpenQrScanner = {},
+                    onInspectServer = {},
+                    onConnectWithToken = { _, _ -> },
+                    onConnectWithPassword = { _, _, _ -> },
+                    onStartPkceSignIn = { _, _ -> },
+                    onCancelConnect = {},
+                    onTogglePrivateNotifications = {},
+                    onSeeChats = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        assertTrue(discoveryStarted)
+        composeRule.onNodeWithTag("onboarding_step_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("discovered_server_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Welcome to Doomie").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect your Hermes server").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ChatScreen renders Telegram-style VoiceNoteBubble with play button and transcript`() {
+        var playedMessageId: String? = null
+        val session = ChatSession(
+            id = "sess-vn-1",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = listOf(
+                ChatMessage(
+                    id = "vn-1",
+                    author = MessageAuthor.USER,
+                    text = "Check my calendar for tomorrow",
+                    timestampLabel = "10:15",
+                    voiceNote = VoiceNoteData(
+                        localAudioPath = "/tmp/vn-1.wav",
+                        durationSeconds = 4,
+                        waveformBars = List(32) { 0.5f },
+                        isTranscribing = false,
+                        transcript = "Check my calendar for tomorrow",
+                    ),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                ChatScreen(
+                    session = session,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                    onToggleVoiceNotePlay = { id, _ -> playedMessageId = id },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("voice_note_bubble").assertIsDisplayed()
+        composeRule.onNodeWithText("0:04").assertIsDisplayed()
+        composeRule.onNodeWithText("Check my calendar for tomorrow").assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_note_play_button").performClick()
+        assertEquals("vn-1", playedMessageId)
+    }
+}

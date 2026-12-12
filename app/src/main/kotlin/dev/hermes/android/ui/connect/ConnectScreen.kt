@@ -1,8 +1,16 @@
 package dev.hermes.android.ui.connect
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +30,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -68,23 +77,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.NotificationScope
+import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.protocol.AuthProviderDto
 import dev.hermes.android.data.ConnectProgressStep
 import dev.hermes.android.data.DiscoveredServer
 import dev.hermes.android.data.StoredSettings
+import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.tactilePress
 
 private enum class AuthSheetMode {
     CHOOSER,
@@ -104,6 +120,7 @@ fun ConnectScreen(
     connectSteps: List<ConnectProgressStep>,
     connectorAvailable: Boolean,
     canNavigateBack: Boolean,
+    agents: List<AgentProfile> = emptyList(),
     initialAuthServerUrl: String? = null,
     onConsumeInitialAuthUrl: () -> Unit = {},
     onStartDiscovery: () -> Unit,
@@ -116,6 +133,8 @@ fun ConnectScreen(
     onStartPkceSignIn: (String, String) -> Unit,
     onCancelConnect: () -> Unit,
     onTogglePrivateNotifications: (Boolean) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit = {},
+    onSetNotificationScope: (NotificationScope) -> Unit = {},
     onSeeChats: () -> Unit,
 ) {
     val view = LocalView.current
@@ -134,8 +153,31 @@ fun ConnectScreen(
 
     var showConnectingSheet by remember { mutableStateOf(false) }
 
+    // Auto-discover Hermes servers on Wi-Fi & Tailscale as soon as Onboarding opens
+    LaunchedEffect(Unit) {
+        onStartDiscovery()
+    }
     DisposableEffect(Unit) {
         onDispose { onStopDiscovery() }
+    }
+
+    // Smart auth auto-skip: if server exposes only a single auth method, jump straight to it
+    LaunchedEffect(authTargetUrl, authProviders) {
+        if (authTargetUrl != null && authSheetMode == AuthSheetMode.CHOOSER && authProviders.isNotEmpty()) {
+            val hasToken = authProviders.any {
+                it.name.lowercase() in setOf("token", "session", "session_token", "bearer")
+            }
+            val hasPassword = authProviders.any {
+                it.name.lowercase() in setOf("basic", "password") || it.supportsPassword
+            }
+            val hasOauth = authProviders.any { p ->
+                p.name.lowercase() !in setOf("token", "session", "session_token", "bearer", "basic", "password")
+            }
+            when {
+                hasToken && !hasPassword && !hasOauth -> authSheetMode = AuthSheetMode.TOKEN
+                hasPassword && !hasToken && !hasOauth -> authSheetMode = AuthSheetMode.PASSWORD
+            }
+        }
     }
 
     LaunchedEffect(initialAuthServerUrl) {
@@ -153,12 +195,29 @@ fun ConnectScreen(
         }
     }
 
-    val isConnectDone = connectSteps.isNotEmpty() && connectSteps.all { it.isDone }
+    val isConnectDone = showConnectingSheet && connectSteps.isNotEmpty() && connectSteps.all { it.isDone }
+    val activeOnboardingStep = when {
+        isConnectDone -> 3
+        showConnectingSheet || authTargetUrl != null -> 2
+        else -> 1
+    }
     val heroMood = when {
         isConnectDone || connectionState is ConnectionState.Connected -> BuddyMood.HAPPY
         isConnectingFlow -> BuddyMood.LISTENING
-        else -> BuddyMood.SLEEPING
+        discoveredServers.isNotEmpty() -> BuddyMood.IDLE
+        else -> BuddyMood.IDLE
     }
+
+    val radarTransition = rememberInfiniteTransition(label = "onboarding-radar")
+    val radarAlpha by radarTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "radar-dot-alpha",
+    )
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = colors.surfaceElevated,
@@ -217,16 +276,46 @@ fun ConnectScreen(
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(modifier = Modifier.height(10.dp))
+            // 3-step onboarding progress pills
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 36.dp, vertical = 4.dp)
+                    .testTag("onboarding_step_bar"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (stepIdx in 1..3) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (stepIdx <= activeOnboardingStep) colors.primary else colors.surfaceElevated,
+                            ),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
 
             MidnightMintBuddy(
                 mood = heroMood,
-                size = 112.dp,
+                size = 104.dp,
                 showDisc = false,
-                contentDescription = "Buddy waiting for a Hermes server",
+                contentDescription = "Doomie buddy ready to connect",
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (!canNavigateBack) {
+                Text(
+                    text = "Welcome to Doomie",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkMuted,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+            }
 
             Text(
                 text = "Connect your Hermes server",
@@ -235,107 +324,65 @@ fun ConnectScreen(
                 textAlign = TextAlign.Center,
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Scan the QR code from your server. You only do this once.",
+                text = if (canNavigateBack) {
+                    "Switch servers or pair a new Hermes gateway."
+                } else {
+                    "Pair with your Hermes server in one tap. You only do this once."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkMuted,
                 textAlign = TextAlign.Center,
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
-            Button(
-                onClick = {
-                    MintHaptics.tap(view)
-                    onOpenQrScanner()
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(MintTouch.std)
-                    .testTag("scan_qr_button"),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                ),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.QrCodeScanner,
-                    contentDescription = null,
-                    tint = colors.onPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.size(10.dp))
-                Text(
-                    text = "Scan QR code",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Button(
-                onClick = {
-                    MintHaptics.tap(view)
-                    showManualSheet = true
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(MintTouch.std)
-                    .testTag("enter_address_button"),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.surface,
-                    contentColor = colors.ink,
-                ),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.size(10.dp))
-                Text(
-                    text = "Enter address",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-
+            // Auto-discovered servers right up top for 1-tap setup
             if (discoveredServers.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(22.dp))
-
-                Text(
-                    text = "On your network",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkMuted,
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary.copy(alpha = radarAlpha)),
+                    )
+                    Text(
+                        text = "Found on your network",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     discoveredServers.forEach { server ->
                         val isTailscale = server.kindLabel.equals("Tailscale", ignoreCase = true)
+                        val cardInteraction = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 64.dp)
+                                .tactilePress(cardInteraction, 0.98f)
                                 .clip(RoundedCornerShape(MintShapes.md))
                                 .background(colors.surface)
-                                .clickable {
+                                .clickable(interactionSource = cardInteraction, indication = null) {
                                     MintHaptics.tap(view)
                                     onInspectServer(server.url)
                                     authTargetUrl = server.url
                                     authSheetMode = AuthSheetMode.CHOOSER
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("discovered_server_card"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -369,14 +416,108 @@ fun ConnectScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = colors.inkMuted,
+                            Text(
+                                text = "Connect",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onPrimary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.primary)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(16.dp))
+            } else {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surface)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.inkMuted.copy(alpha = radarAlpha)),
+                    )
+                    Text(
+                        text = "Looking for Hermes on Wi-Fi & Tailscale…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+
+            Button(
+                onClick = {
+                    MintHaptics.tap(view)
+                    onOpenQrScanner()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(MintTouch.std)
+                    .testTag("scan_qr_button"),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCodeScanner,
+                    contentDescription = null,
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.size(10.dp))
+                Text(
+                    text = "Scan QR code",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Open Hermes Desktop → Mobile, or run hermes mobile pair",
+                style = HermesMonoStyle.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                color = colors.inkMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Button(
+                onClick = {
+                    MintHaptics.tap(view)
+                    showManualSheet = true
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(MintTouch.std)
+                    .testTag("enter_address_button"),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.surface,
+                    contentColor = colors.ink,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(10.dp))
+                Text(
+                    text = "Enter address manually",
+                    style = MaterialTheme.typography.labelLarge,
+                )
             }
 
             if (connectorAvailable || settings.serverUrl.isNotBlank()) {
@@ -452,7 +593,7 @@ fun ConnectScreen(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Address with port",
+                        text = "Host, IP, or Tailscale name",
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkSecondary,
                     )
@@ -460,7 +601,7 @@ fun ConnectScreen(
                         value = manualUrl,
                         onValueChange = { manualUrl = it },
                         placeholder = {
-                            Text("https://your-hermes-host:9120", style = HermesMonoStyle, color = colors.inkMuted)
+                            Text("hpnode.ts.net or 192.168.1.42", style = HermesMonoStyle, color = colors.inkMuted)
                         },
                         singleLine = true,
                         textStyle = HermesMonoStyle.copy(color = colors.ink),
@@ -473,6 +614,11 @@ fun ConnectScreen(
                             .testTag("manual_server_url_field"),
                         shape = RoundedCornerShape(MintShapes.md),
                         colors = fieldColors,
+                    )
+                    Text(
+                        text = "We automatically try https:// and port 9120 if you omit them.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
                     )
                 }
                 if (!connectionTestStatus.isNullOrBlank()) {
@@ -864,6 +1010,112 @@ fun ConnectScreen(
                 }
 
                 if (allDone) {
+                    // Step 3 Ready — celebrate synced buddies + instant Appearance & Notifications quick setup
+                    if (agents.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            agents.take(4).forEach { agent ->
+                                AgentAvatar(
+                                    mood = BuddyMood.HAPPY,
+                                    size = 42.dp,
+                                    accentColor = Color(agent.accentHex),
+                                    avatarDataUrl = agent.avatarDataUrl,
+                                    buddyShape = agent.buddyShape,
+                                    animationSeed = agent.id,
+                                    showDisc = false,
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (agents.size == 1) "1 agent ready" else "${agents.size} agents ready",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.inkSecondary,
+                        )
+                    }
+
+                    // Quick theme + notification preference pills right before entering
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(MintShapes.md))
+                            .background(colors.surfaceElevated)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Theme",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    ThemeMode.SYSTEM to "Auto",
+                                    ThemeMode.DARK to "Dark",
+                                    ThemeMode.LIGHT to "Light",
+                                ).forEach { (mode, label) ->
+                                    val selected = settings.themeMode == mode
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (selected) colors.primary else colors.surface)
+                                            .clickable {
+                                                MintHaptics.tap(view)
+                                                onSetThemeMode(mode)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Alerts",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    NotificationScope.DEFAULT_ONLY to "Default only",
+                                    NotificationScope.ALL to "All agents",
+                                ).forEach { (scope, label) ->
+                                    val selected = settings.notificationScope == scope
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (selected) colors.primary else colors.surface)
+                                            .clickable {
+                                                MintHaptics.tap(view)
+                                                onSetNotificationScope(scope)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             MintHaptics.confirm(view)
@@ -880,7 +1132,7 @@ fun ConnectScreen(
                             contentColor = colors.onPrimary,
                         ),
                     ) {
-                        Text("See my chats", style = MaterialTheme.typography.labelLarge)
+                        Text("Start chatting", style = MaterialTheme.typography.labelLarge)
                     }
                 } else {
                     Button(

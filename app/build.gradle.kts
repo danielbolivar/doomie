@@ -31,8 +31,8 @@ android {
         applicationId = "dev.hermes.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = (System.getenv("HERMES_VERSION_CODE")?.toIntOrNull()) ?: 30
-        versionName = (System.getenv("HERMES_VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "0.3.0"
+        versionCode = (System.getenv("HERMES_VERSION_CODE")?.toIntOrNull()) ?: 40
+        versionName = (System.getenv("HERMES_VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "0.4.0"
 
         vectorDrawables {
             useSupportLibrary = true

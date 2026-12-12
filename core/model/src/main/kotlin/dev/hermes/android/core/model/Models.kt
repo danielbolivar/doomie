@@ -86,6 +86,21 @@ enum class ThemeMode {
 }
 
 @Serializable
+enum class NotificationScope {
+    ALL,
+    DEFAULT_ONLY,
+    CUSTOM,
+}
+
+@Serializable
+enum class BackgroundSyncMode {
+    /** Zero permanent notification when idle; runs background catch-up via WorkManager + temporary FGS only while a turn is actively streaming. */
+    QUIET,
+    /** Keeps live WebSocket connected 24/7 via IMPORTANCE_MIN sync channel (no status-bar icon). */
+    LIVE,
+}
+
+@Serializable
 enum class HomeItemKind {
     AGENT,
     GROUP,
@@ -360,6 +375,15 @@ data class ToolStep(
 )
 
 @Serializable
+data class VoiceNoteData(
+    val localAudioPath: String = "",
+    val durationSeconds: Int = 0,
+    val waveformBars: List<Float> = emptyList(),
+    val isTranscribing: Boolean = false,
+    val transcript: String? = null,
+)
+
+@Serializable
 data class ChatMessage(
     val id: String,
     val author: MessageAuthor,
@@ -375,6 +399,7 @@ data class ChatMessage(
     val isSteer: Boolean = false,
     val senderId: String = "",
     val seq: Long = 0L,
+    val voiceNote: VoiceNoteData? = null,
 )
 
 @Serializable
@@ -484,6 +509,8 @@ data class HomeListItem(
     val secondaryAccentHex: Long = 0xFF60A5FA,
     val buddyShape: BuddyShape = BuddyShape.defaultFor(targetId),
     val secondaryBuddyShape: BuddyShape = BuddyShape.CIRCLE,
+    val isMuted: Boolean = false,
+    val draftPreview: String? = null,
 )
 
 /**

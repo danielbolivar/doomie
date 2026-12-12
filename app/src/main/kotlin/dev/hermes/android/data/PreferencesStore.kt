@@ -11,7 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.hermes.android.core.model.AuthMode
+import dev.hermes.android.core.model.BackgroundSyncMode
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ThemeMode
@@ -39,7 +41,28 @@ data class StoredSettings(
     val sttEngineMode: SttEngineMode = SttEngineMode.SERVER_HERMES,
     val lastNotifiedSignatures: Map<String, String> = emptyMap(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-)
+    val notificationScope: NotificationScope = NotificationScope.ALL,
+    val notifiedAgentIds: Set<String> = emptySet(),
+    val backgroundSyncMode: BackgroundSyncMode = BackgroundSyncMode.QUIET,
+    val sessionDrafts: Map<String, String> = emptyMap(),
+) {
+    fun isAgentNotificationsAllowed(agentId: String?, defaultAgentId: String): Boolean {
+        if (!privateNotificationsEnabled) return false
+        val cleanId = agentId?.trim().orEmpty()
+        return when (notificationScope) {
+            NotificationScope.ALL -> true
+            NotificationScope.DEFAULT_ONLY -> {
+                cleanId.isEmpty() ||
+                    cleanId.equals(defaultAgentId, ignoreCase = true) ||
+                    cleanId.equals("default", ignoreCase = true) ||
+                    cleanId.equals("doomie", ignoreCase = true)
+            }
+            NotificationScope.CUSTOM -> {
+                if (cleanId.isEmpty()) true else notifiedAgentIds.any { it.equals(cleanId, ignoreCase = true) }
+            }
+        }
+    }
+}
 
 class PreferencesStore(
     private val dataStore: DataStore<Preferences>,
@@ -61,6 +84,10 @@ class PreferencesStore(
         val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
         val LAST_NOTIFIED_SIGNATURES = stringSetPreferencesKey("last_notified_signatures")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val NOTIFICATION_SCOPE = stringPreferencesKey("notification_scope")
+        val NOTIFIED_AGENT_IDS = stringSetPreferencesKey("notified_agent_ids")
+        val BACKGROUND_SYNC_MODE = stringPreferencesKey("background_sync_mode")
+        val SESSION_DRAFTS = stringSetPreferencesKey("session_drafts")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -96,6 +123,25 @@ class PreferencesStore(
             ?.let { raw -> ThemeMode.entries.firstOrNull { it.name == raw } }
             ?: ThemeMode.SYSTEM
 
+        val parsedNotifScope = prefs[Keys.NOTIFICATION_SCOPE]
+            ?.let { raw -> NotificationScope.entries.firstOrNull { it.name == raw } }
+            ?: NotificationScope.ALL
+
+        val parsedSyncMode = prefs[Keys.BACKGROUND_SYNC_MODE]
+            ?.let { raw -> BackgroundSyncMode.entries.firstOrNull { it.name == raw } }
+            ?: BackgroundSyncMode.QUIET
+
+        val parsedDrafts = prefs[Keys.SESSION_DRAFTS]
+            .orEmpty()
+            .mapNotNull { entry ->
+                val sep = entry.indexOf('=')
+                if (sep <= 0) return@mapNotNull null
+                val key = entry.substring(0, sep).trim()
+                val text = entry.substring(sep + 1)
+                if (key.isEmpty() || text.isBlank()) null else key to text
+            }
+            .toMap()
+
         val parsedNotifiedSigs = prefs[Keys.LAST_NOTIFIED_SIGNATURES]
             .orEmpty()
             .mapNotNull { entry ->
@@ -122,6 +168,10 @@ class PreferencesStore(
             sttEngineMode = parsedSttEngineMode,
             lastNotifiedSignatures = parsedNotifiedSigs,
             themeMode = parsedThemeMode,
+            notificationScope = parsedNotifScope,
+            notifiedAgentIds = prefs[Keys.NOTIFIED_AGENT_IDS] ?: emptySet(),
+            backgroundSyncMode = parsedSyncMode,
+            sessionDrafts = parsedDrafts,
         )
     }
 
@@ -250,6 +300,43 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun setNotificationScope(scope: NotificationScope) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.NOTIFICATION_SCOPE] = scope.name
+        }
+    }
+
+    suspend fun setNotifiedAgentIds(agentIds: Set<String>) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.NOTIFIED_AGENT_IDS] = agentIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
+    }
+
+    suspend fun setBackgroundSyncMode(mode: BackgroundSyncMode) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.BACKGROUND_SYNC_MODE] = mode.name
+        }
+    }
+
+    suspend fun saveSessionDraft(sessionKey: String, draft: String) {
+        val cleanKey = sessionKey.trim()
+        if (cleanKey.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val updated = prefs[Keys.SESSION_DRAFTS]
+                .orEmpty()
+                .filterNot { it.startsWith("$cleanKey=") }
+                .toMutableSet()
+            if (draft.isNotBlank()) {
+                updated.add("$cleanKey=${draft.take(4000)}")
+            }
+            prefs[Keys.SESSION_DRAFTS] = updated
         }
     }
 

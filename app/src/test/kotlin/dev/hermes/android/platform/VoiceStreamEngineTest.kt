@@ -341,9 +341,9 @@ class VoiceStreamEngineTest {
                 profile = "default",
                 useOnDeviceStt = true,
             )
-            awaitCondition { engine.state.value.amplitudeBars.size >= 2 && fakeInput.exhausted }
-            // Frame 1 emits immediately, then every WAVEFORM_FRAMES_PER_BAR (4) frames -> 2 calm bars for 5 frames
-            assertEquals(2, engine.state.value.amplitudeBars.size)
+            awaitCondition { engine.state.value.amplitudeBars.size >= 5 && fakeInput.exhausted }
+            // Fast 1-frame waveform sampling (WAVEFORM_FRAMES_PER_BAR = 1) -> 5 responsive bars for 5 frames
+            assertEquals(5, engine.state.value.amplitudeBars.size)
             assertTrue(engine.state.value.amplitudeBars.all { it in 0.08f..1f })
 
             val result = engine.stopListeningAndTranscribe()

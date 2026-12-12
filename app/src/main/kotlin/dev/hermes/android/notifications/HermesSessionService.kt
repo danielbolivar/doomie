@@ -128,11 +128,18 @@ class HermesSessionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        return NotificationCompat.Builder(this, NotificationChannels.CHANNEL_VOICE)
+        val channelId = if (isVoice) {
+            NotificationChannels.CHANNEL_VOICE
+        } else {
+            NotificationChannels.CHANNEL_SYNC
+        }
+        return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_tile_talk)
             .setContentTitle(title)
             .setContentText(body)
             .setOngoing(true)
+            .setSilent(!isVoice)
+            .setPriority(if (isVoice) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentPending)
             .addAction(0, "Stop", stopPending)

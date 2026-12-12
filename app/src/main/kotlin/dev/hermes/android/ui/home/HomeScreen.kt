@@ -4,10 +4,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -16,11 +18,14 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +41,9 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -47,9 +54,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -61,6 +71,8 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -80,26 +92,42 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hermes.android.core.model.AgentProfile
@@ -113,9 +141,11 @@ import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.ui.chat.BuddyShapeGrid
 import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
+import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintMotion
@@ -123,6 +153,10 @@ import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.tactilePress
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -135,6 +169,8 @@ fun HomeScreen(
     onOpenItem: (HomeListItem) -> Unit,
     onTogglePin: (String) -> Unit,
     onMarkAsRead: (String) -> Unit = {},
+    onToggleAgentMute: (String) -> Unit = {},
+    onRefreshCatalog: () -> Unit = {},
     onPinToHomeScreen: (HomeListItem) -> Unit = {},
     onCreateGroup: (name: String, memberIds: List<String>, context: String?) -> Unit = { _, _, _ -> },
     onCreateProject: (name: String, path: String?, profile: String?, description: String?) -> Unit = { _, _, _, _ -> },
@@ -144,22 +180,34 @@ fun HomeScreen(
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
-    var activeFilter by remember { mutableStateOf(HomeFilter.ALL) }
+    val coroutineScope = rememberCoroutineScope()
+    val filters = remember {
+        listOf(HomeFilter.ALL, HomeFilter.AGENTS, HomeFilter.GROUPS, HomeFilter.PROJECTS)
+    }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { filters.size })
+    val activeFilter = filters[pagerState.currentPage]
+    var lastHapticPage by remember { mutableIntStateOf(0) }
+    var isRefreshing by remember { mutableStateOf(false) }
+
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var searchScope by remember { mutableStateOf(HomeFilter.ALL) }
     var contextRowItem by remember { mutableStateOf<HomeListItem?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showCreateAgentSheet by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showCreateProjectSheet by remember { mutableStateOf(false) }
 
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage != lastHapticPage) {
+            lastHapticPage = pagerState.currentPage
+            MintHaptics.tick(view)
+        }
+    }
+
     BackHandler(enabled = searchOpen) {
         searchOpen = false
         searchQuery = ""
-    }
-
-    val visibleItems = remember(items, activeFilter, searchQuery) {
-        sortHomeItems(items = items, filter = activeFilter, query = searchQuery)
     }
 
     Box(
@@ -167,6 +215,7 @@ fun HomeScreen(
             .fillMaxSize()
             .background(colors.bg),
     ) {
+        if (!searchOpen) {
         Scaffold(
             containerColor = colors.bg,
             contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
@@ -200,8 +249,8 @@ fun HomeScreen(
                             IconButton(
                                 onClick = {
                                     MintHaptics.tap(view)
-                                    searchOpen = !searchOpen
-                                    if (!searchOpen) searchQuery = ""
+                                    searchScope = activeFilter
+                                    searchOpen = true
                                 },
                                 interactionSource = searchInteraction,
                                 modifier = Modifier
@@ -210,8 +259,8 @@ fun HomeScreen(
                                     .testTag("home_search_button"),
                             ) {
                                 Icon(
-                                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                                    contentDescription = if (searchOpen) "Close search" else "Search",
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search",
                                     tint = colors.ink,
                                     modifier = Modifier.size(21.dp),
                                 )
@@ -237,196 +286,205 @@ fun HomeScreen(
                             }
                         }
                     }
-
-                    if (searchOpen) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = {
-                                Text(
-                                    "Search",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.inkMuted,
-                                )
-                            },
-                            singleLine = true,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .defaultMinSize(minHeight = 46.dp)
-                                .testTag("home_search_field"),
-                            shape = CircleShape,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = colors.surface,
-                                unfocusedContainerColor = colors.surface,
-                                focusedBorderColor = Color.Transparent,
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedTextColor = colors.ink,
-                                unfocusedTextColor = colors.ink,
-                                cursorColor = colors.primary,
-                            ),
-                        )
-                    }
                 }
             },
         ) { innerPadding ->
-            LazyColumn(
+            HorizontalPager(
+                state = pagerState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
-            ) {
-                if (isOfflineBannerVisible) {
-                    item(key = "offline-banner") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clip(RoundedCornerShape(MintShapes.md))
-                                .background(colors.amberSurface)
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                .testTag("offline_banner"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WifiOff,
-                                contentDescription = null,
-                                tint = colors.amber,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Can't reach your server. Retrying…",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = colors.amber,
-                            )
-                        }
-                    }
+                    .padding(innerPadding)
+                    .testTag("home_pager"),
+                beyondViewportPageCount = 0,
+            ) { pageIndex ->
+                val pageFilter = filters[pageIndex]
+                val pageItems = remember(items, pageFilter) {
+                    sortHomeItems(items = items, filter = pageFilter, query = "")
                 }
 
-                if (activeFilter == HomeFilter.ALL && availableUpdate != null) {
-                    item(key = "update-row") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .clip(RoundedCornerShape(MintShapes.md))
-                                .background(colors.surface)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    onOpenUpdateSheet()
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        MintHaptics.tick(view)
+                        isRefreshing = true
+                        onRefreshCatalog()
+                        coroutineScope.launch {
+                            delay(650)
+                            isRefreshing = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 112.dp),
+                    ) {
+                        if (isOfflineBannerVisible) {
+                            item(key = "offline-banner-$pageIndex") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .clip(RoundedCornerShape(MintShapes.md))
+                                        .background(colors.amberSurface)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                        .testTag("offline_banner"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WifiOff,
+                                        contentDescription = null,
+                                        tint = colors.amber,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Can't reach your server. Retrying…",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.amber,
+                                    )
                                 }
-                                .padding(horizontal = 14.dp, vertical = 11.dp)
-                                .testTag("home_update_row"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = null,
-                                tint = colors.inkSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Version ${availableUpdate.versionTag} is ready",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.inkSecondary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Update",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.ink,
+                            }
+                        }
+
+                        if (pageFilter == HomeFilter.ALL && availableUpdate != null) {
+                            item(key = "update-row") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .clip(RoundedCornerShape(MintShapes.md))
+                                        .background(colors.surface)
+                                        .clickable {
+                                            MintHaptics.tap(view)
+                                            onOpenUpdateSheet()
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                                        .testTag("home_update_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Version ${availableUpdate.versionTag} is ready",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkSecondary,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "Update",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.ink,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (pageItems.isEmpty()) {
+                            item(key = "empty-$pageIndex") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 80.dp, horizontal = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    MidnightMintBuddy(
+                                        mood = BuddyMood.SLEEPING,
+                                        size = 76.dp,
+                                        showDisc = false,
+                                    )
+                                    Text(
+                                        text = "Nothing here yet.",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.ink,
+                                    )
+                                    Text(
+                                        text = "Your agents, groups, and projects will appear here.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                            }
+                        }
+
+                        itemsIndexed(pageItems, key = { _, item -> "${pageFilter.name}:${item.key}" }) { index, item ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 82.dp, end = 20.dp),
+                                    thickness = 0.75.dp,
+                                    color = colors.hairline,
+                                )
+                            }
+                            HomeChatRow(
+                                item = item,
+                                avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
+                                    agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                                } else {
+                                    null
+                                },
+                                offline = isOfflineBannerVisible,
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    onOpenItem(item)
+                                },
+                                onLongClick = {
+                                    MintHaptics.longPress(view)
+                                    contextRowItem = item
+                                },
+                                onTogglePin = { onTogglePin(item.key) },
+                                onMarkAsRead = { onMarkAsRead(item.key) },
+                                onToggleMute = if (item.kind == HomeItemKind.AGENT) {
+                                    { onToggleAgentMute(item.targetId) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
-                }
-
-                if (visibleItems.isEmpty()) {
-                    item(key = "empty") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 80.dp, horizontal = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            MidnightMintBuddy(
-                                mood = BuddyMood.SLEEPING,
-                                size = 76.dp,
-                                showDisc = false,
-                            )
-                            Text(
-                                text = if (searchQuery.isNotBlank()) {
-                                    "Nothing matches \"$searchQuery\"."
-                                } else {
-                                    "Nothing here yet."
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.ink,
-                            )
-                            Text(
-                                text = if (searchQuery.isNotBlank()) {
-                                    "Try clearing your search or switching tabs."
-                                } else {
-                                    "Your agents, groups, and projects will appear here."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.inkMuted,
-                            )
-                        }
-                    }
-                }
-
-                itemsIndexed(visibleItems, key = { _, item -> item.key }) { index, item ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 82.dp, end = 20.dp),
-                            thickness = 0.75.dp,
-                            color = colors.hairline,
-                        )
-                    }
-                    HomeChatRow(
-                        item = item,
-                        avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
-                            agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
-                        } else {
-                            null
-                        },
-                        offline = isOfflineBannerVisible,
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onOpenItem(item)
-                        },
-                        onLongClick = {
-                            MintHaptics.longPress(view)
-                            contextRowItem = item
-                        },
-                        onTogglePin = { onTogglePin(item.key) },
-                        onMarkAsRead = { onMarkAsRead(item.key) },
-                    )
                 }
             }
         }
 
-        // D5-D Plano Tinta centered floating morph dock (0 borders, flat matte surface, no heavy shadow)
+        // Subtle ink dissolve above floating dock
+        EdgeFadeOverlay(
+            color = colors.bg,
+            fromBottom = true,
+            height = 36.dp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 52.dp),
+        )
+
+        // D5-D Plano Tinta centered floating morph dock with thumb-scrubbing synced to HorizontalPager
         TintaMorphDock(
             activeFilter = activeFilter,
             onSelectFilter = { next ->
-                MintHaptics.tap(view)
-                activeFilter = next
+                val targetIndex = filters.indexOf(next).coerceAtLeast(0)
+                if (targetIndex != pagerState.currentPage) {
+                    MintHaptics.tap(view)
+                    coroutineScope.launch {
+                        pagerState.animateScrollToPage(targetIndex)
+                    }
+                }
+            },
+            onScrubFilter = { next ->
+                val targetIndex = filters.indexOf(next).coerceAtLeast(0)
+                if (targetIndex != pagerState.currentPage) {
+                    MintHaptics.tick(view)
+                    coroutineScope.launch {
+                        pagerState.scrollToPage(targetIndex)
+                    }
+                }
             },
             onAddClick = {
                 MintHaptics.tap(view)
@@ -437,6 +495,38 @@ fun HomeScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         )
+        }
+
+        // Focused Search Full-Canvas Overlay
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = fadeIn(tween(170)) + slideInVertically(tween(200)) { -it / 14 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 16 },
+        ) {
+            FocusedSearchOverlay(
+                items = items,
+                agents = agents,
+                query = searchQuery,
+                scope = searchScope,
+                offline = isOfflineBannerVisible,
+                onQueryChange = { searchQuery = it },
+                onScopeChange = {
+                    MintHaptics.tick(view)
+                    searchScope = it
+                },
+                onClose = {
+                    MintHaptics.tap(view)
+                    searchOpen = false
+                    searchQuery = ""
+                },
+                onOpenItem = { item ->
+                    MintHaptics.tap(view)
+                    searchOpen = false
+                    searchQuery = ""
+                    onOpenItem(item)
+                },
+            )
+        }
     }
 
     // "+" Add menu bottom sheet
@@ -699,6 +789,19 @@ fun HomeScreen(
                     },
                 )
 
+                if (selected.kind == HomeItemKind.AGENT) {
+                    ContextActionRow(
+                        icon = if (selected.isMuted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                        label = if (selected.isMuted) "Unmute notifications" else "Mute notifications",
+                        enabled = true,
+                        onClick = {
+                            MintHaptics.tick(view)
+                            onToggleAgentMute(selected.targetId)
+                            contextRowItem = null
+                        },
+                    )
+                }
+
                 if (canPinShortcuts) {
                     ContextActionRow(
                         icon = Icons.Rounded.AddToHomeScreen,
@@ -946,6 +1049,7 @@ fun HomeScreen(
 private fun TintaMorphDock(
     activeFilter: HomeFilter,
     onSelectFilter: (HomeFilter) -> Unit,
+    onScrubFilter: (HomeFilter) -> Unit = onSelectFilter,
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -958,6 +1062,7 @@ private fun TintaMorphDock(
             Triple(HomeFilter.PROJECTS, "Projects", Icons.Rounded.FolderOpen),
         )
     }
+    var tabsRowWidthPx by remember { mutableIntStateOf(1) }
 
     Row(
         modifier = modifier
@@ -974,55 +1079,78 @@ private fun TintaMorphDock(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        tabs.forEach { (filter, label, icon) ->
-            val selected = activeFilter == filter
-            val interaction = remember { MutableInteractionSource() }
-            val pillBg by animateColorAsState(
-                targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
-                animationSpec = tween(180),
-                label = "dock-tab-bg",
-            )
-            val contentTint by animateColorAsState(
-                targetValue = if (selected) colors.ink else colors.inkMuted,
-                animationSpec = tween(180),
-                label = "dock-tab-tint",
-            )
-            Row(
-                modifier = Modifier
-                    .height(40.dp)
-                    .defaultMinSize(minWidth = 40.dp)
-                    .tactilePress(interaction, 0.93f)
-                    .clip(CircleShape)
-                    .background(pillBg)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        onClick = { onSelectFilter(filter) },
+        Row(
+            modifier = Modifier
+                .onSizeChanged { tabsRowWidthPx = it.width.coerceAtLeast(1) }
+                .pointerInput(tabs) {
+                    var currentX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            currentX = offset.x
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            currentX = (currentX + dragAmount).coerceIn(0f, tabsRowWidthPx.toFloat())
+                            val idx = ((currentX / tabsRowWidthPx.toFloat()) * tabs.size)
+                                .toInt()
+                                .coerceIn(0, tabs.lastIndex)
+                            onScrubFilter(tabs[idx].first)
+                        },
                     )
-                    .padding(horizontal = if (selected) 13.dp else 10.dp)
-                    .semantics { contentDescription = label }
-                    .testTag("home_filter_${filter.name.lowercase()}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = contentTint,
-                    modifier = Modifier.size(19.dp),
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            tabs.forEach { (filter, label, icon) ->
+                val selected = activeFilter == filter
+                val interaction = remember { MutableInteractionSource() }
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "dock-tab-bg",
                 )
-                AnimatedVisibility(
-                    visible = selected,
-                    enter = fadeIn(tween(140)) + expandHorizontally(tween(180)),
-                    exit = fadeOut(tween(100)) + shrinkHorizontally(tween(140)),
+                val contentTint by animateColorAsState(
+                    targetValue = if (selected) colors.ink else colors.inkMuted,
+                    animationSpec = tween(180),
+                    label = "dock-tab-tint",
+                )
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .defaultMinSize(minWidth = 40.dp)
+                        .tactilePress(interaction, 0.93f)
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = { onSelectFilter(filter) },
+                        )
+                        .padding(horizontal = if (selected) 13.dp else 10.dp)
+                        .semantics { contentDescription = label }
+                        .testTag("home_filter_${filter.name.lowercase()}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.ink,
-                        maxLines = 1,
-                        modifier = Modifier.padding(start = 6.dp),
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = contentTint,
+                        modifier = Modifier.size(19.dp),
                     )
+                    AnimatedVisibility(
+                        visible = selected,
+                        enter = fadeIn(tween(140)) + expandHorizontally(tween(180)),
+                        exit = fadeOut(tween(100)) + shrinkHorizontally(tween(140)),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.ink,
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1272,18 +1400,23 @@ private fun HomeChatRow(
     item: HomeListItem,
     avatarDataUrl: String? = null,
     offline: Boolean,
+    highlightQuery: String = "",
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onTogglePin: () -> Unit,
     onMarkAsRead: () -> Unit,
+    onToggleMute: (() -> Unit)? = null,
 ) {
     val colors = Tinta.colors
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val isWorking = item.mood == BuddyMood.THINKING ||
         item.mood == BuddyMood.USING_TOOL ||
         item.mood == BuddyMood.SPEAKING
     val isHighlighted = item.unreadCount > 0 || item.hasPendingApproval
-    val isUntouched = item.timestampLabel.isBlank() && !isHighlighted && !isWorking
+    val isUntouched = item.timestampLabel.isBlank() && !isHighlighted && !isWorking && item.draftPreview == null
 
     val titleWeight = when {
         isHighlighted -> FontWeight.SemiBold
@@ -1294,156 +1427,651 @@ private fun HomeChatRow(
 
     val accessibleSummary = buildString {
         if (item.isPinned) append("Pinned. ")
+        if (item.isMuted) append("Muted. ")
         append(item.title).append(". ")
         if (item.hasPendingApproval) append("Needs your OK: ")
-        append(item.preview).append(". ")
+        if (item.draftPreview != null) append("Draft: ").append(item.draftPreview).append(". ")
+        else append(item.preview).append(". ")
         if (item.timestampLabel.isNotBlank()) append(item.timestampLabel)
     }
 
-    Row(
+    val thresholdPx = with(density) { 64.dp.toPx() }
+    val maxDragPx = with(density) { 96.dp.toPx() }
+    val offsetX = remember(item.key) { Animatable(0f) }
+    var rowWidthPx by remember { mutableIntStateOf(1000) }
+    var thresholdReached by remember { mutableStateOf(false) }
+    val leftActionIsRead = item.unreadCount > 0
+    val leftActionEnabled = leftActionIsRead || onToggleMute != null
+
+    val progress = (abs(offsetX.value) / thresholdPx).coerceIn(0f, 1.15f)
+    val iconScale by animateFloatAsState(
+        targetValue = if (abs(offsetX.value) >= thresholdPx) 1.18f else 0.75f + progress * 0.25f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        label = "swipe-icon-scale",
+    )
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = MintTouch.row)
-            .tactilePress(interaction, 0.985f)
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-            .semantics {
-                contentDescription = accessibleSummary
-                val actions = mutableListOf(
-                    CustomAccessibilityAction(if (item.isPinned) "Unpin" else "Pin to top") {
-                        onTogglePin()
-                        true
+            .onSizeChanged { rowWidthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(item.key, leftActionEnabled) {
+                var activeEdgeSwipe = false
+                detectHorizontalDragGestures(
+                    onDragStart = { start ->
+                        val frac = start.x / rowWidthPx.toFloat()
+                        activeEdgeSwipe = frac < 0.24f || (frac > 0.76f && leftActionEnabled)
+                        thresholdReached = false
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!activeEdgeSwipe) return@detectHorizontalDragGestures
+                        val proposed = offsetX.value + dragAmount
+                        val clamped = when {
+                            proposed > 0f -> proposed.coerceAtMost(maxDragPx)
+                            proposed < 0f && leftActionEnabled -> proposed.coerceAtLeast(-maxDragPx)
+                            else -> 0f
+                        }
+                        change.consume()
+                        coroutineScope.launch { offsetX.snapTo(clamped) }
+                        val passed = abs(clamped) >= thresholdPx
+                        if (passed && !thresholdReached) {
+                            thresholdReached = true
+                            MintHaptics.thresholdPop(view)
+                        } else if (!passed && thresholdReached) {
+                            thresholdReached = false
+                        }
+                    },
+                    onDragEnd = {
+                        if (activeEdgeSwipe) {
+                            val current = offsetX.value
+                            if (current >= thresholdPx) {
+                                onTogglePin()
+                            } else if (current <= -thresholdPx) {
+                                if (leftActionIsRead) onMarkAsRead() else onToggleMute?.invoke()
+                            }
+                            coroutineScope.launch {
+                                offsetX.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
+                        }
+                        activeEdgeSwipe = false
+                        thresholdReached = false
+                    },
+                    onDragCancel = {
+                        if (activeEdgeSwipe) {
+                            coroutineScope.launch {
+                                offsetX.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
+                        }
+                        activeEdgeSwipe = false
+                        thresholdReached = false
                     },
                 )
-                if (item.unreadCount > 0) {
-                    actions += CustomAccessibilityAction("Mark as read") {
-                        onMarkAsRead()
-                        true
+            },
+    ) {
+        // Magnetic reveal background underneath row
+        if (abs(offsetX.value) > 2f) {
+            val isRight = offsetX.value > 0f
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(colors.surface)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = if (isRight) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Icon(
+                    imageVector = when {
+                        isRight -> Icons.Rounded.PushPin
+                        leftActionIsRead -> Icons.Rounded.Check
+                        item.isMuted -> Icons.Rounded.NotificationsActive
+                        else -> Icons.Rounded.NotificationsOff
+                    },
+                    contentDescription = null,
+                    tint = if (abs(offsetX.value) >= thresholdPx) colors.ink else colors.inkMuted,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .scale(iconScale),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .fillMaxWidth()
+                .background(colors.bg)
+                .defaultMinSize(minHeight = MintTouch.row)
+                .tactilePress(interaction, 0.985f)
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .semantics {
+                    contentDescription = accessibleSummary
+                    val actions = mutableListOf(
+                        CustomAccessibilityAction(if (item.isPinned) "Unpin" else "Pin to top") {
+                            onTogglePin()
+                            true
+                        },
+                    )
+                    if (item.unreadCount > 0) {
+                        actions += CustomAccessibilityAction("Mark as read") {
+                            onMarkAsRead()
+                            true
+                        }
+                    }
+                    if (onToggleMute != null) {
+                        actions += CustomAccessibilityAction(
+                            if (item.isMuted) "Unmute notifications" else "Mute notifications",
+                        ) {
+                            onToggleMute()
+                            true
+                        }
+                    }
+                    customActions = actions
+                }
+                .padding(horizontal = 20.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HomeItemAvatar(
+                item = item,
+                offline = offline,
+                size = 48.dp,
+                avatarDataUrl = avatarDataUrl,
+            )
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (highlightQuery.isNotBlank()) {
+                        Text(
+                            text = highlightMatch(
+                                text = item.title,
+                                query = highlightQuery,
+                                highlightColor = colors.ink,
+                                baseColor = colors.inkSecondary,
+                            ),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.5.sp,
+                                fontWeight = titleWeight,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.5.sp,
+                                fontWeight = titleWeight,
+                            ),
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (item.isPinned || item.isMuted || item.timestampLabel.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (item.isMuted) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsOff,
+                                    contentDescription = "Muted",
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            if (item.isPinned) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "Pinned",
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            if (item.timestampLabel.isNotBlank()) {
+                                Text(
+                                    text = item.timestampLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
                     }
                 }
-                customActions = actions
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        when {
+                            item.hasPendingApproval -> {
+                                // Soft amber font ONLY — zero OK container badge, zero extra dots
+                                Text(
+                                    text = item.preview.ifBlank { "Waiting for your approval" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.amber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            item.draftPreview != null && highlightQuery.isBlank() -> {
+                                Text(
+                                    text = buildAnnotatedString {
+                                        withStyle(SpanStyle(color = colors.amber, fontWeight = FontWeight.Medium)) {
+                                            append("Draft: ")
+                                        }
+                                        withStyle(SpanStyle(color = colors.inkSecondary)) {
+                                            append(item.draftPreview)
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            isWorking -> {
+                                val label = when (item.mood) {
+                                    BuddyMood.SPEAKING -> "Writing…"
+                                    BuddyMood.USING_TOOL -> "Working…"
+                                    else -> "Thinking…"
+                                }
+                                QuietTypingPreview(label = label, tint = colors.inkSecondary)
+                            }
+
+                            highlightQuery.isNotBlank() -> {
+                                Text(
+                                    text = highlightMatch(
+                                        text = item.preview,
+                                        query = highlightQuery,
+                                        highlightColor = colors.ink,
+                                        baseColor = colors.inkMuted,
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            else -> {
+                                Text(
+                                    text = item.preview,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (item.unreadCount > 0) colors.inkSecondary else colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (item.unreadCount > 0 && !item.hasPendingApproval) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            RollingCounterText(
+                                text = item.unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = colors.onPrimary,
+                            )
+                        }
+                    }
+                }
             }
-            .padding(horizontal = 20.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        HomeItemAvatar(
-            item = item,
-            offline = offline,
-            size = 48.dp,
-            avatarDataUrl = avatarDataUrl,
+        }
+    }
+}
+
+@Composable
+private fun FocusedSearchOverlay(
+    items: List<HomeListItem>,
+    agents: List<AgentProfile>,
+    query: String,
+    scope: HomeFilter,
+    offline: Boolean,
+    onQueryChange: (String) -> Unit,
+    onScopeChange: (HomeFilter) -> Unit,
+    onClose: () -> Unit,
+    onOpenItem: (HomeListItem) -> Unit,
+) {
+    val colors = Tinta.colors
+    val focusRequester = remember { FocusRequester() }
+    val filtered = remember(items, scope, query) {
+        sortHomeItems(items = items, filter = scope, query = query)
+    }
+    val quickItems = remember(items) {
+        val pinned = items.filter { it.isPinned }
+        (pinned + items.filterNot { it.isPinned }).take(6)
+    }
+    val scopes = remember {
+        listOf(
+            HomeFilter.ALL to "All",
+            HomeFilter.AGENTS to "Agents",
+            HomeFilter.GROUPS to "Groups",
+            HomeFilter.PROJECTS to "Projects",
         )
+    }
 
-        Spacer(modifier = Modifier.width(14.dp))
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .windowInsetsPadding(
+                WindowInsets.statusBars.union(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                ),
+            )
+            .navigationBarsPadding()
+            .imePadding()
+            .testTag("focused_search_overlay"),
+    ) {
+        // Sleek focused search header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 15.5.sp,
-                        fontWeight = titleWeight,
-                    ),
-                    color = titleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(18.dp),
                 )
-                if (item.isPinned || item.timestampLabel.isNotBlank()) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (item.isPinned) {
-                            Icon(
-                                imageVector = Icons.Rounded.PushPin,
-                                contentDescription = "Pinned",
-                                tint = colors.inkMuted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                        if (item.timestampLabel.isNotBlank()) {
-                            Text(
-                                text = item.timestampLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.inkMuted,
-                            )
-                        }
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search agents, groups, projects…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                        cursorBrush = SolidColor(colors.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .testTag("home_search_field"),
+                    )
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    when {
-                        item.hasPendingApproval -> {
-                            // Soft amber font ONLY — zero OK container badge, zero extra dots
-                            Text(
-                                text = item.preview.ifBlank { "Waiting for your approval" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.amber,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        isWorking -> {
-                            val label = when (item.mood) {
-                                BuddyMood.SPEAKING -> "Writing…"
-                                BuddyMood.USING_TOOL -> "Working…"
-                                else -> "Thinking…"
-                            }
-                            QuietTypingPreview(label = label, tint = colors.inkSecondary)
-                        }
-
-                        else -> {
-                            Text(
-                                text = item.preview,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (item.unreadCount > 0) colors.inkSecondary else colors.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-
-                if (item.unreadCount > 0 && !item.hasPendingApproval) {
-                    Spacer(modifier = Modifier.width(10.dp))
+                if (query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                            .size(22.dp)
                             .clip(CircleShape)
-                            .background(colors.primary)
-                            .padding(horizontal = 6.dp),
+                            .background(colors.surfaceElevated)
+                            .clickable { onQueryChange("") }
+                            .testTag("search_clear_button"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = item.unreadCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = colors.onPrimary,
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(13.dp),
                         )
                     }
                 }
             }
+            Text(
+                text = "Cancel",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                color = colors.inkSecondary,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .testTag("search_cancel_button"),
+            )
+        }
+
+        // Scope chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            scopes.forEach { (filter, label) ->
+                val selected = scope == filter
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) colors.primary else colors.surface)
+                        .clickable { onScopeChange(filter) }
+                        .padding(horizontal = 14.dp)
+                        .testTag("search_scope_${filter.name.lowercase()}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (selected) colors.onPrimary else colors.inkSecondary,
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        if (query.isBlank()) {
+            // Clean empty-query quick access state
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (quickItems.isNotEmpty()) {
+                    Text(
+                        text = "Quick jump",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.6.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkMuted,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        quickItems.forEach { item ->
+                            val interaction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .tactilePress(interaction, 0.94f)
+                                    .clip(CircleShape)
+                                    .background(colors.surface)
+                                    .clickable(interactionSource = interaction, indication = null) {
+                                        onOpenItem(item)
+                                    }
+                                    .padding(start = 8.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HomeItemAvatar(
+                                    item = item,
+                                    offline = offline,
+                                    size = 26.dp,
+                                    avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
+                                        agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                                    } else {
+                                        null
+                                    },
+                                )
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Type a name, topic, or message snippet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+        } else if (filtered.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 72.dp, horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MidnightMintBuddy(
+                    mood = BuddyMood.SLEEPING,
+                    size = 64.dp,
+                    showDisc = false,
+                )
+                Text(
+                    text = "No matches for \"$query\"",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+                Text(
+                    text = "Try a different keyword or switch scope above.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkMuted,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                itemsIndexed(filtered, key = { _, item -> "search:${item.key}" }) { index, item ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 82.dp, end = 20.dp),
+                            thickness = 0.75.dp,
+                            color = colors.hairline,
+                        )
+                    }
+                    HomeChatRow(
+                        item = item,
+                        avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
+                            agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                        } else {
+                            null
+                        },
+                        offline = offline,
+                        highlightQuery = query,
+                        onClick = { onOpenItem(item) },
+                        onLongClick = {},
+                        onTogglePin = {},
+                        onMarkAsRead = {},
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun highlightMatch(
+    text: String,
+    query: String,
+    highlightColor: Color,
+    baseColor: Color,
+): AnnotatedString {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty()) {
+        return buildAnnotatedString {
+            withStyle(SpanStyle(color = baseColor)) { append(text) }
+        }
+    }
+    return buildAnnotatedString {
+        var cursor = 0
+        val lowerText = text.lowercase()
+        val lowerQuery = cleanQuery.lowercase()
+        while (cursor < text.length) {
+            val matchIndex = lowerText.indexOf(lowerQuery, startIndex = cursor)
+            if (matchIndex < 0) {
+                withStyle(SpanStyle(color = baseColor)) { append(text.substring(cursor)) }
+                break
+            }
+            if (matchIndex > cursor) {
+                withStyle(SpanStyle(color = baseColor)) { append(text.substring(cursor, matchIndex)) }
+            }
+            withStyle(SpanStyle(color = highlightColor, fontWeight = FontWeight.SemiBold)) {
+                append(text.substring(matchIndex, matchIndex + cleanQuery.length))
+            }
+            cursor = matchIndex + cleanQuery.length
         }
     }
 }

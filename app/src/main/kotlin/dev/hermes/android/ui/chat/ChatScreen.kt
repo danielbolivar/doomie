@@ -2,22 +2,41 @@ package dev.hermes.android.ui.chat
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +56,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -58,10 +78,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -69,8 +93,11 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
@@ -90,7 +117,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -102,30 +131,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import dev.hermes.android.audio.VoiceEngineState
+import dev.hermes.android.audio.VoiceNotePlaybackState
 import dev.hermes.android.audio.VoicePhase
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
@@ -145,12 +188,15 @@ import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptRequest
 import dev.hermes.android.core.model.ToolStep
+import dev.hermes.android.core.model.VoiceNoteData
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AudioWaveformBar
+import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RichMarkdown
+import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.components.rememberCoilImageModel
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
@@ -166,8 +212,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     session: ChatSession,
@@ -198,7 +245,17 @@ fun ChatScreen(
     voiceState: VoiceEngineState = VoiceEngineState(),
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
+    onSendVoiceNote: (() -> Unit)? = null,
     onCancelDictation: () -> Unit = {},
+    voicePlaybackState: VoiceNotePlaybackState = VoiceNotePlaybackState(),
+    onToggleVoiceNotePlay: (messageId: String, audioPath: String) -> Unit = { _, _ -> },
+    onSeekVoiceNote: (messageId: String, audioPath: String, fraction: Float) -> Unit = { _, _, _ -> },
+    onCycleVoiceNoteSpeed: () -> Unit = {},
+    initialDraft: String = "",
+    onDraftChanged: (String) -> Unit = {},
+    savedScrollPosition: Pair<Int, Int>? = null,
+    onSaveScrollPosition: (index: Int, offset: Int) -> Unit = { _, _ -> },
+    isReconnecting: Boolean = false,
     agentSessions: List<AgentSessionSummary> = emptyList(),
     isLoadingAgentSessions: Boolean = false,
     onLoadAgentSessions: () -> Unit = {},
@@ -208,30 +265,129 @@ fun ChatScreen(
     val view = LocalView.current
     val colors = Tinta.colors
     val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf("") }
+    val density = LocalDensity.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+
+    var draft by remember(session.id) { mutableStateOf(initialDraft) }
     val trackedMentions = remember(session.id) { mutableStateListOf<String>() }
-    val listState = rememberLazyListState()
+
+    // Zero-jump smart scroll: restore saved scroll position, or start flush at bottom for long chats
+    val initialTotalCount = session.messages.size +
+        (if (session.pendingApproval != null) 1 else 0) +
+        (if (session.pendingClarify != null) 1 else 0)
+    val initialScrollIdx = remember(session.id) {
+        when {
+            savedScrollPosition != null ->
+                savedScrollPosition.first.coerceIn(0, (initialTotalCount - 1).coerceAtLeast(0))
+            session.pendingApproval != null || session.pendingClarify != null || initialTotalCount > 6 ->
+                (initialTotalCount - 1).coerceAtLeast(0)
+            else -> 0
+        }
+    }
+    val initialScrollOffset = remember(session.id) {
+        if (savedScrollPosition != null) savedScrollPosition.second else 0
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollIdx,
+        initialFirstVisibleItemScrollOffset = initialScrollOffset,
+    )
 
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGroupManageSheet by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
     var showSessionsSheet by remember { mutableStateOf(false) }
     var isDictating by remember { mutableStateOf(false) }
+    var isVoiceLocked by remember { mutableStateOf(true) }
     var dictationSeconds by remember { mutableIntStateOf(0) }
+    var actionPillMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var quotedMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
+    var fullscreenImageModel by remember { mutableStateOf<String?>(null) }
+    var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
+    var forceScrollNextUpdate by remember(session.id) { mutableStateOf(false) }
+
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total <= 1) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+
+    LaunchedEffect(isNearBottom) {
+        if (isNearBottom) {
+            unreadWhileScrolledUp = 0
+        }
+    }
+
+    // Persist scroll position when scrolling settles & on leave
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) {
+            onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        }
+    }
+    DisposableEffect(session.id) {
+        onDispose {
+            onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        }
+    }
+
+    // Swipe-down to smoothly dismiss keyboard
+    val dismissKeyboardConnection = remember(keyboardController) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 22f) {
+                    keyboardController?.hide()
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
             isDictating = true
+            isVoiceLocked = true
             dictationSeconds = 0
+            MintHaptics.voiceStart(view)
             onStartDictation()
+        }
+    }
+
+    fun finishOrSendVoice() {
+        if (onSendVoiceNote != null) {
+            MintHaptics.voiceSend(view)
+            isDictating = false
+            isVoiceLocked = true
+            dictationSeconds = 0
+            forceScrollNextUpdate = true
+            onSendVoiceNote()
+        } else {
+            MintHaptics.confirm(view)
+            onFinishDictation { transcript ->
+                val cleanTranscript = transcript.trim()
+                if (cleanTranscript.isNotEmpty()) {
+                    val nextDraft = if (draft.isBlank()) cleanTranscript else "${draft.trimEnd()} $cleanTranscript"
+                    draft = nextDraft
+                    onDraftChanged(nextDraft)
+                }
+                isDictating = false
+                isVoiceLocked = true
+                dictationSeconds = 0
+            }
         }
     }
 
     LaunchedEffect(isDictating, voiceState.phase) {
         if (isDictating && voiceState.phase == VoicePhase.ERROR) {
             isDictating = false
+            isVoiceLocked = true
             return@LaunchedEffect
         }
         if (isDictating && voiceState.phase != VoicePhase.TRANSCRIBING) {
@@ -247,6 +403,14 @@ fun ChatScreen(
             if (isDictating) {
                 onCancelDictation()
             }
+        }
+    }
+
+    BackHandler(enabled = fullscreenImageModel != null || actionPillMessage != null) {
+        if (fullscreenImageModel != null) {
+            fullscreenImageModel = null
+        } else {
+            actionPillMessage = null
         }
     }
 
@@ -294,6 +458,7 @@ fun ChatScreen(
         }
     }
 
+    var previousTotalItems by remember(session.id) { mutableIntStateOf(initialTotalCount) }
     LaunchedEffect(
         session.messages.size,
         session.pendingApproval?.requestId,
@@ -302,8 +467,15 @@ fun ChatScreen(
         val total = session.messages.size +
             (if (session.pendingApproval != null) 1 else 0) +
             (if (session.pendingClarify != null) 1 else 0)
-        if (total > 0) {
-            listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+        val delta = total - previousTotalItems
+        previousTotalItems = total
+        if (total > 0 && (delta > 0 || forceScrollNextUpdate)) {
+            if (isNearBottom || forceScrollNextUpdate) {
+                forceScrollNextUpdate = false
+                listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+            } else if (delta > 0) {
+                unreadWhileScrolledUp += delta
+            }
         }
     }
 
@@ -311,17 +483,22 @@ fun ChatScreen(
     val agentAccent = Color(activeAgent?.accentHex ?: 0xFF46DCA8)
     val activeAgentShape = activeAgent?.buddyShape ?: BuddyShape.defaultFor(session.agentProfileId)
     val effectiveMood = when {
+        isDictating -> BuddyMood.LISTENING
         session.pendingApproval != null || session.pendingClarify != null || session.pendingSensitivePrompt != null ->
             BuddyMood.WAITING_APPROVAL
         else -> session.activeMood
     }
-    val isHeaderWorking = effectiveMood == BuddyMood.THINKING ||
+    val isHeaderWorking = isReconnecting ||
+        isDictating ||
+        effectiveMood == BuddyMood.THINKING ||
         effectiveMood == BuddyMood.USING_TOOL ||
         effectiveMood == BuddyMood.SPEAKING ||
         session.isStreaming ||
         !session.activeToolLabel.isNullOrBlank()
 
     val statusText = when {
+        isDictating -> "Listening…"
+        isReconnecting -> "Reconnecting…"
         session.pendingApproval != null || session.pendingClarify != null || session.pendingSensitivePrompt != null ->
             "Needs your OK"
         !session.activeToolLabel.isNullOrBlank() -> "Using ${session.activeToolLabel}…"
@@ -357,11 +534,13 @@ fun ChatScreen(
             if (draft.isEmpty() || draft.endsWith(" ")) draft else "$draft "
         }
         draft = "$prefix@${member.displayName} "
+        onDraftChanged(draft)
         if (member.agentId !in trackedMentions) {
             trackedMentions.add(member.agentId)
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = colors.bg,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
@@ -431,6 +610,7 @@ fun ChatScreen(
                                 buddyShape = activeAgentShape,
                                 animationSeed = activeAgent?.id ?: session.agentProfileId,
                                 showDisc = false,
+                                micAmplitude = if (isDictating) voiceState.micRms else 0f,
                             )
                             HomeItemKind.GROUP -> {
                                 val firstMember = session.groupMembers.getOrNull(0)
@@ -627,6 +807,62 @@ fun ChatScreen(
                     }
                 }
 
+                // Quoted message reply bar above composer
+                AnimatedVisibility(visible = quotedMessage != null) {
+                    val quoted = quotedMessage
+                    if (quoted != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(MintShapes.md))
+                                .background(colors.surface)
+                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                                .testTag("quote_reply_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .height(26.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.ink),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (quoted.author == MessageAuthor.USER) "Replying to yourself" else "Replying to ${quoted.senderName.ifBlank { session.title }}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = quoted.text.ifBlank { "Voice note" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    quotedMessage = null
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear quote",
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Staged attachments strip
                 if (session.stagedAttachments.isNotEmpty()) {
                     Row(
@@ -648,7 +884,29 @@ fun ChatScreen(
                     }
                 }
 
-                // Unified Single-Pill Composer (C1 — inline Stop replaces Mic/Send while streaming)
+                // Hold-gesture hint strip when holding mic before lock
+                AnimatedVisibility(visible = isDictating && !isVoiceLocked) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "← Slide left to cancel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                        )
+                        Text(
+                            text = "↑ Slide up to lock",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                }
+
+                // Unified Single-Pill Composer (C1 — Telegram/WhatsApp voice notes + inline Stop while streaming)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -656,6 +914,16 @@ fun ChatScreen(
                 ) {
                     if (isDictating) {
                         val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
+                        val pulseTransition = rememberInfiniteTransition(label = "rec-dot-pulse")
+                        val recDotAlpha by pulseTransition.animateFloat(
+                            initialValue = 1f,
+                            targetValue = 0.25f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(650, easing = LinearEasing),
+                                repeatMode = RepeatMode.Reverse,
+                            ),
+                            label = "rec-dot-alpha",
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -677,6 +945,7 @@ fun ChatScreen(
                                     .clickable(interactionSource = cancelInteraction, indication = null) {
                                         MintHaptics.reject(view)
                                         isDictating = false
+                                        isVoiceLocked = true
                                         dictationSeconds = 0
                                         onCancelDictation()
                                     }
@@ -714,22 +983,29 @@ fun ChatScreen(
                                     )
                                 }
                             } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEF4444).copy(alpha = recDotAlpha)),
+                                )
+                                RollingCounterText(
+                                    text = timerLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.ink,
+                                )
                                 AudioWaveformBar(
                                     amplitudes = voiceState.amplitudeBars,
-                                    barCount = 26,
+                                    barCount = 42,
                                     barColor = colors.ink,
-                                    inactiveColor = colors.inkMuted.copy(alpha = 0.34f),
-                                    height = 32.dp,
+                                    inactiveColor = colors.inkMuted.copy(alpha = 0.28f),
+                                    height = 30.dp,
                                     isActive = true,
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("dictation_waveform"),
-                                )
-                                Text(
-                                    text = timerLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted,
-                                    maxLines = 1,
                                 )
                             }
 
@@ -745,26 +1021,14 @@ fun ChatScreen(
                                         interactionSource = doneInteraction,
                                         indication = null,
                                     ) {
-                                        MintHaptics.confirm(view)
-                                        onFinishDictation { transcript ->
-                                            val cleanTranscript = transcript.trim()
-                                            if (cleanTranscript.isNotEmpty()) {
-                                                draft = if (draft.isBlank()) {
-                                                    cleanTranscript
-                                                } else {
-                                                    "${draft.trimEnd()} $cleanTranscript"
-                                                }
-                                            }
-                                            isDictating = false
-                                            dictationSeconds = 0
-                                        }
+                                        finishOrSendVoice()
                                     }
                                     .testTag("dictation_done_button"),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Finish dictation",
+                                    imageVector = if (onSendVoiceNote != null) Icons.Rounded.ArrowUpward else Icons.Rounded.Check,
+                                    contentDescription = if (onSendVoiceNote != null) "Send voice note" else "Finish dictation",
                                     tint = colors.onPrimary,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -822,7 +1086,10 @@ fun ChatScreen(
                                 }
                                 BasicTextField(
                                     value = draft,
-                                    onValueChange = { draft = it },
+                                    onValueChange = {
+                                        draft = it
+                                        onDraftChanged(it)
+                                    },
                                     maxLines = 4,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = colors.ink,
@@ -847,8 +1114,10 @@ fun ChatScreen(
                                             .background(colors.primary)
                                             .clickable(interactionSource = steerInteraction, indication = null) {
                                                 MintHaptics.tick(view)
+                                                forceScrollNextUpdate = true
                                                 onSteer(draft)
                                                 draft = ""
+                                                onDraftChanged("")
                                                 trackedMentions.clear()
                                             }
                                             .padding(horizontal = 14.dp)
@@ -898,8 +1167,19 @@ fun ChatScreen(
                                             .clickable(interactionSource = sendInteraction, indication = null) {
                                                 MintHaptics.tap(view)
                                                 val resolvedMentions = resolveGroupMentions(draft, session.groupMembers)
-                                                onSendMessage(draft, resolvedMentions)
+                                                val quotePrefix = quotedMessage?.text?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+                                                    ?.let { "> $it\n\n" }
+                                                    .orEmpty()
+                                                val payload = if (quotePrefix.isNotEmpty() && draft.isNotBlank()) {
+                                                    "$quotePrefix${draft.trim()}"
+                                                } else {
+                                                    draft
+                                                }
+                                                forceScrollNextUpdate = true
+                                                onSendMessage(payload, resolvedMentions)
                                                 draft = ""
+                                                onDraftChanged("")
+                                                quotedMessage = null
                                                 trackedMentions.clear()
                                             }
                                             .testTag("send_button"),
@@ -916,23 +1196,100 @@ fun ChatScreen(
 
                                 else -> {
                                     val micInteraction = remember { MutableInteractionSource() }
+                                    val cancelDragPx = with(density) { 88.dp.toPx() }
+                                    val lockDragPx = with(density) { 56.dp.toPx() }
                                     Box(
                                         modifier = Modifier
                                             .size(40.dp)
                                             .tactilePress(micInteraction, 0.90f)
                                             .clip(CircleShape)
-                                            .clickable(interactionSource = micInteraction, indication = null) {
-                                                MintHaptics.tap(view)
-                                                val hasMic = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.RECORD_AUDIO,
-                                                ) == PackageManager.PERMISSION_GRANTED
-                                                if (hasMic) {
-                                                    isDictating = true
-                                                    dictationSeconds = 0
-                                                    onStartDictation()
-                                                } else {
-                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            .pointerInput(Unit) {
+                                                awaitEachGesture {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    val startTime = System.currentTimeMillis()
+                                                    val startPos = down.position
+                                                    val hasMic = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.RECORD_AUDIO,
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (!hasMic) {
+                                                        // Let click/release launch permission
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            if (event.changes.all { !it.pressed }) break
+                                                        }
+                                                        MintHaptics.tap(view)
+                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                        return@awaitEachGesture
+                                                    }
+                                                    var holdStarted = false
+                                                    var cancelled = false
+                                                    var locked = false
+                                                    while (true) {
+                                                        val event = awaitPointerEvent()
+                                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                                            ?: event.changes.firstOrNull()
+                                                            ?: break
+                                                        val elapsed = System.currentTimeMillis() - startTime
+                                                        if (!holdStarted && elapsed >= 180L && change.pressed) {
+                                                            holdStarted = true
+                                                            isDictating = true
+                                                            isVoiceLocked = false
+                                                            dictationSeconds = 0
+                                                            MintHaptics.voiceStart(view)
+                                                            onStartDictation()
+                                                        }
+                                                        if (holdStarted && change.pressed) {
+                                                            val dx = change.position.x - startPos.x
+                                                            val dy = change.position.y - startPos.y
+                                                            if (dx < -cancelDragPx) {
+                                                                cancelled = true
+                                                                isDictating = false
+                                                                isVoiceLocked = true
+                                                                dictationSeconds = 0
+                                                                MintHaptics.reject(view)
+                                                                onCancelDictation()
+                                                                break
+                                                            }
+                                                            if (dy < -lockDragPx && !locked) {
+                                                                locked = true
+                                                                isVoiceLocked = true
+                                                                MintHaptics.thresholdPop(view)
+                                                            }
+                                                        }
+                                                        if (!change.pressed) {
+                                                            if (!holdStarted) {
+                                                                // Quick tap -> hands-free locked voice recording
+                                                                isDictating = true
+                                                                isVoiceLocked = true
+                                                                dictationSeconds = 0
+                                                                MintHaptics.voiceStart(view)
+                                                                onStartDictation()
+                                                            } else if (!cancelled && !locked) {
+                                                                // Released hold -> instant send!
+                                                                finishOrSendVoice()
+                                                            }
+                                                            break
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .semantics {
+                                                onClick(label = "Dictate message") {
+                                                    val hasMic = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.RECORD_AUDIO,
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (hasMic) {
+                                                        isDictating = true
+                                                        isVoiceLocked = true
+                                                        dictationSeconds = 0
+                                                        MintHaptics.voiceStart(view)
+                                                        onStartDictation()
+                                                    } else {
+                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    }
+                                                    true
                                                 }
                                             }
                                             .testTag("composer_mic_button"),
@@ -953,208 +1310,415 @@ fun ChatScreen(
             }
         },
     ) { innerPadding ->
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (session.messages.isEmpty() && session.pendingApproval == null && session.pendingClarify == null) {
-                item(key = "empty-chat") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 64.dp, horizontal = 20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        when (session.kind) {
-                            HomeItemKind.AGENT -> AgentAvatar(
-                                mood = BuddyMood.IDLE,
-                                size = 112.dp,
-                                accentColor = agentAccent,
-                                avatarDataUrl = activeAgent?.avatarDataUrl,
-                                buddyShape = activeAgentShape,
-                                animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                showDisc = false,
-                            )
-                            HomeItemKind.GROUP -> {
-                                val firstMember = session.groupMembers.getOrNull(0)
-                                val secondMember = session.groupMembers.getOrNull(1)
-                                val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
-                                val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
-                                GroupDuoBuddy(
-                                    primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
-                                    secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
-                                    size = 104.dp,
-                                    primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
-                                    secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
-                                    animationSeed = session.groupId ?: session.targetId,
-                                )
-                            }
-                            HomeItemKind.PROJECT -> ProjectBuddyBadge(
-                                accentColor = agentAccent,
-                                size = 88.dp,
-                                buddyShape = activeAgentShape,
-                                animationSeed = session.projectId ?: session.targetId,
-                            )
-                        }
-                        Text(
-                            text = session.title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = colors.ink,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            text = "Write a message, or tap the mic to record a voice note.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkMuted,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-
-            itemsIndexed(session.messages, key = { _, msg -> msg.id }) { index, msg ->
-                val prev = session.messages.getOrNull(index - 1)
-                val currentSpeakerKey = msg.senderId.ifBlank { msg.senderName.ifBlank { session.agentProfileId } }
-                val prevSpeakerKey = prev?.let { it.senderId.ifBlank { it.senderName.ifBlank { session.agentProfileId } } }
-                val isFirstInAgentRun = msg.author == MessageAuthor.AGENT && (
-                    prev == null ||
-                        prev.author != MessageAuthor.AGENT ||
-                        (session.kind == HomeItemKind.GROUP && currentSpeakerKey != prevSpeakerKey)
-                )
-
-                val matchedMember = session.groupMembers.firstOrNull {
-                    it.agentId.equals(msg.senderId, ignoreCase = true) ||
-                        it.displayName.equals(msg.senderName, ignoreCase = true)
-                }
-                val matchedAgent = allAgents.firstOrNull {
-                    it.id.equals(msg.senderId, ignoreCase = true) ||
-                        it.displayName.equals(msg.senderName, ignoreCase = true)
-                }
-                val speakerColor = Color(
-                    matchedMember?.accentHex
-                        ?: matchedAgent?.accentHex
-                        ?: msg.senderAccentHex,
-                )
-                val speakerName = msg.senderName.ifBlank {
-                    matchedMember?.displayName
-                        ?: matchedAgent?.displayName
-                        ?: session.title
-                }
-
-                val speakerShape = matchedAgent?.buddyShape
-                    ?: matchedMember?.buddyShape
-                    ?: activeAgentShape
-                val speakerAvatarDataUrl = matchedAgent?.avatarDataUrl
-                    ?: if (session.kind != HomeItemKind.GROUP) activeAgent?.avatarDataUrl else null
-                val speakerSeed = matchedAgent?.id
-                    ?: matchedMember?.agentId
-                    ?: currentSpeakerKey
-
-                ChatMessageRow(
-                    message = msg,
-                    showTurnHeader = isFirstInAgentRun,
-                    isGroupChat = session.kind == HomeItemKind.GROUP,
-                    speakerName = speakerName,
-                    speakerColor = speakerColor,
-                    speakerShape = speakerShape,
-                    speakerAvatarDataUrl = speakerAvatarDataUrl,
-                    speakerAnimationSeed = speakerSeed,
-                    activeToolLabel = if (msg.isStreaming) session.activeToolLabel else null,
-                )
-            }
-
-            val lastMsg = session.messages.lastOrNull()
-            val showStandaloneThinking = session.isStreaming &&
-                session.pendingApproval == null &&
-                session.pendingClarify == null &&
-                (lastMsg == null || lastMsg.author != MessageAuthor.AGENT)
-            if (showStandaloneThinking) {
-                item(key = "streaming-thinking") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("streaming_thinking_indicator"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(dismissKeyboardConnection),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (session.messages.isEmpty() && session.pendingApproval == null && session.pendingClarify == null) {
+                    item(key = "empty-chat") {
+                        val hopOffset = remember { Animatable(0f) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 64.dp, horizontal = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AgentAvatar(
-                                mood = BuddyMood.THINKING,
-                                size = 24.dp,
-                                accentColor = agentAccent,
-                                avatarDataUrl = activeAgent?.avatarDataUrl,
-                                buddyShape = activeAgentShape,
-                                animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                showDisc = false,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(0, hopOffset.value.roundToInt()) }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) {
+                                        MintHaptics.tap(view)
+                                        scope.launch {
+                                            hopOffset.animateTo(-44f, tween(110))
+                                            hopOffset.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMediumLow),
+                                            )
+                                        }
+                                    }
+                                    .testTag("empty_chat_buddy"),
+                            ) {
+                                when (session.kind) {
+                                    HomeItemKind.AGENT -> AgentAvatar(
+                                        mood = BuddyMood.IDLE,
+                                        size = 112.dp,
+                                        accentColor = agentAccent,
+                                        avatarDataUrl = activeAgent?.avatarDataUrl,
+                                        buddyShape = activeAgentShape,
+                                        animationSeed = activeAgent?.id ?: session.agentProfileId,
+                                        showDisc = false,
+                                    )
+                                    HomeItemKind.GROUP -> {
+                                        val firstMember = session.groupMembers.getOrNull(0)
+                                        val secondMember = session.groupMembers.getOrNull(1)
+                                        val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
+                                        val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
+                                        GroupDuoBuddy(
+                                            primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
+                                            secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
+                                            size = 104.dp,
+                                            primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
+                                            secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
+                                            animationSeed = session.groupId ?: session.targetId,
+                                        )
+                                    }
+                                    HomeItemKind.PROJECT -> ProjectBuddyBadge(
+                                        accentColor = agentAccent,
+                                        size = 88.dp,
+                                        buddyShape = activeAgentShape,
+                                        animationSeed = session.projectId ?: session.targetId,
+                                    )
+                                }
+                            }
                             Text(
                                 text = session.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.inkSecondary,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.ink,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = "Write a message, or tap & hold the mic for a voice note.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkMuted,
+                                textAlign = TextAlign.Center,
                             )
                         }
-                        C1ThinkingInline(
-                            label = session.activeToolLabel?.let { "Using $it…" } ?: "Thinking…",
+                    }
+                }
+
+                itemsIndexed(session.messages, key = { _, msg -> msg.id }) { index, msg ->
+                    val prev = session.messages.getOrNull(index - 1)
+                    val currentDay = extractDayDividerLabel(msg.timestampLabel)
+                    val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel) }
+                    val showDayDivider = currentDay != null && (prev == null || (prevDay != null && prevDay != currentDay))
+
+                    val currentSpeakerKey = msg.senderId.ifBlank { msg.senderName.ifBlank { session.agentProfileId } }
+                    val prevSpeakerKey = prev?.let { it.senderId.ifBlank { it.senderName.ifBlank { session.agentProfileId } } }
+                    val isFirstInAgentRun = msg.author == MessageAuthor.AGENT && (
+                        prev == null ||
+                            prev.author != MessageAuthor.AGENT ||
+                            showDayDivider ||
+                            (session.kind == HomeItemKind.GROUP && currentSpeakerKey != prevSpeakerKey)
+                    )
+
+                    val matchedMember = session.groupMembers.firstOrNull {
+                        it.agentId.equals(msg.senderId, ignoreCase = true) ||
+                            it.displayName.equals(msg.senderName, ignoreCase = true)
+                    }
+                    val matchedAgent = allAgents.firstOrNull {
+                        it.id.equals(msg.senderId, ignoreCase = true) ||
+                            it.displayName.equals(msg.senderName, ignoreCase = true)
+                    }
+                    val speakerColor = Color(
+                        matchedMember?.accentHex
+                            ?: matchedAgent?.accentHex
+                            ?: msg.senderAccentHex,
+                    )
+                    val speakerName = msg.senderName.ifBlank {
+                        matchedMember?.displayName
+                            ?: matchedAgent?.displayName
+                            ?: session.title
+                    }
+
+                    val speakerShape = matchedAgent?.buddyShape
+                        ?: matchedMember?.buddyShape
+                        ?: activeAgentShape
+                    val speakerAvatarDataUrl = matchedAgent?.avatarDataUrl
+                        ?: if (session.kind != HomeItemKind.GROUP) activeAgent?.avatarDataUrl else null
+                    val speakerSeed = matchedAgent?.id
+                        ?: matchedMember?.agentId
+                        ?: currentSpeakerKey
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (showDayDivider && currentDay != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = currentDay,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.3.sp,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        ChatMessageRow(
+                            message = msg,
+                            showTurnHeader = isFirstInAgentRun,
+                            isGroupChat = session.kind == HomeItemKind.GROUP,
+                            speakerName = speakerName,
+                            speakerColor = speakerColor,
+                            speakerShape = speakerShape,
+                            speakerAvatarDataUrl = speakerAvatarDataUrl,
+                            speakerAnimationSeed = speakerSeed,
+                            activeToolLabel = if (msg.isStreaming) session.activeToolLabel else null,
+                            voicePlaybackState = voicePlaybackState,
+                            onToggleVoiceNotePlay = onToggleVoiceNotePlay,
+                            onSeekVoiceNote = onSeekVoiceNote,
+                            onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
+                            onLongPressMessage = {
+                                if (msg.text.isNotBlank() || msg.voiceNote?.transcript != null) {
+                                    MintHaptics.longPress(view)
+                                    actionPillMessage = msg
+                                }
+                            },
+                            onImageClick = { model ->
+                                MintHaptics.tap(view)
+                                fullscreenImageModel = model
+                            },
+                        )
+                    }
+                }
+
+                val lastMsg = session.messages.lastOrNull()
+                val showStandaloneThinking = session.isStreaming &&
+                    session.pendingApproval == null &&
+                    session.pendingClarify == null &&
+                    (lastMsg == null || lastMsg.author != MessageAuthor.AGENT)
+                if (showStandaloneThinking) {
+                    item(key = "streaming-thinking") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("streaming_thinking_indicator"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AgentAvatar(
+                                    mood = BuddyMood.THINKING,
+                                    size = 24.dp,
+                                    accentColor = agentAccent,
+                                    avatarDataUrl = activeAgent?.avatarDataUrl,
+                                    buddyShape = activeAgentShape,
+                                    animationSeed = activeAgent?.id ?: session.agentProfileId,
+                                    showDisc = false,
+                                )
+                                Text(
+                                    text = session.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                            C1ThinkingInline(
+                                label = session.activeToolLabel?.let { "Using $it…" } ?: "Thinking…",
+                            )
+                        }
+                    }
+                }
+
+                session.pendingApproval?.let { approval ->
+                    item(key = "approval-${approval.requestId}") {
+                        val approvalAgent = approval.memberId?.let { mid ->
+                            allAgents.firstOrNull { it.id == mid }
+                        } ?: activeAgent
+                        val approvalAgentName = approval.memberId?.let { mid ->
+                            session.groupMembers.firstOrNull { it.agentId == mid }?.displayName
+                                ?: approvalAgent?.displayName
+                        } ?: session.title
+                        ApprovalCard(
+                            approval = approval,
+                            agentName = approvalAgentName,
+                            agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF46DCA8),
+                            agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
+                            animationSeed = approvalAgent?.id ?: session.agentProfileId,
+                            onChoose = { choice ->
+                                if (choice == ApprovalChoice.DENY) {
+                                    MintHaptics.reject(view)
+                                } else {
+                                    MintHaptics.confirm(view)
+                                }
+                                onRespondApproval(choice)
+                            },
+                        )
+                    }
+                }
+
+                session.pendingClarify?.let { clarify ->
+                    item(key = "clarify-${clarify.requestId}") {
+                        ClarifyCard(
+                            clarify = clarify,
+                            agentName = session.title,
+                            agentAccent = agentAccent,
+                            agentShape = activeAgentShape,
+                            animationSeed = activeAgent?.id ?: session.agentProfileId,
+                            onLockAnswer = { questionId, answer ->
+                                MintHaptics.tap(view)
+                                onLockClarifyAnswer(clarify.requestId, questionId, answer)
+                            },
+                            onSubmitAnswers = { answers ->
+                                MintHaptics.confirm(view)
+                                onRespondClarify(clarify.requestId, answers)
+                            },
                         )
                     }
                 }
             }
 
-            session.pendingApproval?.let { approval ->
-                item(key = "approval-${approval.requestId}") {
-                    val approvalAgent = approval.memberId?.let { mid ->
-                        allAgents.firstOrNull { it.id == mid }
-                    } ?: activeAgent
-                    val approvalAgentName = approval.memberId?.let { mid ->
-                        session.groupMembers.firstOrNull { it.agentId == mid }?.displayName
-                            ?: approvalAgent?.displayName
-                    } ?: session.title
-                    ApprovalCard(
-                        approval = approval,
-                        agentName = approvalAgentName,
-                        agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF46DCA8),
-                        agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
-                        animationSeed = approvalAgent?.id ?: session.agentProfileId,
-                        onChoose = { choice ->
-                            if (choice == ApprovalChoice.DENY) {
-                                MintHaptics.reject(view)
-                            } else {
-                                MintHaptics.confirm(view)
+            // Subtle bottom edge dissolve right above composer
+            EdgeFadeOverlay(
+                color = colors.bg,
+                fromBottom = true,
+                height = 24.dp,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+
+            // Floating Jump-to-Bottom pill when scrolled up
+            AnimatedVisibility(
+                visible = !isNearBottom && session.messages.size > 2,
+                enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.86f),
+                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.86f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 14.dp),
+            ) {
+                val jumpInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .tactilePress(jumpInteraction, 0.92f)
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated)
+                        .border(0.75.dp, colors.hairlineStrong, CircleShape)
+                        .clickable(interactionSource = jumpInteraction, indication = null) {
+                            MintHaptics.tap(view)
+                            unreadWhileScrolledUp = 0
+                            scope.launch {
+                                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                listState.animateScrollToItem(lastIdx)
                             }
-                            onRespondApproval(choice)
-                        },
+                        }
+                        .padding(horizontal = if (unreadWhileScrolledUp > 0) 12.dp else 10.dp)
+                        .testTag("chat_jump_bottom_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (unreadWhileScrolledUp > 0) {
+                        RollingCounterText(
+                            text = unreadWhileScrolledUp.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = "Jump to latest",
+                        tint = colors.ink,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
-            session.pendingClarify?.let { clarify ->
-                item(key = "clarify-${clarify.requestId}") {
-                    ClarifyCard(
-                        clarify = clarify,
-                        agentName = session.title,
-                        agentAccent = agentAccent,
-                        agentShape = activeAgentShape,
-                        animationSeed = activeAgent?.id ?: session.agentProfileId,
-                        onLockAnswer = { questionId, answer ->
-                            MintHaptics.tap(view)
-                            onLockClarifyAnswer(clarify.requestId, questionId, answer)
-                        },
-                        onSubmitAnswers = { answers ->
-                            MintHaptics.confirm(view)
-                            onRespondClarify(clarify.requestId, answers)
-                        },
-                    )
+            // Long-press floating Tinta action pill (Copy · Quote · Share)
+            AnimatedVisibility(
+                visible = actionPillMessage != null,
+                enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 14.dp),
+            ) {
+                val targetMsg = actionPillMessage
+                if (targetMsg != null) {
+                    val copyText = targetMsg.text.ifBlank { targetMsg.voiceNote?.transcript.orEmpty() }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.surfaceElevated)
+                            .border(0.75.dp, colors.hairlineStrong, CircleShape)
+                            .padding(horizontal = 6.dp, vertical = 5.dp)
+                            .testTag("message_action_pill"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        MessagePillAction(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Copy",
+                            onClick = {
+                                MintHaptics.confirm(view)
+                                clipboardManager.setText(AnnotatedString(copyText))
+                                actionPillMessage = null
+                            },
+                        )
+                        MessagePillAction(
+                            icon = Icons.AutoMirrored.Rounded.Reply,
+                            label = "Quote",
+                            onClick = {
+                                MintHaptics.tap(view)
+                                quotedMessage = targetMsg.copy(text = copyText)
+                                actionPillMessage = null
+                            },
+                        )
+                        MessagePillAction(
+                            icon = Icons.Rounded.Share,
+                            label = "Share",
+                            onClick = {
+                                MintHaptics.tap(view)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, copyText)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, null))
+                                }
+                                actionPillMessage = null
+                            },
+                        )
+                        IconButton(
+                            onClick = { actionPillMessage = null },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss actions",
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+
+    // Full-screen pinch-to-zoom Image Viewer overlay
+    fullscreenImageModel?.let { imageModel ->
+        FullscreenImageViewer(
+            modelSource = imageModel,
+            onDismiss = { fullscreenImageModel = null },
+        )
+    }
+    } // end outer Box
 
     // Sudo / Secret modal bottom sheet
     session.pendingSensitivePrompt?.let { sensitivePrompt ->
@@ -1862,6 +2426,7 @@ private fun AttachIconButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
@@ -1873,6 +2438,12 @@ private fun ChatMessageRow(
     speakerAvatarDataUrl: String? = null,
     speakerAnimationSeed: String = "",
     activeToolLabel: String? = null,
+    voicePlaybackState: VoiceNotePlaybackState = VoiceNotePlaybackState(),
+    onToggleVoiceNotePlay: (messageId: String, audioPath: String) -> Unit = { _, _ -> },
+    onSeekVoiceNote: (messageId: String, audioPath: String, fraction: Float) -> Unit = { _, _, _ -> },
+    onCycleVoiceNoteSpeed: () -> Unit = {},
+    onLongPressMessage: () -> Unit = {},
+    onImageClick: (String) -> Unit = {},
 ) {
     val colors = Tinta.colors
     if (message.author == MessageAuthor.USER) {
@@ -1885,6 +2456,9 @@ private fun ChatMessageRow(
                     .widthIn(max = 310.dp)
                     .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
                     .background(colors.userBubble)
+                    .pointerInput(message.id) {
+                        detectTapGestures(onLongPress = { onLongPressMessage() })
+                    }
                     .padding(horizontal = 16.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1896,9 +2470,22 @@ private fun ChatMessageRow(
                     )
                 }
                 if (message.attachments.isNotEmpty()) {
-                    MessageAttachmentsView(attachments = message.attachments)
+                    MessageAttachmentsView(
+                        attachments = message.attachments,
+                        onImageClick = onImageClick,
+                    )
                 }
-                if (message.text.isNotBlank()) {
+                val vn = message.voiceNote
+                if (vn != null) {
+                    VoiceNoteBubbleContent(
+                        messageId = message.id,
+                        voiceNote = vn,
+                        playbackState = voicePlaybackState,
+                        onTogglePlay = { onToggleVoiceNotePlay(message.id, vn.localAudioPath) },
+                        onSeek = { frac -> onSeekVoiceNote(message.id, vn.localAudioPath, frac) },
+                        onCycleSpeed = onCycleVoiceNoteSpeed,
+                    )
+                } else if (message.text.isNotBlank()) {
                     Text(
                         text = message.text,
                         style = MaterialTheme.typography.bodyLarge,
@@ -1909,7 +2496,11 @@ private fun ChatMessageRow(
         }
     } else {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(message.id) {
+                    detectTapGestures(onLongPress = { onLongPressMessage() })
+                },
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showTurnHeader) {
@@ -1989,7 +2580,10 @@ private fun ChatMessageRow(
             }
 
             if (message.attachments.isNotEmpty()) {
-                MessageAttachmentsView(attachments = message.attachments)
+                MessageAttachmentsView(
+                    attachments = message.attachments,
+                    onImageClick = onImageClick,
+                )
             }
 
             if (message.text.isNotBlank()) {
@@ -2004,7 +2598,175 @@ private fun ChatMessageRow(
 }
 
 @Composable
-private fun MessageAttachmentsView(attachments: List<ChatAttachment>) {
+private fun VoiceNoteBubbleContent(
+    messageId: String,
+    voiceNote: VoiceNoteData,
+    playbackState: VoiceNotePlaybackState,
+    onTogglePlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onCycleSpeed: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val view = LocalView.current
+    val isActive = playbackState.activeMessageId == messageId
+    val isPlaying = isActive && playbackState.isPlaying
+    val progress = if (isActive) playbackState.progress else 0f
+    var showFullTranscript by remember(messageId) { mutableStateOf(false) }
+
+    val bars = remember(voiceNote.waveformBars) {
+        if (voiceNote.waveformBars.isEmpty()) List(32) { 0.35f } else voiceNote.waveformBars
+    }
+    val shownSeconds = if (isActive && playbackState.durationMs > 0) {
+        (playbackState.currentPositionMs / 1000).coerceAtLeast(0)
+    } else {
+        voiceNote.durationSeconds
+    }
+    val durationLabel = String.format("%d:%02d", shownSeconds / 60, shownSeconds % 60)
+    val speedLabel = when (playbackState.speed) {
+        1.5f -> "1.5x"
+        2.0f -> "2x"
+        else -> "1x"
+    }
+
+    Column(
+        modifier = Modifier
+            .widthIn(min = 216.dp, max = 278.dp)
+            .testTag("voice_note_bubble"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val playInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .tactilePress(playInteraction, 0.90f)
+                    .clip(CircleShape)
+                    .background(colors.onUserBubble)
+                    .clickable(interactionSource = playInteraction, indication = null) {
+                        MintHaptics.tap(view)
+                        onTogglePlay()
+                    }
+                    .testTag("voice_note_play_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
+                    tint = colors.userBubble,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                var waveformWidthPx by remember { mutableIntStateOf(1) }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .onSizeChanged { waveformWidthPx = it.width.coerceAtLeast(1) }
+                        .pointerInput(messageId) {
+                            detectTapGestures { offset ->
+                                val frac = (offset.x / waveformWidthPx.toFloat()).coerceIn(0f, 1f)
+                                MintHaptics.tick(view)
+                                onSeek(frac)
+                            }
+                        }
+                        .pointerInput(messageId) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / waveformWidthPx.toFloat()).coerceIn(0f, 1f)
+                                onSeek(frac)
+                            }
+                        }
+                        .testTag("voice_note_waveform"),
+                ) {
+                    val count = bars.size
+                    val spacing = size.width / count.toFloat()
+                    val barW = (spacing * 0.42f).coerceIn(1.5.dp.toPx(), 2.2.dp.toPx())
+                    val minH = 3.dp.toPx()
+                    val maxH = size.height * 0.92f
+                    val centerY = size.height / 2f
+                    val activeBarIdx = (progress * count).toInt()
+                    for (i in 0 until count) {
+                        val amp = bars[i].coerceIn(0.10f, 1f)
+                        val h = minH + (maxH - minH) * amp
+                        val x = i * spacing + (spacing - barW) / 2f
+                        val played = isActive && i <= activeBarIdx
+                        drawRoundRect(
+                            color = if (played) colors.onUserBubble else colors.onUserBubble.copy(alpha = 0.34f),
+                            topLeft = Offset(x, centerY - h / 2f),
+                            size = Size(barW, h),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = durationLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = colors.onUserBubble.copy(alpha = 0.72f),
+                    )
+                    if (isActive || isPlaying) {
+                        Text(
+                            text = speedLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.onUserBubble,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.onUserBubble.copy(alpha = 0.16f))
+                                .clickable {
+                                    MintHaptics.tick(view)
+                                    onCycleSpeed()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .testTag("voice_note_speed_chip"),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (voiceNote.isTranscribing) {
+            Text(
+                text = "Transcribing & sending…",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onUserBubble.copy(alpha = 0.68f),
+            )
+        } else if (!voiceNote.transcript.isNullOrBlank()) {
+            Text(
+                text = voiceNote.transcript!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onUserBubble.copy(alpha = 0.86f),
+                maxLines = if (showFullTranscript) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showFullTranscript = !showFullTranscript },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageAttachmentsView(
+    attachments: List<ChatAttachment>,
+    onImageClick: (String) -> Unit = {},
+) {
     val colors = Tinta.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         attachments.forEach { att ->
@@ -2017,7 +2779,8 @@ private fun MessageAttachmentsView(attachments: List<ChatAttachment>) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(180.dp)
-                        .clip(RoundedCornerShape(MintShapes.md)),
+                        .clip(RoundedCornerShape(MintShapes.md))
+                        .clickable { onImageClick(modelSource) },
                 )
             } else {
                 Row(
@@ -2349,24 +3112,33 @@ fun ApprovalCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    onClick = { onChoose(ApprovalChoice.ONCE) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(MintTouch.std),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                if (isHighRisk) {
+                    HighRiskHoldApproveButton(
+                        onConfirmed = { onChoose(ApprovalChoice.ONCE) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(MintTouch.std),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Button(
+                        onClick = { onChoose(ApprovalChoice.ONCE) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(MintTouch.std),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
@@ -2387,24 +3159,33 @@ fun ApprovalCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    onClick = { onChoose(ApprovalChoice.ONCE) },
-                    modifier = Modifier
-                        .weight(1.35f)
-                        .height(MintTouch.std),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                if (isHighRisk) {
+                    HighRiskHoldApproveButton(
+                        onConfirmed = { onChoose(ApprovalChoice.ONCE) },
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(MintTouch.std),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Button(
+                        onClick = { onChoose(ApprovalChoice.ONCE) },
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(MintTouch.std),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
@@ -2828,4 +3609,220 @@ private fun readUriBytes(
         resolver.openInputStream(uri)?.use { it.readBytes() }
     }.getOrNull() ?: return null
     return Triple(name, mime, bytes)
+}
+
+/**
+ * 0.5s hold-to-confirm button for HIGH risk tool approvals to prevent accidental taps,
+ * with smooth horizontal fill progress and heavy haptic confirmation.
+ */
+@Composable
+private fun HighRiskHoldApproveButton(
+    onConfirmed: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val holdProgress = remember { Animatable(0f) }
+    var isHolding by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(colors.primary.copy(alpha = 0.22f))
+            .border(1.dp, colors.primary.copy(alpha = 0.55f), CircleShape)
+            .pointerInput(onConfirmed) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    isHolding = true
+                    MintHaptics.tick(view)
+                    val holdJob = scope.launch {
+                        holdProgress.snapTo(0f)
+                        holdProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 520, easing = LinearEasing),
+                        )
+                        if (isHolding) {
+                            MintHaptics.heavyHold(view)
+                            onConfirmed()
+                            isHolding = false
+                        }
+                    }
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.all { !it.pressed }) break
+                    }
+                    if (isHolding) {
+                        isHolding = false
+                        holdJob.cancel()
+                        scope.launch {
+                            holdProgress.animateTo(0f, tween(160))
+                        }
+                    }
+                }
+            }
+            .semantics {
+                onClick(label = "Yes, this once") {
+                    onConfirmed()
+                    true
+                }
+            }
+            .testTag("high_risk_hold_approve_button"),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (holdProgress.value > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(holdProgress.value)
+                    .fillMaxHeight()
+                    .align(Alignment.CenterStart)
+                    .background(colors.primary),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 14.dp),
+        ) {
+            val fgColor = if (holdProgress.value > 0.45f) colors.onPrimary else colors.ink
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (isHolding) "Hold…" else "Yes, this once",
+                style = MaterialTheme.typography.labelLarge,
+                color = fgColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessagePillAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .tactilePress(interaction, 0.92f)
+            .clip(CircleShape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = colors.ink,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.ink,
+        )
+    }
+}
+
+@Composable
+private fun FullscreenImageViewer(
+    modelSource: String,
+    onDismiss: () -> Unit,
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xF5000000))
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                    scale = nextScale
+                    offset = if (nextScale > 1.02f) {
+                        offset + pan
+                    } else {
+                        val nextY = offset.y + pan.y
+                        if (nextY > dismissThresholdPx) {
+                            onDismiss()
+                            Offset.Zero
+                        } else {
+                            Offset(0f, nextY.coerceAtLeast(0f))
+                        }
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.2f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.4f
+                        }
+                    },
+                )
+            }
+            .testTag("fullscreen_image_viewer"),
+    ) {
+        AsyncImage(
+            model = rememberCoilImageModel(modelSource),
+            contentDescription = "Full screen image",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(16.dp)
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color(0xAA18181B)),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Close image viewer",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+private fun extractDayDividerLabel(timestampLabel: String): String? {
+    val trimmed = timestampLabel.trim()
+    if (trimmed.isEmpty()) return null
+    val lower = trimmed.lowercase()
+    return when {
+        lower.startsWith("yesterday") -> "Yesterday"
+        lower.startsWith("today") -> "Today"
+        Regex("^[A-Za-z]{3}\\s+\\d{1,2}\\b").containsMatchIn(trimmed) -> {
+            Regex("^([A-Za-z]{3}\\s+\\d{1,2})").find(trimmed)?.groupValues?.getOrNull(1)
+        }
+        Regex("^\\d{1,2}:\\d{2}").matches(trimmed) -> "Today"
+        else -> null
+    }
 }

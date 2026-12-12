@@ -163,6 +163,17 @@ data class VoiceEngineState(
     val errorMessage: String? = null,
 )
 
+data class RecordedVoiceClip(
+    val pcmBytes: ByteArray,
+    val wavBytes: ByteArray,
+    val durationSeconds: Int,
+    val waveformBars: List<Float>,
+    val useOnDeviceStt: Boolean,
+    val baseUrl: String,
+    val profile: String,
+    val bearerToken: String?,
+)
+
 /**
  * Real Android [AudioInputSource] using [AudioRecord] (`VOICE_COMMUNICATION` + AEC + NS).
  */
@@ -982,7 +993,7 @@ class VoiceStreamEngine(
                         if (shouldEmitBar) {
                             val blendedRms = (waveformWindowPeakRms * 0.72f + smoothedRms * 0.28f)
                             val rawBar = rmsToWaveformBar(blendedRms)
-                            val calmBar = (lastWaveformBar * 0.20f + rawBar * 0.80f).coerceIn(0.08f, 1f)
+                            val calmBar = (lastWaveformBar * 0.18f + rawBar * 0.82f).coerceIn(0.08f, 1f)
                             lastWaveformBar = calmBar
                             waveformWindowFrameCount = 0
                             waveformWindowPeakRms = 0f
@@ -1019,6 +1030,92 @@ class VoiceStreamEngine(
                 }
             } finally {
                 audioInput.stop()
+            }
+        }
+    }
+
+    /**
+     * Immediately stops recording, unlocks the UI composer, and returns the captured audio clip +
+     * downsampled waveform so the chat can render a WhatsApp/Telegram-style Voice Note bubble
+     * while transcription runs asynchronously in the background.
+     */
+    suspend fun stopListeningToVoiceClip(
+        sampleRateHz: Int = DEFAULT_STT_SAMPLE_RATE,
+    ): RecordedVoiceClip? = withContext(ioDispatcher) {
+        audioInput.stop()
+        captureJob?.cancel()
+        captureJob?.join()
+        captureJob = null
+
+        val oldLive = activeTranscribeSession
+        activeTranscribeSession = null
+        transcribeIncomingJob?.cancel()
+        transcribeIncomingJob = null
+        if (oldLive != null) {
+            runCatching { oldLive.close() }
+        }
+
+        val (pcmBytes, barsSnapshot) = synchronized(bufferLock) {
+            val bytes = recordedPcmBuffer.toByteArray()
+            val bars = amplitudeHistory.toList()
+            recordedPcmBuffer.reset()
+            amplitudeHistory.clear()
+            waveformWindowFrameCount = 0
+            waveformWindowPeakRms = 0f
+            bytes to bars
+        }
+
+        _state.update {
+            it.copy(
+                phase = VoicePhase.IDLE,
+                micRms = 0f,
+                amplitudeBars = emptyList(),
+            )
+        }
+
+        if (pcmBytes.isEmpty()) return@withContext null
+        val wavBytes = buildWavBytes(pcmBytes, sampleRateHz = sampleRateHz, channels = 1, bitsPerSample = 16)
+        val durationSec = ((pcmBytes.size.toDouble() / (sampleRateHz * 2.0)).toInt()).coerceAtLeast(1)
+        val staticBars = downsampleWaveform(barsSnapshot, targetCount = 32)
+        RecordedVoiceClip(
+            pcmBytes = pcmBytes,
+            wavBytes = wavBytes,
+            durationSeconds = durationSec,
+            waveformBars = staticBars,
+            useOnDeviceStt = activeUseOnDeviceStt,
+            baseUrl = activeBaseUrl,
+            profile = activeProfile,
+            bearerToken = activeBearerToken,
+        )
+    }
+
+    /**
+     * Transcribes a previously captured [RecordedVoiceClip] in the background without blocking
+     * the composer or interfering with new recordings.
+     */
+    suspend fun transcribeVoiceClip(
+        clip: RecordedVoiceClip,
+        sampleRateHz: Int = DEFAULT_STT_SAMPLE_RATE,
+    ): Result<String> = withContext(ioDispatcher) {
+        runCatching {
+            if (clip.useOnDeviceStt) {
+                val transcriber = onDeviceTranscriber
+                    ?: throw IllegalStateException("On-device speech recognition is not configured")
+                if (clip.pcmBytes.isEmpty()) {
+                    ""
+                } else {
+                    transcriber.invoke(clip.pcmBytes, sampleRateHz).getOrThrow().trim()
+                }
+            } else {
+                require(clip.wavBytes.size <= MAX_BATCH_AUDIO_BYTES) {
+                    "Recorded audio (${clip.wavBytes.size} bytes) exceeds 25 MiB limit"
+                }
+                transport.transcribeBatch(
+                    baseUrl = clip.baseUrl,
+                    wavBytes = clip.wavBytes,
+                    profile = clip.profile,
+                    bearerToken = clip.bearerToken,
+                ).transcript.trim()
             }
         }
     }
@@ -1339,8 +1436,28 @@ class VoiceStreamEngine(
         const val MAX_BATCH_AUDIO_BYTES = 25 * 1024 * 1024 // 25 MiB
         const val MAX_BATCH_PCM_BYTES = MAX_BATCH_AUDIO_BYTES - WAV_HEADER_SIZE
         const val RMS_SMOOTHING_ALPHA = 0.35f
-        const val MAX_WAVEFORM_BARS = 36
-        const val WAVEFORM_FRAMES_PER_BAR = 4
+        const val MAX_WAVEFORM_BARS = 56
+        const val WAVEFORM_FRAMES_PER_BAR = 1
+
+        fun downsampleWaveform(bars: List<Float>, targetCount: Int = 32): List<Float> {
+            if (bars.isEmpty()) return List(targetCount) { 0.22f }
+            if (bars.size <= targetCount) {
+                return List(targetCount) { i ->
+                    val mapped = (i.toFloat() / (targetCount - 1).coerceAtLeast(1)) * (bars.size - 1)
+                    bars[mapped.toInt().coerceIn(0, bars.lastIndex)].coerceIn(0.12f, 1f)
+                }
+            }
+            val step = bars.size.toFloat() / targetCount
+            return List(targetCount) { idx ->
+                val start = (idx * step).toInt().coerceIn(0, bars.lastIndex)
+                val end = (((idx + 1) * step).toInt()).coerceIn(start + 1, bars.size)
+                var peak = 0.12f
+                for (i in start until end) {
+                    if (bars[i] > peak) peak = bars[i]
+                }
+                peak.coerceIn(0.12f, 1f)
+            }
+        }
 
         fun rmsToWaveformBar(rms: Float): Float {
             val clamped = rms.coerceIn(0f, 1f)

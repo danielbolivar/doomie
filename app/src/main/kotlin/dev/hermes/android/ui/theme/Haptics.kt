@@ -5,8 +5,8 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 
 /**
- * Calibrated 120 Hz haptic feedback helpers matching docs/03-design-system-ux.md §8.
- * Falls back cleanly on API 26–29 where Android R (API 30) constants do not exist.
+ * Calibrated 120 Hz haptic choreography for Doomie Tinta.
+ * Differentiates physical meaning across taps, swipe thresholds, voice notes, and approvals.
  */
 object MintHaptics {
     fun tap(view: View) {
@@ -19,6 +19,38 @@ object MintHaptics {
 
     fun tick(view: View) {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    /** Crisp magnetic snap when crossing a swipe threshold (Pin / Mute / Lock). */
+    fun thresholdPop(view: View) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.GESTURE_START
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        view.performHapticFeedback(code)
+    }
+
+    /** Soft physical thud when starting a voice note recording. */
+    fun voiceStart(view: View) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.GESTURE_START
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+        view.performHapticFeedback(code)
+    }
+
+    /** Heavy deliberate pulse while holding a high-risk approval action. */
+    fun heavyHold(view: View) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        view.performHapticFeedback(code)
     }
 
     fun approvalArrived(view: View) {

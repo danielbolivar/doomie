@@ -24,17 +24,17 @@ import kotlin.math.sin
 
 /**
  * Live audio waveform visualizer driven by real-time mic amplitude bars (`amplitudeBars`).
- * Styled for Doomie Tinta: high-contrast vertical monochrome capsules with perceptual response
- * so conversational speech produces clear, lively bars.
+ * Styled for Doomie Tinta: ultra-fine, silky high-FPS monochrome hairlines that ripple
+ * immediately with speech without chunky/sticky lag.
  */
 @Composable
 fun AudioWaveformBar(
     amplitudes: List<Float>,
     modifier: Modifier = Modifier,
-    barCount: Int = 28,
+    barCount: Int = 42,
     barColor: Color = Tinta.colors.ink,
-    inactiveColor: Color = Tinta.colors.inkMuted.copy(alpha = 0.34f),
-    height: Dp = 32.dp,
+    inactiveColor: Color = Tinta.colors.inkMuted.copy(alpha = 0.30f),
+    height: Dp = 30.dp,
     isActive: Boolean = true,
 ) {
     val transition = rememberInfiniteTransition(label = "audio-waveform-idle")
@@ -42,7 +42,7 @@ fun AudioWaveformBar(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "waveform-phase",
@@ -53,13 +53,14 @@ fun AudioWaveformBar(
             .fillMaxWidth()
             .height(height),
     ) {
-        val count = barCount.coerceAtLeast(8)
+        val count = barCount.coerceAtLeast(12)
         val totalWidth = size.width
         val totalHeight = size.height
         val slotWidth = totalWidth / count
-        val barWidth = (slotWidth * 0.50f).coerceIn(2.6.dp.toPx(), 4.dp.toPx())
+        // Ultra-fine hairline capsules (1.4–2.0dp) like Telegram / Voice Memos
+        val barWidth = (slotWidth * 0.42f).coerceIn(1.4.dp.toPx(), 2.0.dp.toPx())
         val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-        val minBarHeight = (totalHeight * 0.16f).coerceAtLeast(3.5.dp.toPx())
+        val minBarHeight = (totalHeight * 0.12f).coerceAtLeast(2.5.dp.toPx())
         val maxBarHeight = (totalHeight * 0.96f).coerceAtLeast(minBarHeight + 1f)
 
         val recent = if (amplitudes.size > count) {
@@ -73,7 +74,7 @@ fun AudioWaveformBar(
             val sampleIndex = i - emptyLeading
             val hasLiveSample = sampleIndex >= 0 && sampleIndex < recent.size
             val idleRipple = if (isActive) {
-                0.09f + 0.055f * ((sin(phase + i * 0.30f) + 1f) * 0.5f)
+                0.08f + 0.045f * ((sin(phase + i * 0.24f) + 1f) * 0.5f)
             } else {
                 0.08f
             }
@@ -81,15 +82,13 @@ fun AudioWaveformBar(
                 val curr = recent[sampleIndex].coerceIn(0.08f, 1f)
                 val prev = recent.getOrElse(sampleIndex - 1) { curr }.coerceIn(0.08f, 1f)
                 val next = recent.getOrElse(sampleIndex + 1) { curr }.coerceIn(0.08f, 1f)
-                // Light 12/76/12 smoothing preserves speech peaks without jitter
-                (prev * 0.12f + curr * 0.76f + next * 0.12f).coerceIn(0.08f, 1f)
+                (prev * 0.08f + curr * 0.84f + next * 0.08f).coerceIn(0.08f, 1f)
             } else {
                 idleRipple
             }
 
-            // Gentle edge tapering so outer bars stay legible while center peaks shine
             val normPos = (i.toFloat() / (count - 1).coerceAtLeast(1)) * 2f - 1f
-            val envelope = (1f - 0.16f * normPos * normPos).coerceIn(0.80f, 1f)
+            val envelope = (1f - 0.14f * normPos * normPos).coerceIn(0.84f, 1f)
             val level = (rawLevel * envelope).coerceIn(0.08f, 1f)
 
             val barHeight = minBarHeight + (maxBarHeight - minBarHeight) * level
@@ -98,7 +97,7 @@ fun AudioWaveformBar(
 
             val color = when {
                 !isActive -> inactiveColor
-                hasLiveSample -> barColor.copy(alpha = (0.68f + 0.32f * level).coerceIn(0.68f, 1f))
+                hasLiveSample -> barColor.copy(alpha = (0.72f + 0.28f * level).coerceIn(0.72f, 1f))
                 else -> inactiveColor
             }
 

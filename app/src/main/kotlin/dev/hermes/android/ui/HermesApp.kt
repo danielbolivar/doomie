@@ -2,29 +2,44 @@ package dev.hermes.android.ui
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -37,17 +52,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.DeepLinkTarget
 import dev.hermes.android.audio.ParakeetModelState
+import dev.hermes.android.audio.VoiceNotePlayer
+import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.shortcuts.DoomieShortcuts
 import dev.hermes.android.ui.chat.ChatScreen
+import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.UpdateBottomSheet
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.home.HomeScreen
@@ -56,7 +80,9 @@ import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MidnightMintTheme
+import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintMotion
+import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.Tinta
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -79,8 +105,14 @@ fun HermesApp(
 ) {
     val state by repository.state.collectAsState()
     val context = LocalContext.current
+    val view = LocalView.current
     var showUpdateSheet by remember { mutableStateOf(false) }
     var pendingQrAuthUrl by remember { mutableStateOf<String?>(null) }
+    val voiceNotePlayer = remember { VoiceNotePlayer() }
+    val voicePlaybackState by voiceNotePlayer.state.collectAsState()
+    DisposableEffect(voiceNotePlayer) {
+        onDispose { voiceNotePlayer.stop() }
+    }
 
     MidnightMintTheme(themeMode = state.settings.themeMode) {
         val colors = Tinta.colors
@@ -252,12 +284,16 @@ fun HermesApp(
                             fadeIn(tween(150)) togetherWith fadeOut(tween(150))
                         }
                         isPop -> {
-                            (slideInHorizontally(tween(320, easing = easing)) { -it / 5 } + fadeIn(tween(220))) togetherWith
-                                (slideOutHorizontally(tween(320, easing = easing)) { it / 4 } + fadeOut(tween(200)))
+                            (scaleIn(tween(300, easing = easing), initialScale = 0.96f) +
+                                slideInHorizontally(tween(300, easing = easing)) { -it / 10 } +
+                                fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally(tween(300, easing = easing)) { it / 3 } + fadeOut(tween(180)))
                         }
                         else -> {
-                            (slideInHorizontally(tween(320, easing = easing)) { it / 4 } + fadeIn(tween(220))) togetherWith
-                                (slideOutHorizontally(tween(320, easing = easing)) { -it / 5 } + fadeOut(tween(200)))
+                            (slideInHorizontally(tween(320, easing = easing)) { it / 3 } + fadeIn(tween(220))) togetherWith
+                                (scaleOut(tween(320, easing = easing), targetScale = 0.96f) +
+                                    slideOutHorizontally(tween(320, easing = easing)) { -it / 10 } +
+                                    fadeOut(tween(200)))
                         }
                     }
                 },
@@ -275,6 +311,7 @@ fun HermesApp(
                             connectSteps = state.connectSteps,
                             connectorAvailable = state.connectorAvailable,
                             canNavigateBack = backStack.size > 1,
+                            agents = state.agents,
                             initialAuthServerUrl = pendingQrAuthUrl,
                             onConsumeInitialAuthUrl = { pendingQrAuthUrl = null },
                             onStartDiscovery = repository::startLanDiscovery,
@@ -291,6 +328,8 @@ fun HermesApp(
                             onTogglePrivateNotifications = { enabled ->
                                 repository.togglePrivateNotifications(enabled)
                             },
+                            onSetThemeMode = repository::setThemeMode,
+                            onSetNotificationScope = repository::setNotificationScope,
                             onSeeChats = {
                                 repository.clearConnectProgress()
                                 backStack.clear()
@@ -306,6 +345,9 @@ fun HermesApp(
                             state.projects,
                             state.sessions,
                             state.settings.pinnedKeys,
+                            state.settings.notificationScope,
+                            state.settings.notifiedAgentIds,
+                            state.settings.sessionDrafts,
                         ) {
                             state.buildHomeItems()
                         }
@@ -329,6 +371,8 @@ fun HermesApp(
                             },
                             onTogglePin = repository::togglePin,
                             onMarkAsRead = repository::markAsRead,
+                            onToggleAgentMute = repository::toggleAgentNotification,
+                            onRefreshCatalog = repository::refreshCatalog,
                             onPinToHomeScreen = { item ->
                                 DoomieShortcuts.requestPinHomeItemShortcut(context, item)
                             },
@@ -431,7 +475,23 @@ fun HermesApp(
                                 onFinishDictation = { onTranscript ->
                                     repository.finishChatDictation(onTranscript)
                                 },
+                                onSendVoiceNote = {
+                                    repository.sendVoiceNote(route.sessionKey)
+                                },
                                 onCancelDictation = repository::cancelChatDictation,
+                                voicePlaybackState = voicePlaybackState,
+                                onToggleVoiceNotePlay = voiceNotePlayer::togglePlay,
+                                onSeekVoiceNote = voiceNotePlayer::seekToFraction,
+                                onCycleVoiceNoteSpeed = voiceNotePlayer::cycleSpeed,
+                                initialDraft = state.settings.sessionDrafts[route.sessionKey].orEmpty(),
+                                onDraftChanged = { text ->
+                                    repository.saveDraft(route.sessionKey, text)
+                                },
+                                savedScrollPosition = state.chatScrollPositions[route.sessionKey],
+                                onSaveScrollPosition = { index, offset ->
+                                    repository.saveChatScrollPosition(route.sessionKey, index, offset)
+                                },
+                                isReconnecting = state.connectionState is ConnectionState.Connecting,
                                 agentSessions = state.agentSessions[session.agentProfileId].orEmpty(),
                                 isLoadingAgentSessions = state.isLoadingAgentSessions,
                                 onLoadAgentSessions = {
@@ -450,6 +510,8 @@ fun HermesApp(
                             connectionState = state.connectionState,
                             availableUpdate = state.availableUpdate,
                             updateStatusMessage = state.updateStatusMessage,
+                            agents = state.agents,
+                            defaultAgentId = state.defaultTalkAgent.id,
                             onBack = ::popRoute,
                             onOpenConnect = { pushRoute(ScreenRoute.Connect) },
                             onOpenQrScanner = { pushRoute(ScreenRoute.QrScanner) },
@@ -461,6 +523,9 @@ fun HermesApp(
                             onTogglePrivateNotifications = { enabled ->
                                 repository.togglePrivateNotifications(enabled)
                             },
+                            onSetNotificationScope = repository::setNotificationScope,
+                            onToggleAgentNotification = repository::toggleAgentNotification,
+                            onSetBackgroundSyncMode = repository::setBackgroundSyncMode,
                             hasUnifiedPushDistributor = remember(context) {
                                 repository.hasUnifiedPushDistributor()
                             },
@@ -495,6 +560,84 @@ fun HermesApp(
                                 }
                             },
                         )
+                    }
+                }
+            }
+
+            // Floating In-App Incoming Alert Banner (when another agent replies while viewing a chat)
+            val banner = state.inAppBanner
+            AnimatedVisibility(
+                visible = banner != null,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                if (banner != null) {
+                    LaunchedEffect(banner.id) {
+                        delay(4500)
+                        repository.dismissInAppBanner()
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(MintShapes.lg))
+                            .background(if (banner.isApproval) colors.amberSurface else colors.surfaceElevated)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (banner.isApproval) colors.amberBorder else colors.hairlineStrong,
+                                shape = RoundedCornerShape(MintShapes.lg),
+                            )
+                            .clickable {
+                                MintHaptics.tap(view)
+                                repository.dismissInAppBanner()
+                                if (!banner.agentId.isNullOrBlank()) {
+                                    repository.openAgentSession(banner.agentId)
+                                }
+                                pushRoute(ScreenRoute.Chat(banner.sessionKey))
+                            }
+                            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                            .testTag("in_app_alert_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        MidnightMintBuddy(
+                            mood = if (banner.isApproval) BuddyMood.WAITING_APPROVAL else BuddyMood.HAPPY,
+                            size = 34.dp,
+                            accentColor = Color(banner.accentHex),
+                            shape = banner.buddyShape,
+                            animationSeed = banner.agentId ?: banner.id,
+                            showDisc = false,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = banner.title,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (banner.isApproval) colors.amber else colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = banner.body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { repository.dismissInAppBanner() },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss alert",
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }

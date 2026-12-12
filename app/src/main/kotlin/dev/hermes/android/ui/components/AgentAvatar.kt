@@ -50,6 +50,7 @@ fun AgentAvatar(
     buddyShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
     showDisc: Boolean = false,
+    micAmplitude: Float = 0f,
     contentDescription: String? = null,
 ) {
     val decodedBitmap = remember(avatarDataUrl) {
@@ -78,6 +79,7 @@ fun AgentAvatar(
             modifier = modifier,
             size = size,
             accentColor = accentColor,
+            micAmplitude = micAmplitude,
             showDisc = showDisc,
             shape = buddyShape,
             animationSeed = animationSeed,

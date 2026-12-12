@@ -1,8 +1,10 @@
 package dev.hermes.android.ui.settings
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,12 +91,19 @@ import androidx.core.content.ContextCompat
 import dev.hermes.android.BuildConfig
 import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.audio.ParakeetOnDeviceStt
+import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.BackgroundSyncMode
+import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.StoredSettings
+import dev.hermes.android.notifications.NotificationChannels
+import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
@@ -107,11 +117,16 @@ fun SettingsConnectScreen(
     connectionState: ConnectionState,
     availableUpdate: ReleaseInfo?,
     updateStatusMessage: String?,
+    agents: List<AgentProfile> = emptyList(),
+    defaultAgentId: String = settings.defaultTalkAgentId,
     onBack: () -> Unit,
     onOpenConnect: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onDisconnect: () -> Unit,
     onTogglePrivateNotifications: (Boolean) -> Unit,
+    onSetNotificationScope: (NotificationScope) -> Unit = {},
+    onToggleAgentNotification: (String) -> Unit = {},
+    onSetBackgroundSyncMode: (BackgroundSyncMode) -> Unit = {},
     hasUnifiedPushDistributor: Boolean = false,
     onSavePushRelayAndEnable: (String) -> Unit = {},
     onSetCapabilityEnabled: (PhoneCapabilityKind, Boolean) -> Unit,
@@ -364,44 +379,250 @@ fun SettingsConnectScreen(
                     color = colors.hairline,
                 )
 
-                // Private notifications (direct switch)
-                Row(
+                // Notifications: master switch + per-agent filter (All | Default | Custom) + Quiet / Live sync
+                val defaultAgentName = remember(agents, defaultAgentId) {
+                    agents.firstOrNull { it.id == defaultAgentId }?.displayName
+                        ?: settings.defaultTalkAgentName.ifBlank { "Default" }
+                }
+                val notifSummary = remember(settings, agents, defaultAgentId, defaultAgentName) {
+                    if (!settings.privateNotificationsEnabled) {
+                        "Muted"
+                    } else {
+                        val scopeText = when (settings.notificationScope) {
+                            NotificationScope.ALL -> "All agents"
+                            NotificationScope.DEFAULT_ONLY -> "Only $defaultAgentName (default)"
+                            NotificationScope.CUSTOM -> {
+                                val count = agents.count { it.id in settings.notifiedAgentIds }
+                                if (agents.isEmpty()) "${settings.notifiedAgentIds.size} selected" else "$count of ${agents.size} agents"
+                            }
+                        }
+                        val syncText = if (settings.backgroundSyncMode == BackgroundSyncMode.QUIET) "Quiet" else "Live"
+                        "$scopeText · $syncText"
+                    }
+                }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = "Private notifications",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = "Direct alerts over your Hermes connection",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted,
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Private notifications",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = notifSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                        Switch(
+                            checked = settings.privateNotificationsEnabled,
+                            onCheckedChange = { enabled ->
+                                MintHaptics.tap(view)
+                                if (enabled) {
+                                    requestNotificationPermissionIfNeeded {
+                                        onTogglePrivateNotifications(true)
+                                    }
+                                } else {
+                                    onTogglePrivateNotifications(false)
+                                }
+                            },
+                            colors = tintaSwitchColors(),
+                            modifier = Modifier.testTag("settings_private_notifications_switch"),
                         )
                     }
-                    Switch(
-                        checked = settings.privateNotificationsEnabled,
-                        onCheckedChange = { enabled ->
-                            MintHaptics.tap(view)
-                            if (enabled) {
-                                requestNotificationPermissionIfNeeded {
-                                    onTogglePrivateNotifications(true)
+
+                    AnimatedVisibility(visible = settings.privateNotificationsEnabled) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            TintaSegmentedControl(
+                                options = listOf(
+                                    Triple(NotificationScope.ALL, "All", "notif_scope_all"),
+                                    Triple(NotificationScope.DEFAULT_ONLY, "Default", "notif_scope_default"),
+                                    Triple(NotificationScope.CUSTOM, "Custom", "notif_scope_custom"),
+                                ),
+                                selected = settings.notificationScope,
+                                onSelect = { scope ->
+                                    MintHaptics.tap(view)
+                                    onSetNotificationScope(scope)
+                                },
+                            )
+
+                            AnimatedVisibility(
+                                visible = settings.notificationScope == NotificationScope.CUSTOM && agents.isNotEmpty(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(MintShapes.sm))
+                                        .background(colors.surfaceElevated)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("notif_custom_agent_list"),
+                                ) {
+                                    agents.forEachIndexed { idx, agent ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                                        }
+                                        val allowed = agent.id in settings.notifiedAgentIds
+                                        val isDefault = agent.id == defaultAgentId
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    MintHaptics.tap(view)
+                                                    onToggleAgentNotification(agent.id)
+                                                }
+                                                .padding(vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            AgentAvatar(
+                                                mood = BuddyMood.IDLE,
+                                                size = 28.dp,
+                                                accentColor = Color(agent.accentHex),
+                                                avatarDataUrl = agent.avatarDataUrl,
+                                                buddyShape = agent.buddyShape,
+                                                animationSeed = agent.id,
+                                                showDisc = false,
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = agent.displayName,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = if (allowed) colors.ink else colors.inkMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (isDefault) {
+                                                        Text(
+                                                            text = "Default",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                                            color = colors.inkMuted,
+                                                            modifier = Modifier
+                                                                .clip(CircleShape)
+                                                                .background(colors.surface3)
+                                                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Switch(
+                                                checked = allowed,
+                                                onCheckedChange = {
+                                                    MintHaptics.tap(view)
+                                                    onToggleAgentNotification(agent.id)
+                                                },
+                                                colors = tintaSwitchColors(),
+                                                modifier = Modifier.testTag("notif_agent_switch_${agent.id}"),
+                                            )
+                                        }
+                                    }
                                 }
-                            } else {
-                                onTogglePrivateNotifications(false)
                             }
-                        },
-                        colors = tintaSwitchColors(),
-                        modifier = Modifier.testTag("settings_private_notifications_switch"),
-                    )
+
+                            // Background sync mode: Quiet (zero persistent notification) vs Live (24/7)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(MintShapes.sm))
+                                    .background(colors.surfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "Background sync",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.ink,
+                                        )
+                                        Text(
+                                            text = if (settings.backgroundSyncMode == BackgroundSyncMode.QUIET) {
+                                                "No persistent notification · periodic sync"
+                                            } else {
+                                                "Instant 24/7 alerts · minimal silent channel"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TintaSegmentedControl(
+                                        options = listOf(
+                                            Triple(BackgroundSyncMode.QUIET, "Quiet", "bg_sync_quiet"),
+                                            Triple(BackgroundSyncMode.LIVE, "Live", "bg_sync_live"),
+                                        ),
+                                        selected = settings.backgroundSyncMode,
+                                        onSelect = { mode ->
+                                            MintHaptics.tap(view)
+                                            onSetBackgroundSyncMode(mode)
+                                        },
+                                        modifier = Modifier.width(136.dp),
+                                    )
+                                }
+
+                                if (settings.backgroundSyncMode == BackgroundSyncMode.LIVE &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(MintShapes.sm))
+                                            .background(colors.surface3)
+                                            .clickable {
+                                                MintHaptics.tap(view)
+                                                val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                    putExtra(Settings.EXTRA_CHANNEL_ID, NotificationChannels.CHANNEL_SYNC)
+                                                }
+                                                runCatching { context.startActivity(intent) }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag("hide_sync_channel_button"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.NotificationsOff,
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "Hide background channel in Android",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 HorizontalDivider(
@@ -494,11 +715,35 @@ fun SettingsConnectScreen(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = colors.ink,
                                     )
-                                    Text(
-                                        text = subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (parakeetModelState is ParakeetModelState.Error) colors.amber else colors.inkMuted,
-                                    )
+                                    if (parakeetModelState is ParakeetModelState.Downloading) {
+                                        val pct = (parakeetModelState.progress * 100).toInt().coerceIn(0, 100)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = "Downloading…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                            )
+                                            RollingCounterText(
+                                                text = "$pct%",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.ink,
+                                            )
+                                            Text(
+                                                text = "(${parakeetModelState.downloadedMb} / ${parakeetModelState.totalMb} MB)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (parakeetModelState is ParakeetModelState.Error) colors.amber else colors.inkMuted,
+                                        )
+                                    }
                                 }
 
                                 when (parakeetModelState) {
