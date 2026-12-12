@@ -819,6 +819,93 @@ class HermesProtocolTest {
         gateway.close()
     }
 
+    @Test
+    fun `hermes 1_0_x passwordLogin completes native PKCE broker flow and parses socket-ticket arrays`() = runTest {
+        var capturedState = ""
+        var capturedChallenge = ""
+        val engine = MockEngine { request ->
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (request.url.encodedPath) {
+                "/api/auth/providers" -> respond(
+                    """{"providers":[{"name":"basic","display_name":"Username & Password","supports_password":true}]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/auth/native/authorize" -> {
+                    assertEquals("basic", request.url.parameters["provider"])
+                    assertEquals("S256", request.url.parameters["code_challenge_method"])
+                    capturedChallenge = request.url.parameters["code_challenge"].orEmpty()
+                    capturedState = request.url.parameters["state"].orEmpty()
+                    respond(
+                        content = "",
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(
+                            HttpHeaders.Location to listOf("/login"),
+                            HttpHeaders.SetCookie to listOf(
+                                "__Host-hermes_session_pkce_abc=broker_cookie_val; HttpOnly; Max-Age=600; Path=/; Secure",
+                            ),
+                        ),
+                    )
+                }
+                "/auth/password-login" -> {
+                    assertEquals("__Host-hermes_session_pkce_abc=broker_cookie_val", request.headers[HttpHeaders.Cookie])
+                    val bodyText = (request.body as io.ktor.http.content.TextContent).text
+                    val bodyObj = HermesJson.parseToJsonElement(bodyText) as JsonObject
+                    assertEquals("basic", bodyObj["provider"]?.jsonPrimitive?.content)
+                    val password = bodyObj["password"]?.jsonPrimitive?.content
+                    if (password == "wrong") {
+                        respond("""{"detail":"Invalid credentials"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+                    } else {
+                        assertEquals("admin", bodyObj["username"]?.jsonPrimitive?.content)
+                        respond(
+                            """{"ok":true,"next":"http://127.0.0.1:1/callback?code=gw_code_99&state=$capturedState"}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                    }
+                }
+                "/auth/native/token" -> {
+                    val bodyText = (request.body as io.ktor.http.content.TextContent).text
+                    val bodyObj = HermesJson.parseToJsonElement(bodyText) as JsonObject
+                    assertEquals("gw_code_99", bodyObj["code"]?.jsonPrimitive?.content)
+                    val verifier = bodyObj["code_verifier"]?.jsonPrimitive?.content.orEmpty()
+                    assertEquals(capturedChallenge, PkceHelper.computeS256Challenge(verifier))
+                    respond(
+                        """{"access_token":"native_at_1","refresh_token":"native_rt_1","token_type":"Bearer","provider":"basic","user_id":"admin"}""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
+                }
+                "/api/webapp/socket-ticket" -> respond(
+                    """{"tickets":[{"socket":"gateway","ticket":"tk_gw_arr","ttl_seconds":30},{"socket":"transcribe-stream","ticket":"tk_stt_arr","ttl_seconds":30}],"ttl_seconds":30}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+            }
+        }
+
+        val http = HermesHttpClient(engine)
+        val tokens = http.passwordLogin("https://h:9120", "admin", "secret")
+        assertEquals("native_at_1", tokens.accessToken)
+        assertEquals("native_rt_1", tokens.refreshToken)
+        assertEquals("basic", tokens.provider)
+
+        var badCredsMessage = ""
+        try {
+            http.passwordLogin("https://h:9120", "admin", "wrong")
+        } catch (err: IllegalStateException) {
+            badCredsMessage = err.message.orEmpty()
+        }
+        assertTrue(badCredsMessage.contains("401"))
+        assertTrue(badCredsMessage.contains("Invalid credentials"))
+
+        val tickets = http.requestSocketTickets("https://h:9120", "native_at_1", listOf("gateway", "transcribe-stream"))
+        assertEquals("tk_gw_arr", tickets["gateway"])
+        assertEquals("tk_stt_arr", tickets["transcribe-stream"])
+        http.close()
+    }
+
     private fun attemptWatermarks(): Boolean = true
 }
 

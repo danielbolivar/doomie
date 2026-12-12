@@ -142,7 +142,7 @@ class PkceAuthManager(
 
         val updated = current.copy(
             serverUrl = HermesHttpClient.normalizeBaseUrl(effectiveBase),
-            mode = AuthMode.OAUTH_PKCE,
+            mode = current.mode,
             accessToken = refreshed.accessToken,
             refreshToken = refreshed.refreshToken?.takeIf { it.isNotBlank() } ?: refreshToken,
             providerName = refreshed.provider ?: current.providerName,

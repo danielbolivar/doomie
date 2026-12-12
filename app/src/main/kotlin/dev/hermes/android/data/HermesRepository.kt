@@ -574,7 +574,16 @@ class HermesRepository(
                 httpClient.fetchHealth(cleanUrl)
                 markConnectStepDone(stepIndex = 0)
 
-                val tokenResp = httpClient.passwordLogin(cleanUrl, username.trim(), password)
+                val passwordProvider = _state.value.authProviders
+                    .firstOrNull { it.supportsPassword }
+                    ?.name
+                    ?.takeIf { it.isNotBlank() }
+                val tokenResp = httpClient.passwordLogin(
+                    baseUrl = cleanUrl,
+                    username = username.trim(),
+                    password = password,
+                    provider = passwordProvider,
+                )
                 val session = AuthSession(
                     serverUrl = cleanUrl,
                     mode = AuthMode.BASIC_PASSWORD,

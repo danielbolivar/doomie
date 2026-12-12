@@ -32,6 +32,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 class HermesHttpClient(
@@ -45,6 +47,10 @@ class HermesHttpClient(
         install(WebSockets) {
             pingIntervalMillis = 15_000L
         }
+    }
+
+    private val noRedirectClient: HttpClient = httpClient.config {
+        followRedirects = false
     }
 
     suspend fun fetchHealth(baseUrl: String): HealthResponse {
@@ -119,21 +125,86 @@ class HermesHttpClient(
         baseUrl: String,
         username: String,
         password: String,
+        provider: String? = null,
     ): AuthTokenResponse {
         val cleanBase = normalizeBaseUrl(baseUrl)
-        val response = httpClient.post("$cleanBase/auth/password-login") {
+        val resolvedProvider = provider?.trim()?.takeIf { it.isNotEmpty() }
+            ?: runCatching {
+                fetchAuthProviders(cleanBase).providers
+                    .firstOrNull { it.supportsPassword }
+                    ?.name
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+            ?: "basic"
+
+        // Hermes 1.0.x password login uses the RFC 8252 native broker flow so the server issues
+        // standalone Bearer + refresh tokens instead of browser-only session cookies:
+        //   1) GET /auth/native/authorize (no redirects) -> sets PKCE broker cookie
+        //   2) POST /auth/password-login with Cookie + {provider, username, password} -> {"ok": true, "next": "...?code=...&state=..."}
+        //   3) POST /auth/native/token with {code, code_verifier} -> {access_token, refresh_token, ...}
+        val codeVerifier = PkceHelper.generateCodeVerifier()
+        val codeChallenge = PkceHelper.computeS256Challenge(codeVerifier)
+        val expectedState = PkceHelper.generateState()
+        val redirectUri = "http://127.0.0.1:1/callback"
+        val authorizeUrl = buildPkceAuthorizeUrl(
+            baseUrl = cleanBase,
+            provider = resolvedProvider,
+            codeChallenge = codeChallenge,
+            redirectUri = redirectUri,
+            state = expectedState,
+        )
+        val authStart = runCatching { noRedirectClient.get(authorizeUrl) }.getOrNull()
+        val pkceCookieHeader = authStart
+            ?.headers
+            ?.getAll(HttpHeaders.SetCookie)
+            .orEmpty()
+            .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { it.contains('=') } }
+            .joinToString("; ")
+
+        val response = noRedirectClient.post("$cleanBase/auth/password-login") {
             contentType(ContentType.Application.Json)
+            if (pkceCookieHeader.isNotBlank()) {
+                header(HttpHeaders.Cookie, pkceCookieHeader)
+            }
             setBody(
                 buildJsonObject {
+                    put("provider", resolvedProvider)
                     put("username", username)
                     put("password", password)
                 },
             )
         }
+        val rawBody = runCatching { response.bodyAsText() }.getOrDefault("")
         if (!response.status.isSuccess()) {
-            throw IllegalStateException("Password login failed (${response.status.value})")
+            val detail = extractErrorDetail(rawBody)
+            val suffix = if (detail.isNullOrBlank()) "" else ": $detail"
+            throw IllegalStateException("Password login failed (${response.status.value})$suffix")
         }
-        return response.body()
+
+        // Backwards compatibility for servers/mocks that return bearer tokens directly.
+        val directToken = runCatching { HermesJson.decodeFromString<AuthTokenResponse>(rawBody) }.getOrNull()
+        if (directToken != null && directToken.accessToken.isNotBlank()) {
+            return directToken
+        }
+
+        val payloadObj = runCatching { HermesJson.parseToJsonElement(rawBody) as? JsonObject }.getOrNull()
+        val nextUrl = (payloadObj?.get("next") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val callbackParams = parseQueryParams(nextUrl)
+        val authCode = callbackParams["code"]?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Password login did not return an authorization code")
+        val returnedState = callbackParams["state"]
+        if (!returnedState.isNullOrBlank() && returnedState != expectedState) {
+            throw SecurityException("OAuth state mismatch during password login")
+        }
+
+        return exchangePkceCode(
+            baseUrl = cleanBase,
+            code = authCode,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+            provider = resolvedProvider,
+        )
     }
 
     suspend fun exchangePkceCode(
@@ -156,7 +227,9 @@ class HermesHttpClient(
             )
         }
         if (!response.status.isSuccess()) {
-            throw IllegalStateException("PKCE token exchange failed (${response.status.value})")
+            val detail = extractErrorDetail(runCatching { response.bodyAsText() }.getOrDefault(""))
+            val suffix = if (detail.isNullOrBlank()) "" else ": $detail"
+            throw IllegalStateException("PKCE token exchange failed (${response.status.value})$suffix")
         }
         return response.body()
     }
@@ -177,7 +250,9 @@ class HermesHttpClient(
             )
         }
         if (!response.status.isSuccess()) {
-            throw IllegalStateException("Token refresh failed (${response.status.value})")
+            val detail = extractErrorDetail(runCatching { response.bodyAsText() }.getOrDefault(""))
+            val suffix = if (detail.isNullOrBlank()) "" else ": $detail"
+            throw IllegalStateException("Token refresh failed (${response.status.value})$suffix")
         }
         return response.body()
     }
@@ -499,6 +574,22 @@ class HermesHttpClient(
         requestedSockets: List<String>,
     ): Map<String, String> {
         val obj = element as? JsonObject ?: return emptyMap()
+        val ticketsArray = obj["tickets"] as? JsonArray
+        if (ticketsArray != null) {
+            val mapped = linkedMapOf<String, String>()
+            ticketsArray.forEachIndexed { idx, item ->
+                val entry = item as? JsonObject ?: return@forEachIndexed
+                val socketName = (entry["socket"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?: requestedSockets.getOrNull(idx)
+                    ?: return@forEachIndexed
+                val ticket = (entry["ticket"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return@forEachIndexed
+                mapped[socketName] = ticket
+            }
+            if (mapped.isNotEmpty()) return mapped
+        }
         val ticketsObj = obj["tickets"] as? JsonObject
         if (ticketsObj != null) {
             return ticketsObj.entries.mapNotNull { (k, v) ->
@@ -515,7 +606,37 @@ class HermesHttpClient(
         }.toMap()
     }
 
+    private fun extractErrorDetail(rawBody: String): String? {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return null
+        val obj = runCatching { HermesJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+        val detailEl = obj?.get("detail") ?: obj?.get("error")
+        return when (detailEl) {
+            is JsonPrimitive -> detailEl.contentOrNull?.takeIf { it.isNotBlank() }
+            is JsonArray -> detailEl.firstOrNull()?.let { item ->
+                ((item as? JsonObject)?.get("msg") as? JsonPrimitive)?.contentOrNull
+            }
+            else -> null
+        }
+    }
+
+    private fun parseQueryParams(url: String): Map<String, String> {
+        val queryStart = url.indexOf('?')
+        if (queryStart < 0 || queryStart == url.lastIndex) return emptyMap()
+        val query = url.substring(queryStart + 1).substringBefore('#')
+        return query.split('&')
+            .mapNotNull { pair ->
+                val eq = pair.indexOf('=')
+                if (eq <= 0) return@mapNotNull null
+                val key = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8.name())
+                val value = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8.name())
+                key to value
+            }
+            .toMap()
+    }
+
     fun close() {
+        runCatching { noRedirectClient.close() }
         httpClient.close()
     }
 
