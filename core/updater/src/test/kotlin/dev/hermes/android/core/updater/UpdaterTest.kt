@@ -112,4 +112,50 @@ class UpdaterTest {
         assertTrue(cached is UpdateCheckResult.NotModified)
         assertEquals(2, callCount)
     }
+
+    @Test
+    fun `matches release workflow naming hermes-android-v0_1_1_apk and compares 0_1_0 vs v0_1_1`() = runTest {
+        val engine = MockEngine { _ ->
+            respond(
+                content = """
+                    {
+                      "tag_name": "v0.1.1",
+                      "name": "v0.1.1",
+                      "body": "- Added FOSS QR scanner\n- Added Room offline cache",
+                      "html_url": "https://github.com/danielbolivar/hermes-android/releases/tag/v0.1.1",
+                      "assets": [
+                        {
+                          "name": "hermes-android-v0.1.1-unsigned.apk",
+                          "browser_download_url": "https://example.invalid/unsigned.apk",
+                          "size": 1000
+                        },
+                        {
+                          "name": "hermes-android-v0.1.1.apk",
+                          "browser_download_url": "https://example.invalid/hermes-android-v0.1.1.apk",
+                          "size": 9500000
+                        },
+                        {
+                          "name": "SHA256SUMS.txt",
+                          "browser_download_url": "https://example.invalid/SHA256SUMS.txt",
+                          "size": 100
+                        }
+                      ]
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+        val result = updater.checkLatestRelease(currentVersionName = "0.1.0")
+        assertTrue(result is UpdateCheckResult.UpdateAvailable)
+        val info = (result as UpdateCheckResult.UpdateAvailable).release
+        assertEquals("v0.1.1", info.versionTag)
+        assertEquals("hermes-android-v0.1.1.apk", info.apkAssetName)
+        assertEquals("https://example.invalid/SHA256SUMS.txt", info.checksumsUrl)
+
+        val same = updater.checkLatestRelease(currentVersionName = "0.1.1")
+        assertTrue(same is UpdateCheckResult.UpToDate)
+    }
 }

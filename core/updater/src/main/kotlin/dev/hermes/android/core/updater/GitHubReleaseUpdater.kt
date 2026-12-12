@@ -59,9 +59,12 @@ class GitHubReleaseUpdater(
             return UpdateCheckResult.UpToDate(etag)
         }
 
-        val apkAsset = dto.assets.firstOrNull {
-            it.name.endsWith(".apk", ignoreCase = true) && it.name.contains("arm64", ignoreCase = true)
-        } ?: dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+        val apkAssets = dto.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        val signedApks = apkAssets.filterNot { it.name.contains("unsigned", ignoreCase = true) }
+        val candidates = signedApks.ifEmpty { apkAssets }
+        val apkAsset = candidates.firstOrNull { it.name.contains("arm64", ignoreCase = true) }
+            ?: candidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) }
+            ?: candidates.firstOrNull()
             ?: return UpdateCheckResult.Failed("No APK asset found in ${dto.tagName}")
 
         val sumsAsset = dto.assets.firstOrNull {

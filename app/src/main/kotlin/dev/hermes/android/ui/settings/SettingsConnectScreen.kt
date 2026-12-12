@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +73,7 @@ fun SettingsConnectScreen(
     availableUpdate: ReleaseInfo?,
     updateStatusMessage: String?,
     onBack: () -> Unit,
+    onOpenQrScanner: () -> Unit,
     onTestConnection: (String, String) -> Unit,
     onConnectLive: (String, String) -> Unit,
     onSelectDefaultTalkAgent: (String) -> Unit,
@@ -135,6 +137,27 @@ fun SettingsConnectScreen(
                         else -> InkMuted
                     },
                 )
+
+                // Big 1-tap FOSS QR Code pairing button
+                Button(
+                    onClick = onOpenQrScanner,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintPrimary,
+                        contentColor = MintOnPrimary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = MintOnPrimary,
+                    )
+                    Spacer(modifier = Modifier.padding(horizontal = 5.dp))
+                    Text("Scan QR code", style = MaterialTheme.typography.labelLarge)
+                }
 
                 OutlinedTextField(
                     value = serverUrl,

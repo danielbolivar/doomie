@@ -2,6 +2,7 @@ package dev.hermes.android.data
 
 import android.content.Context
 import dev.hermes.android.BuildConfig
+import dev.hermes.android.core.database.HermesLocalCache
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.BuddyMood
@@ -30,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -111,6 +113,7 @@ class HermesRepository(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = PreferencesStore(context)
+    private val localCache = HermesLocalCache(context)
     private val httpClient = HermesHttpClient()
     private val gateway = HermesGatewayClient(httpClient = httpClient, appVersion = BuildConfig.VERSION_NAME)
     private val updater = GitHubReleaseUpdater()
@@ -119,8 +122,48 @@ class HermesRepository(
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private var demoStreamJob: Job? = null
+    private var lastConnectedServerUrl: String? = null
 
     init {
+        // Hydrate offline Room cache immediately on cold start
+        scope.launch(Dispatchers.IO) {
+            val initialPrefs = prefs.settingsFlow.first()
+            lastConnectedServerUrl = initialPrefs.serverUrl
+            val snapshot = runCatching { localCache.loadSnapshot() }.getOrNull()
+
+            if (snapshot != null && !snapshot.isEmpty) {
+                val mergedPins = snapshot.pinnedKeys.ifEmpty { initialPrefs.pinnedKeys }
+                _state.update { st ->
+                    st.copy(
+                        settings = initialPrefs.copy(pinnedKeys = mergedPins),
+                        agents = snapshot.agents.ifEmpty { if (initialPrefs.demoMode) DemoFixtures.agents else emptyList() },
+                        groups = snapshot.groups,
+                        projects = snapshot.projects,
+                        sessions = snapshot.sessions.ifEmpty {
+                            if (initialPrefs.demoMode) DemoFixtures.initialSessions() else emptyMap()
+                        },
+                    )
+                }
+            } else if (initialPrefs.demoMode) {
+                // Seed Room cache on first Demo Mode launch so edits/messages survive restarts
+                runCatching {
+                    localCache.replaceCatalog(DemoFixtures.agents, DemoFixtures.groups, DemoFixtures.projects)
+                    localCache.saveAllSessions(DemoFixtures.initialSessions())
+                    localCache.replacePinnedKeys(initialPrefs.pinnedKeys)
+                }
+            } else {
+                _state.update { st ->
+                    st.copy(
+                        settings = initialPrefs,
+                        agents = emptyList(),
+                        groups = emptyList(),
+                        projects = emptyList(),
+                        sessions = emptyMap(),
+                    )
+                }
+            }
+        }
+
         scope.launch {
             prefs.settingsFlow.collect { stored ->
                 _state.update { it.copy(settings = stored) }
@@ -137,7 +180,11 @@ class HermesRepository(
     }
 
     fun togglePin(itemKey: String) {
-        scope.launch { prefs.togglePin(itemKey) }
+        scope.launch(Dispatchers.IO) {
+            val wasPinned = itemKey in _state.value.settings.pinnedKeys
+            prefs.togglePin(itemKey)
+            runCatching { localCache.setPinned(itemKey, !wasPinned) }
+        }
     }
 
     fun setDefaultTalkAgent(agentId: String) {
@@ -145,16 +192,21 @@ class HermesRepository(
     }
 
     fun setDemoMode(enabled: Boolean) {
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             prefs.setDemoMode(enabled)
             if (enabled) {
                 gateway.disconnect()
+                val demoSessions = DemoFixtures.initialSessions()
+                runCatching {
+                    localCache.replaceCatalog(DemoFixtures.agents, DemoFixtures.groups, DemoFixtures.projects)
+                    localCache.saveAllSessions(demoSessions)
+                }
                 _state.update {
                     it.copy(
                         agents = DemoFixtures.agents,
                         groups = DemoFixtures.groups,
                         projects = DemoFixtures.projects,
-                        sessions = DemoFixtures.initialSessions(),
+                        sessions = demoSessions,
                         connectionTestStatus = "Demo Mode active",
                     )
                 }
@@ -186,11 +238,28 @@ class HermesRepository(
 
     fun connectLive(serverUrl: String, bearerToken: String) {
         scope.launch(Dispatchers.IO) {
-            prefs.saveConnection(serverUrl, bearerToken)
+            val normalizedNew = HermesHttpClient.normalizeBaseUrl(serverUrl)
+            val normalizedPrev = lastConnectedServerUrl?.let { HermesHttpClient.normalizeBaseUrl(it) }
+            val switchedServer = normalizedPrev != null && !normalizedPrev.equals(normalizedNew, ignoreCase = true)
+
+            prefs.saveConnection(normalizedNew, bearerToken)
             prefs.setDemoMode(false)
+            if (switchedServer) {
+                runCatching { localCache.clearForServerSwitch() }
+                _state.update {
+                    it.copy(
+                        agents = emptyList(),
+                        groups = emptyList(),
+                        projects = emptyList(),
+                        sessions = emptyMap(),
+                    )
+                }
+            }
+            lastConnectedServerUrl = normalizedNew
+
             _state.update { it.copy(connectionTestStatus = "Connecting to /api/ws...") }
 
-            val result = gateway.connect(serverUrl, bearerToken)
+            val result = gateway.connect(normalizedNew, bearerToken)
             result.onSuccess { health ->
                 val profiles = runCatching { gateway.listProfiles() }.getOrDefault(emptyList())
                 val groups = runCatching { gateway.listGroups() }.getOrDefault(emptyList())
@@ -200,9 +269,13 @@ class HermesRepository(
                     )
                 }.getOrDefault(emptyList())
 
+                runCatching {
+                    localCache.replaceCatalog(profiles, groups, projects)
+                }
+
                 _state.update { current ->
                     current.copy(
-                        agents = profiles.ifEmpty { current.agents },
+                        agents = profiles,
                         groups = groups,
                         projects = projects,
                         connectionTestStatus = "Connected to Hermes ${health.displayVersion.ifBlank { health.version }}",
@@ -235,6 +308,7 @@ class HermesRepository(
             projectId = if (item.kind == HomeItemKind.PROJECT) item.targetId else null,
         )
         _state.update { it.copy(sessions = it.sessions + (item.key to created)) }
+        persistSessionAsync(item.key, created)
         return created
     }
 
@@ -254,14 +328,14 @@ class HermesRepository(
             !_state.value.settings.demoMode
 
         if (isConnectedLive) {
-            _state.update { st ->
-                val updated = session.copy(
-                    messages = session.messages + userMsg,
-                    isStreaming = true,
-                    activeMood = BuddyMood.THINKING,
-                )
-                st.copy(sessions = st.sessions + (sessionKey to updated))
-            }
+            val updated = session.copy(
+                messages = session.messages + userMsg,
+                isStreaming = true,
+                activeMood = BuddyMood.THINKING,
+            )
+            _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
+            persistSessionAsync(sessionKey, updated)
+
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     val targetGroupId = session.groupId
@@ -302,10 +376,9 @@ class HermesRepository(
                 text = "[Steer] $clean",
                 timestampLabel = "Now",
             )
-            _state.update { st ->
-                val s = st.sessions[sessionKey] ?: return@update st
-                st.copy(sessions = st.sessions + (sessionKey to s.copy(messages = s.messages + steerMsg)))
-            }
+            val updated = session.copy(messages = session.messages + steerMsg)
+            _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
+            persistSessionAsync(sessionKey, updated)
         }
     }
 
@@ -322,20 +395,14 @@ class HermesRepository(
             }
         }
 
-        _state.update { st ->
-            val current = st.sessions[sessionKey] ?: return@update st
-            val finalized = current.messages.map { it.copy(isStreaming = false) }
-            st.copy(
-                sessions = st.sessions + (
-                    sessionKey to current.copy(
-                        messages = finalized,
-                        isStreaming = false,
-                        activeMood = BuddyMood.IDLE,
-                        activeToolLabel = null,
-                    )
-                ),
-            )
-        }
+        val updated = session.copy(
+            messages = session.messages.map { it.copy(isStreaming = false) },
+            isStreaming = false,
+            activeMood = BuddyMood.IDLE,
+            activeToolLabel = null,
+        )
+        _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
+        persistSessionAsync(sessionKey, updated)
     }
 
     fun respondApproval(sessionKey: String, choice: ApprovalChoice) {
@@ -378,6 +445,13 @@ class HermesRepository(
             resolvedApprovalSummary = label,
         )
 
+        val updatedSession = session.copy(
+            pendingApproval = null,
+            activeMood = BuddyMood.HAPPY,
+            subtitle = "Ready",
+            messages = session.messages + reply,
+        )
+
         _state.update { st ->
             val updatedAgents = st.agents.map { agent ->
                 if (agent.id == session.targetId) {
@@ -392,17 +466,13 @@ class HermesRepository(
                     agent
                 }
             }
-            val updatedSession = session.copy(
-                pendingApproval = null,
-                activeMood = BuddyMood.HAPPY,
-                subtitle = "Ready",
-                messages = session.messages + reply,
-            )
             st.copy(
                 agents = updatedAgents,
                 sessions = st.sessions + (sessionKey to updatedSession),
             )
         }
+        persistSessionAsync(sessionKey, updatedSession)
+        persistCatalogAsync()
     }
 
     fun checkForUpdates() {
@@ -484,6 +554,21 @@ class HermesRepository(
         _state.update { it.copy(updateDownloadState = UpdateDownloadState.Idle) }
     }
 
+    private fun persistSessionAsync(sessionKey: String, session: ChatSession) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { localCache.saveSession(sessionKey, session) }
+        }
+    }
+
+    private fun persistCatalogAsync() {
+        val current = _state.value
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                localCache.replaceCatalog(current.agents, current.groups, current.projects)
+            }
+        }
+    }
+
     private fun simulateDemoStream(
         sessionKey: String,
         session: ChatSession,
@@ -558,25 +643,26 @@ class HermesRepository(
                     )
                 }
             }
+            var completedSession: ChatSession? = null
             _state.update { st ->
                 val current = st.sessions[sessionKey] ?: return@update st
                 val msgs = current.messages.map {
                     if (it.id == streamId) it.copy(isStreaming = false) else it
                 }
-                st.copy(
-                    sessions = st.sessions + (
-                        sessionKey to current.copy(
-                            messages = msgs,
-                            isStreaming = false,
-                            activeMood = BuddyMood.HAPPY,
-                        )
-                    ),
+                val done = current.copy(
+                    messages = msgs,
+                    isStreaming = false,
+                    activeMood = BuddyMood.HAPPY,
                 )
+                completedSession = done
+                st.copy(sessions = st.sessions + (sessionKey to done))
             }
+            completedSession?.let { persistSessionAsync(sessionKey, it) }
         }
     }
 
     private fun appendAgentMessage(sessionKey: String, text: String) {
+        var updatedSession: ChatSession? = null
         _state.update { st ->
             val current = st.sessions[sessionKey] ?: return@update st
             val msg = ChatMessage(
@@ -586,22 +672,21 @@ class HermesRepository(
                 text = text,
                 timestampLabel = "Now",
             )
-            st.copy(
-                sessions = st.sessions + (
-                    sessionKey to current.copy(
-                        messages = current.messages + msg,
-                        isStreaming = false,
-                        activeMood = BuddyMood.IDLE,
-                    )
-                ),
+            val next = current.copy(
+                messages = current.messages + msg,
+                isStreaming = false,
+                activeMood = BuddyMood.IDLE,
             )
+            updatedSession = next
+            st.copy(sessions = st.sessions + (sessionKey to next))
         }
+        updatedSession?.let { persistSessionAsync(sessionKey, it) }
     }
 
     private fun handleGatewayEvent(event: HermesGatewayEvent) {
         when (event) {
             is HermesGatewayEvent.MessageDelta -> {
-                updateSessionById(event.sessionId) { session ->
+                updateSessionById(event.sessionId, persist = false) { session ->
                     val last = session.messages.lastOrNull()
                     val updatedMsgs = if (last != null && last.author == MessageAuthor.AGENT && last.isStreaming) {
                         session.messages.dropLast(1) + last.copy(text = last.text + event.delta)
@@ -624,7 +709,7 @@ class HermesRepository(
             }
 
             is HermesGatewayEvent.ReasoningDelta -> {
-                updateSessionById(event.sessionId) { session ->
+                updateSessionById(event.sessionId, persist = false) { session ->
                     session.copy(
                         activeThinkingText = session.activeThinkingText + event.delta,
                         activeMood = BuddyMood.THINKING,
@@ -634,7 +719,7 @@ class HermesRepository(
             }
 
             is HermesGatewayEvent.ToolStart -> {
-                updateSessionById(event.sessionId) { session ->
+                updateSessionById(event.sessionId, persist = false) { session ->
                     session.copy(
                         activeMood = BuddyMood.USING_TOOL,
                         activeToolLabel = "${event.name}: ${event.preview}".trimEnd(':', ' '),
@@ -643,13 +728,13 @@ class HermesRepository(
             }
 
             is HermesGatewayEvent.ToolComplete -> {
-                updateSessionById(event.sessionId) { session ->
+                updateSessionById(event.sessionId, persist = false) { session ->
                     session.copy(activeToolLabel = null)
                 }
             }
 
             is HermesGatewayEvent.MessageComplete -> {
-                updateSessionById(event.sessionId) { session ->
+                updateSessionById(event.sessionId, persist = true) { session ->
                     val finalized = session.messages.map {
                         if (it.isStreaming) {
                             it.copy(
@@ -672,7 +757,7 @@ class HermesRepository(
             }
 
             is HermesGatewayEvent.ApprovalRequested -> {
-                updateSessionById(event.request.sessionId) { session ->
+                updateSessionById(event.request.sessionId, persist = true) { session ->
                     session.copy(
                         pendingApproval = event.request,
                         activeMood = BuddyMood.WAITING_APPROVAL,
@@ -682,9 +767,11 @@ class HermesRepository(
 
             is HermesGatewayEvent.RequestCancelled -> {
                 _state.update { st ->
-                    val updated = st.sessions.mapValues { (_, s) ->
+                    val updated = st.sessions.mapValues { (key, s) ->
                         if (s.pendingApproval?.requestId == event.requestId) {
-                            s.copy(pendingApproval = null, activeMood = BuddyMood.IDLE)
+                            val cleared = s.copy(pendingApproval = null, activeMood = BuddyMood.IDLE)
+                            persistSessionAsync(key, cleared)
+                            cleared
                         } else {
                             s
                         }
@@ -697,10 +784,20 @@ class HermesRepository(
         }
     }
 
-    private fun updateSessionById(sessionId: String, transform: (ChatSession) -> ChatSession) {
+    private fun updateSessionById(
+        sessionId: String,
+        persist: Boolean,
+        transform: (ChatSession) -> ChatSession,
+    ) {
+        var persistedPair: Pair<String, ChatSession>? = null
         _state.update { st ->
             val match = st.sessions.entries.firstOrNull { it.value.id == sessionId } ?: return@update st
-            st.copy(sessions = st.sessions + (match.key to transform(match.value)))
+            val next = transform(match.value)
+            if (persist) {
+                persistedPair = match.key to next
+            }
+            st.copy(sessions = st.sessions + (match.key to next))
         }
+        persistedPair?.let { (key, session) -> persistSessionAsync(key, session) }
     }
 }

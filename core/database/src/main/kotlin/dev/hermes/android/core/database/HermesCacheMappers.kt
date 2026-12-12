@@ -1,0 +1,196 @@
+package dev.hermes.android.core.database
+
+import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.ApprovalRequest
+import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.ChatMessage
+import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.GroupRoom
+import dev.hermes.android.core.model.HermesProject
+import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.PinnedEntry
+import dev.hermes.android.core.model.ToolStep
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+object HermesCacheMappers {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    fun AgentProfile.toEntity(sortOrder: Int): CachedAgentEntity =
+        CachedAgentEntity(
+            id = id,
+            displayName = displayName,
+            description = description,
+            model = model,
+            provider = provider,
+            skillCount = skillCount,
+            accentHex = accentHex,
+            moodName = mood.name,
+            lastSessionId = lastSessionId,
+            lastPreview = lastPreview,
+            lastUpdatedLabel = lastUpdatedLabel,
+            unreadCount = unreadCount,
+            hasPendingApproval = hasPendingApproval,
+            sortOrder = sortOrder,
+        )
+
+    fun CachedAgentEntity.toDomain(): AgentProfile =
+        AgentProfile(
+            id = id,
+            displayName = displayName,
+            description = description,
+            model = model,
+            provider = provider,
+            skillCount = skillCount,
+            accentHex = accentHex,
+            mood = runCatching { BuddyMood.valueOf(moodName) }.getOrDefault(BuddyMood.IDLE),
+            lastSessionId = lastSessionId,
+            lastPreview = lastPreview,
+            lastUpdatedLabel = lastUpdatedLabel,
+            unreadCount = unreadCount,
+            hasPendingApproval = hasPendingApproval,
+        )
+
+    fun GroupRoom.toEntity(sortOrder: Int): CachedGroupEntity =
+        CachedGroupEntity(
+            id = id,
+            name = name,
+            memberIdsJson = json.encodeToString(memberIds),
+            memberNamesJson = json.encodeToString(memberNames),
+            lastPreview = lastPreview,
+            lastUpdatedLabel = lastUpdatedLabel,
+            unreadCount = unreadCount,
+            isActive = isActive,
+            sortOrder = sortOrder,
+        )
+
+    fun CachedGroupEntity.toDomain(): GroupRoom =
+        GroupRoom(
+            id = id,
+            name = name,
+            memberIds = runCatching { json.decodeFromString<List<String>>(memberIdsJson) }.getOrDefault(emptyList()),
+            memberNames = runCatching { json.decodeFromString<List<String>>(memberNamesJson) }.getOrDefault(emptyList()),
+            lastPreview = lastPreview,
+            lastUpdatedLabel = lastUpdatedLabel,
+            unreadCount = unreadCount,
+            isActive = isActive,
+        )
+
+    fun HermesProject.toEntity(sortOrder: Int): CachedProjectEntity =
+        CachedProjectEntity(
+            id = id,
+            label = label,
+            agentProfileId = agentProfileId,
+            branch = branch,
+            sessionCount = sessionCount,
+            lastSessionId = lastSessionId,
+            lastPreview = lastPreview,
+            lastUpdatedLabel = lastUpdatedLabel,
+            accentHex = accentHex,
+            unreadCount = unreadCount,
+            sortOrder = sortOrder,
+        )
+
+    fun CachedProjectEntity.toDomain(): HermesProject =
+        HermesProject(
+            id = id,
+            label = label,
+            agentProfileId = agentProfileId,
+            branch = branch,
+            sessionCount = sessionCount,
+            lastSessionId = lastSessionId,
+            lastPreview = lastPreview,
+            lastUpdatedLabel = lastUpdatedLabel,
+            accentHex = accentHex,
+            unreadCount = unreadCount,
+        )
+
+    fun ChatSession.toEntity(sessionKey: String): CachedSessionEntity =
+        CachedSessionEntity(
+            sessionKey = sessionKey,
+            sessionId = id,
+            kindName = kind.name,
+            targetId = targetId,
+            title = title,
+            subtitle = subtitle,
+            agentProfileId = agentProfileId,
+            projectId = projectId,
+            groupId = groupId,
+            activeMoodName = activeMood.name,
+            pendingApprovalJson = pendingApproval?.let { json.encodeToString(it) },
+        )
+
+    fun ChatMessage.toEntity(sessionKey: String, sequenceOrder: Int): CachedMessageEntity =
+        CachedMessageEntity(
+            id = id,
+            sessionKey = sessionKey,
+            authorName = author.name,
+            senderName = senderName,
+            senderAccentHex = senderAccentHex,
+            text = text,
+            timestampLabel = timestampLabel,
+            thinkingText = thinkingText,
+            toolStepsJson = json.encodeToString(toolSteps),
+            resolvedApprovalSummary = resolvedApprovalSummary,
+            sequenceOrder = sequenceOrder,
+        )
+
+    fun CachedMessageEntity.toDomain(): ChatMessage =
+        ChatMessage(
+            id = id,
+            author = runCatching { MessageAuthor.valueOf(authorName) }.getOrDefault(MessageAuthor.AGENT),
+            senderName = senderName,
+            senderAccentHex = senderAccentHex,
+            text = text,
+            timestampLabel = timestampLabel,
+            thinkingText = thinkingText,
+            toolSteps = runCatching { json.decodeFromString<List<ToolStep>>(toolStepsJson) }.getOrDefault(emptyList()),
+            resolvedApprovalSummary = resolvedApprovalSummary,
+            isStreaming = false,
+        )
+
+    fun CachedSessionEntity.toDomain(messages: List<CachedMessageEntity>): ChatSession =
+        ChatSession(
+            id = sessionId,
+            kind = runCatching { HomeItemKind.valueOf(kindName) }.getOrDefault(HomeItemKind.AGENT),
+            targetId = targetId,
+            title = title,
+            subtitle = subtitle,
+            agentProfileId = agentProfileId,
+            projectId = projectId,
+            groupId = groupId,
+            messages = messages.sortedBy { it.sequenceOrder }.map { it.toDomain() },
+            isStreaming = false,
+            activeMood = runCatching { BuddyMood.valueOf(activeMoodName) }.getOrDefault(BuddyMood.IDLE),
+            pendingApproval = pendingApprovalJson?.let { raw ->
+                runCatching { json.decodeFromString<ApprovalRequest>(raw) }.getOrNull()
+            },
+        )
+
+    fun PinnedEntry.toEntity(pinnedAtMillis: Long = System.currentTimeMillis()): PinnedEntryEntity =
+        PinnedEntryEntity(
+            key = key,
+            kindName = kind.name,
+            targetId = targetId,
+            pinnedAtMillis = pinnedAtMillis,
+        )
+
+    fun PinnedEntryEntity.toDomain(): PinnedEntry =
+        PinnedEntry(
+            key = key,
+            kind = runCatching { HomeItemKind.valueOf(kindName) }.getOrDefault(HomeItemKind.AGENT),
+            targetId = targetId,
+        )
+
+    fun parsePinKey(key: String): PinnedEntry {
+        val prefix = key.substringBefore(":", "agent").uppercase()
+        val targetId = key.substringAfter(":", key)
+        val kind = runCatching { HomeItemKind.valueOf(prefix) }.getOrDefault(HomeItemKind.AGENT)
+        return PinnedEntry(key = key, kind = kind, targetId = targetId)
+    }
+}

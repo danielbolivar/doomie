@@ -12,6 +12,7 @@ import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.components.UpdateBottomSheet
 import dev.hermes.android.ui.home.HomeScreen
+import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.theme.MidnightMintTheme
 import dev.hermes.android.ui.voice.VoiceScreen
@@ -21,6 +22,7 @@ private sealed interface ScreenRoute {
     data class Chat(val sessionKey: String) : ScreenRoute
     data class Voice(val agentId: String) : ScreenRoute
     data object Settings : ScreenRoute
+    data object QrScanner : ScreenRoute
 }
 
 @Composable
@@ -116,12 +118,25 @@ fun HermesApp(repository: HermesRepository) {
                     availableUpdate = state.availableUpdate,
                     updateStatusMessage = state.updateStatusMessage,
                     onBack = { route = ScreenRoute.Home },
+                    onOpenQrScanner = { route = ScreenRoute.QrScanner },
                     onTestConnection = repository::testConnection,
                     onConnectLive = repository::connectLive,
                     onSelectDefaultTalkAgent = repository::setDefaultTalkAgent,
                     onToggleDemoMode = repository::setDemoMode,
                     onCheckUpdates = repository::checkForUpdates,
                     onOpenUpdateSheet = { showUpdateSheet = true },
+                )
+            }
+
+            ScreenRoute.QrScanner -> {
+                QrScannerScreen(
+                    onCancel = { route = ScreenRoute.Settings },
+                    onQrPaired = { payload ->
+                        val token = payload.bearerToken.orEmpty()
+                        repository.testConnection(payload.serverUrl, token)
+                        repository.connectLive(payload.serverUrl, token)
+                        route = ScreenRoute.Settings
+                    },
                 )
             }
         }

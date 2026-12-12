@@ -25,4 +25,5 @@ rootProject.name = "hermes-android"
 include(":app")
 include(":core:model")
 include(":core:protocol")
+include(":core:database")
 include(":core:updater")
