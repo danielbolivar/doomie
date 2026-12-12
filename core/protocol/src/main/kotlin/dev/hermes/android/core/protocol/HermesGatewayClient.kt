@@ -463,12 +463,16 @@ class HermesGatewayClient(
         accentHex: Long? = null,
         description: String? = null,
         soul: String? = null,
+        buddyShape: dev.hermes.android.core.model.BuddyShape? = null,
     ): JsonElement {
         val botsMeta = buildJsonObject {
             if (!displayName.isNullOrBlank()) put("title", displayName.trim())
             if (accentHex != null) {
                 val rgb = accentHex and 0xFFFFFFL
                 put("accent", String.format("#%06X", rgb))
+            }
+            if (buddyShape != null) {
+                put("buddyShape", buddyShape.wireValue)
             }
         }
         return callRpc(

@@ -21,6 +21,7 @@ data class CachedAgentEntity(
     val hasPendingApproval: Boolean,
     val sortOrder: Int,
     val hasAvatar: Boolean = false,
+    val buddyShapeName: String = "",
 )
 
 @Entity(tableName = "cached_groups")

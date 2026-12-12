@@ -480,6 +480,12 @@ data class ProfileDto(
                 (botsMeta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             }
         val resolvedAccent = parseHexColorLong(metaAccentRaw) ?: accents[index % accents.size]
+        val metaShapeRaw = listOf("buddyShape", "buddy_shape", "shape")
+            .firstNotNullOfOrNull { key ->
+                (botsMeta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        val resolvedShape = dev.hermes.android.core.model.BuddyShape.fromWire(metaShapeRaw)
+            ?: dev.hermes.android.core.model.BuddyShape.defaultFor(name)
 
         return AgentProfile(
             id = name,
@@ -496,6 +502,7 @@ data class ProfileDto(
             lastUpdatedLabel = lastSession?.updatedAt?.take(10) ?: "Now",
             hasAvatar = hasAvatar,
             avatarDataUrl = avatarDataUrl,
+            buddyShape = resolvedShape,
         )
     }
 

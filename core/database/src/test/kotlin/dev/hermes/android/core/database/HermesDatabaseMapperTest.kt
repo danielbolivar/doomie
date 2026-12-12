@@ -42,6 +42,7 @@ class HermesDatabaseMapperTest {
             unreadCount = 1,
             hasPendingApproval = true,
             hasAvatar = true,
+            buddyShape = dev.hermes.android.core.model.BuddyShape.DIAMOND,
         )
         assertEquals(agent, agent.toEntity(0).toDomain())
 

@@ -3,6 +3,7 @@ package dev.hermes.android.core.database
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
@@ -41,6 +42,7 @@ object HermesCacheMappers {
             hasPendingApproval = hasPendingApproval,
             sortOrder = sortOrder,
             hasAvatar = hasAvatar,
+            buddyShapeName = buddyShape.name,
         )
 
     fun CachedAgentEntity.toDomain(): AgentProfile =
@@ -59,6 +61,7 @@ object HermesCacheMappers {
             unreadCount = unreadCount,
             hasPendingApproval = hasPendingApproval,
             hasAvatar = hasAvatar,
+            buddyShape = BuddyShape.fromWire(buddyShapeName) ?: BuddyShape.defaultFor(id),
         )
 
     fun GroupRoom.toEntity(sortOrder: Int): CachedGroupEntity =

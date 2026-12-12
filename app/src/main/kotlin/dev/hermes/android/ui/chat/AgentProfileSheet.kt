@@ -27,12 +27,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,17 +61,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.InkMuted
 import dev.hermes.android.ui.theme.InkPrimary
@@ -90,6 +96,11 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 
+private enum class AvatarPickerMode {
+    BUDDY,
+    PHOTO,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentProfileSheet(
@@ -99,7 +110,7 @@ fun AgentProfileSheet(
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onLoadDetails: () -> Unit,
-    onSaveProfile: (displayName: String, accentHex: Long, description: String, soul: String?) -> Unit,
+    onSaveProfile: (displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape) -> Unit,
     onUploadAvatar: (dataUrl: String) -> Unit,
     onClearAvatar: () -> Unit,
     onSetDefaultTalkAgent: () -> Unit,
@@ -109,15 +120,27 @@ fun AgentProfileSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val hasExistingPhoto = agent.hasAvatar || !agent.avatarDataUrl.isNullOrBlank()
     var nameInput by remember(agent.id) { mutableStateOf(agent.displayName) }
     var descriptionInput by remember(agent.id) { mutableStateOf(agent.description) }
     var selectedAccent by remember(agent.id) { mutableLongStateOf(agent.accentHex) }
+    var selectedShape by remember(agent.id) { mutableStateOf(agent.buddyShape) }
+    var avatarMode by remember(agent.id) {
+        mutableStateOf(if (hasExistingPhoto) AvatarPickerMode.PHOTO else AvatarPickerMode.BUDDY)
+    }
+    var localPhotoDataUrl by remember(agent.id) { mutableStateOf(agent.avatarDataUrl) }
     var soulInput by remember(agent.id) { mutableStateOf(details?.soul.orEmpty()) }
     var soulEdited by remember(agent.id) { mutableStateOf(false) }
     var showSoulEditor by remember(agent.id) { mutableStateOf(false) }
 
     LaunchedEffect(agent.id) {
         onLoadDetails()
+    }
+
+    LaunchedEffect(agent.avatarDataUrl) {
+        if (!agent.avatarDataUrl.isNullOrBlank()) {
+            localPhotoDataUrl = agent.avatarDataUrl
+        }
     }
 
     LaunchedEffect(details) {
@@ -138,6 +161,8 @@ fun AgentProfileSheet(
             scope.launch {
                 val dataUrl = withContext(Dispatchers.IO) { encodeAvatarUriToDataUrl(context, uri) }
                 if (!dataUrl.isNullOrBlank()) {
+                    localPhotoDataUrl = dataUrl
+                    avatarMode = AvatarPickerMode.PHOTO
                     onUploadAvatar(dataUrl)
                 }
             }
@@ -171,114 +196,119 @@ fun AgentProfileSheet(
                 .testTag("agent_profile_sheet"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Avatar + quick photo actions
+            // Live Avatar preview + Animated buddy vs Profile photo switcher
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(88.dp)
+                        .size(96.dp)
                         .clip(CircleShape)
                         .clickable {
                             MintHaptics.tap(view)
-                            avatarPicker.launch("image/*")
+                            if (avatarMode == AvatarPickerMode.PHOTO) {
+                                avatarPicker.launch("image/*")
+                            } else {
+                                val entries = BuddyShape.entries
+                                val nextIdx = (entries.indexOf(selectedShape) + 1) % entries.size
+                                selectedShape = entries[nextIdx]
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AgentAvatar(
-                        mood = BuddyMood.HAPPY,
-                        size = 84.dp,
-                        accentColor = Color(selectedAccent),
-                        avatarDataUrl = agent.avatarDataUrl,
-                        showDisc = true,
-                        contentDescription = agent.displayName,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(MintPrimary)
-                            .border(2.dp, MidnightSurface, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PhotoCamera,
-                            contentDescription = "Change icon",
-                            tint = MintOnPrimary,
-                            modifier = Modifier.size(15.dp),
+                    if (avatarMode == AvatarPickerMode.PHOTO && !localPhotoDataUrl.isNullOrBlank()) {
+                        AgentAvatar(
+                            mood = BuddyMood.IDLE,
+                            size = 92.dp,
+                            accentColor = Color(selectedAccent),
+                            avatarDataUrl = localPhotoDataUrl,
+                            buddyShape = selectedShape,
+                            animationSeed = "preview:${agent.id}",
+                            showDisc = true,
+                            contentDescription = agent.displayName,
                         )
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MidnightSurfaceElevated,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .border(1.dp, MidnightHairline, CircleShape)
-                            .clickable {
-                                MintHaptics.tap(view)
-                                avatarPicker.launch("image/*")
-                            }
-                            .testTag("profile_change_icon_button"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    } else if (avatarMode == AvatarPickerMode.PHOTO) {
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .background(MidnightSurfaceElevated)
+                                .border(1.5.dp, Color(selectedAccent).copy(alpha = 0.72f), CircleShape),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoCamera,
-                                contentDescription = null,
-                                tint = MintPrimary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "Change photo",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = InkPrimary,
+                                contentDescription = "Choose photo",
+                                tint = InkSecondary,
+                                modifier = Modifier.size(32.dp),
                             )
                         }
+                    } else {
+                        MidnightMintBuddy(
+                            mood = BuddyMood.IDLE,
+                            size = 92.dp,
+                            accentColor = Color(selectedAccent),
+                            shape = selectedShape,
+                            animationSeed = "preview:${agent.id}:${selectedShape.wireValue}",
+                            showDisc = true,
+                            contentDescription = "${agent.displayName} (${selectedShape.label})",
+                        )
                     }
 
-                    if (agent.hasAvatar || !agent.avatarDataUrl.isNullOrBlank()) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MidnightSurfaceElevated,
+                    if (avatarMode == AvatarPickerMode.PHOTO) {
+                        Box(
                             modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(28.dp)
                                 .clip(CircleShape)
-                                .border(1.dp, MidnightHairline, CircleShape)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    onClearAvatar()
-                                },
+                                .background(MintPrimary)
+                                .border(2.dp, MidnightSurface, CircleShape),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    tint = InkSecondary,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "Use buddy",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = InkSecondary,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = "Change photo",
+                                tint = MintOnPrimary,
+                                modifier = Modifier.size(15.dp),
+                            )
                         }
                     }
+                }
+
+                // Segmented toggle: Animated buddy vs Profile photo
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(MidnightSurfaceElevated)
+                        .border(1.dp, MidnightHairline, CircleShape)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AvatarModeSegment(
+                        label = "Animated buddy",
+                        icon = Icons.Rounded.AutoAwesome,
+                        selected = avatarMode == AvatarPickerMode.BUDDY,
+                        tag = "avatar_mode_buddy",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            MintHaptics.tap(view)
+                            avatarMode = AvatarPickerMode.BUDDY
+                        },
+                    )
+                    AvatarModeSegment(
+                        label = "Profile photo",
+                        icon = Icons.Rounded.PhotoLibrary,
+                        selected = avatarMode == AvatarPickerMode.PHOTO,
+                        tag = "avatar_mode_photo",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            MintHaptics.tap(view)
+                            avatarMode = AvatarPickerMode.PHOTO
+                        },
+                    )
                 }
 
                 // Metadata badges (profile id, model, skills)
@@ -301,10 +331,126 @@ fun AgentProfileSheet(
                 }
             }
 
+            // Mode-specific avatar controls
+            if (avatarMode == AvatarPickerMode.BUDDY) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Buddy style",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = InkMuted,
+                    )
+                    BuddyShapeGrid(
+                        selectedShape = selectedShape,
+                        accentColor = Color(selectedAccent),
+                        onSelectShape = { shape ->
+                            MintHaptics.tap(view)
+                            selectedShape = shape
+                        },
+                    )
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(MintShapes.md),
+                    color = MidnightSurfaceElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (localPhotoDataUrl.isNullOrBlank()) {
+                                "Upload a custom image for this agent, or switch to Animated buddy anytime."
+                            } else {
+                                "Using a custom profile photo. You can replace it or switch back to an animated buddy."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MintSoft,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .border(1.dp, MintPrimary.copy(alpha = 0.5f), CircleShape)
+                                    .clickable {
+                                        MintHaptics.tap(view)
+                                        avatarPicker.launch("image/*")
+                                    }
+                                    .testTag("profile_change_icon_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PhotoCamera,
+                                        contentDescription = null,
+                                        tint = MintPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (localPhotoDataUrl.isNullOrBlank()) "Choose photo" else "Replace photo",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MintPrimary,
+                                    )
+                                }
+                            }
+
+                            if (hasExistingPhoto || !localPhotoDataUrl.isNullOrBlank()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MidnightSurface,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .border(1.dp, MidnightHairline, CircleShape)
+                                        .clickable {
+                                            MintHaptics.tap(view)
+                                            localPhotoDataUrl = null
+                                            avatarMode = AvatarPickerMode.BUDDY
+                                            onClearAvatar()
+                                        }
+                                        .testTag("profile_remove_photo_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = InkSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Remove",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = InkSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Accent color picker
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Icon color",
+                    text = if (avatarMode == AvatarPickerMode.BUDDY) "Buddy color" else "Accent color",
                     style = MaterialTheme.typography.labelMedium,
                     color = InkMuted,
                 )
@@ -485,11 +631,15 @@ fun AgentProfileSheet(
             Button(
                 onClick = {
                     MintHaptics.confirm(view)
+                    if (avatarMode == AvatarPickerMode.BUDDY && hasExistingPhoto) {
+                        onClearAvatar()
+                    }
                     onSaveProfile(
                         nameInput.trim(),
                         selectedAccent,
                         descriptionInput.trim(),
                         if (soulEdited) soulInput else null,
+                        selectedShape,
                     )
                     onDismiss()
                 },
@@ -520,6 +670,108 @@ fun AgentProfileSheet(
                 }
             }
         }
+    }
+}
+
+/**
+ * 2-row visual grid of all 8 animated [BuddyShape] silhouettes, each blinking and glancing
+ * independently so users can pick their favorite personality right in the sheet.
+ */
+@Composable
+fun BuddyShapeGrid(
+    selectedShape: BuddyShape,
+    accentColor: Color,
+    onSelectShape: (BuddyShape) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rows = remember { BuddyShape.entries.chunked(4) }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        rows.forEach { rowShapes ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowShapes.forEach { shape ->
+                    val isSelected = shape == selectedShape
+                    val tileShape = RoundedCornerShape(MintShapes.md)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(tileShape)
+                            .background(if (isSelected) MintSoft else MidnightSurfaceElevated)
+                            .border(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) MintPrimary else MidnightHairline,
+                                shape = tileShape,
+                            )
+                            .clickable { onSelectShape(shape) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                            .testTag("buddy_shape_${shape.wireValue}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        MidnightMintBuddy(
+                            mood = BuddyMood.IDLE,
+                            size = 44.dp,
+                            accentColor = accentColor,
+                            shape = shape,
+                            animationSeed = "picker:${shape.wireValue}",
+                            showDisc = true,
+                        )
+                        Text(
+                            text = shape.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) MintPrimary else InkSecondary,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AvatarModeSegment(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    tag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (selected) MintPrimary else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .testTag(tag),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) MintOnPrimary else InkSecondary,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = if (selected) MintOnPrimary else InkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

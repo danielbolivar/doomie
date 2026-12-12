@@ -64,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,11 +84,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.HomeFilter
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
 import dev.hermes.android.core.model.sortHomeItems
 import dev.hermes.android.core.updater.ReleaseInfo
+import dev.hermes.android.ui.chat.BuddyShapeGrid
+import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
@@ -129,7 +133,7 @@ fun HomeScreen(
     onSelectDefaultTalkAgent: (String) -> Unit,
     onCreateGroup: (name: String, memberIds: List<String>, context: String?) -> Unit = { _, _, _ -> },
     onCreateProject: (name: String, path: String?, profile: String?, description: String?) -> Unit = { _, _, _, _ -> },
-    onCreateAgent: (name: String, description: String?, soul: String?) -> Unit = { _, _, _ -> },
+    onCreateAgent: (name: String, description: String?, soul: String?, buddyShape: BuddyShape?, accentHex: Long?) -> Unit = { _, _, _, _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
 ) {
@@ -539,6 +543,8 @@ fun HomeScreen(
         var agentName by remember { mutableStateOf("") }
         var agentRole by remember { mutableStateOf("") }
         var agentSoul by remember { mutableStateOf("") }
+        var selectedShape by remember { mutableStateOf(BuddyShape.CIRCLE) }
+        var selectedAccent by remember { mutableLongStateOf(AgentAccentSwatches.first()) }
         ModalBottomSheet(
             onDismissRequest = { showCreateAgentSheet = false },
             containerColor = MidnightSurface,
@@ -560,6 +566,67 @@ fun HomeScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = InkPrimary,
                 )
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MidnightMintBuddy(
+                        mood = BuddyMood.IDLE,
+                        size = 76.dp,
+                        accentColor = Color(selectedAccent),
+                        shape = selectedShape,
+                        animationSeed = "create:${selectedShape.wireValue}",
+                        showDisc = true,
+                    )
+                }
+                Text(
+                    text = "Buddy style",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkMuted,
+                )
+                BuddyShapeGrid(
+                    selectedShape = selectedShape,
+                    accentColor = Color(selectedAccent),
+                    onSelectShape = { shape ->
+                        MintHaptics.tap(view)
+                        selectedShape = shape
+                    },
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AgentAccentSwatches.forEach { swatchHex ->
+                        val isSelected = (swatchHex and 0xFFFFFFL) == (selectedAccent and 0xFFFFFFL)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(swatchHex))
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) InkPrimary else Color.Transparent,
+                                    shape = CircleShape,
+                                )
+                                .clickable {
+                                    MintHaptics.tap(view)
+                                    selectedAccent = swatchHex
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected color",
+                                    tint = MintOnPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = agentName,
                     onValueChange = { agentName = it },
@@ -619,6 +686,8 @@ fun HomeScreen(
                             agentName.trim(),
                             agentRole.trim().ifBlank { null },
                             agentSoul.trim().ifBlank { null },
+                            selectedShape,
+                            selectedAccent,
                         )
                         showCreateAgentSheet = false
                     },
@@ -785,10 +854,13 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        MidnightMintBuddy(
+                        AgentAvatar(
                             mood = if (isOfflineBannerVisible) BuddyMood.SLEEPING else agent.mood,
                             size = 48.dp,
                             accentColor = Color(agent.accentHex),
+                            avatarDataUrl = agent.avatarDataUrl,
+                            buddyShape = agent.buddyShape,
+                            animationSeed = agent.id,
                             showDisc = true,
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -912,10 +984,13 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                MidnightMintBuddy(
+                                AgentAvatar(
                                     mood = BuddyMood.IDLE,
                                     size = 24.dp,
                                     accentColor = Color(agent.accentHex),
+                                    avatarDataUrl = agent.avatarDataUrl,
+                                    buddyShape = agent.buddyShape,
+                                    animationSeed = agent.id,
                                 )
                                 Text(
                                     text = agent.displayName,
@@ -1191,6 +1266,8 @@ private fun HomeItemAvatar(
             size = size,
             accentColor = Color(item.accentHex),
             avatarDataUrl = avatarDataUrl,
+            buddyShape = item.buddyShape,
+            animationSeed = item.targetId,
             showDisc = true,
         )
 
@@ -1200,12 +1277,17 @@ private fun HomeItemAvatar(
             size = size,
             primaryMood = effectiveMood,
             secondaryMood = if (offline) BuddyMood.SLEEPING else BuddyMood.IDLE,
+            primaryShape = item.buddyShape,
+            secondaryShape = item.secondaryBuddyShape,
+            animationSeed = item.targetId,
         )
 
         HomeItemKind.PROJECT -> ProjectBuddyBadge(
             accentColor = Color(item.accentHex),
             size = size,
             mood = effectiveMood,
+            buddyShape = item.buddyShape,
+            animationSeed = item.targetId,
         )
     }
 }

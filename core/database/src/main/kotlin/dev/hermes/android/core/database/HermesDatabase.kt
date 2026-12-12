@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
         PinnedEntryEntity::class,
         SyncWatermarkEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class HermesDatabase : RoomDatabase() {

@@ -81,6 +81,7 @@ import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.ui.chat.ApprovalCard
+import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.theme.AmberApproval
 import dev.hermes.android.ui.theme.InkMuted
@@ -285,6 +286,8 @@ fun VoiceScreen(
                     accentColor = Color(activeAgent.accentHex),
                     micAmplitude = voiceState.micRms,
                     showDisc = true,
+                    shape = activeAgent.buddyShape,
+                    animationSeed = activeAgent.id,
                     contentDescription = "${activeAgent.displayName}: $statusLabel",
                 )
             }
@@ -644,10 +647,13 @@ fun VoiceScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        MidnightMintBuddy(
+                        AgentAvatar(
                             mood = agent.mood,
                             size = 46.dp,
                             accentColor = Color(agent.accentHex),
+                            avatarDataUrl = agent.avatarDataUrl,
+                            buddyShape = agent.buddyShape,
+                            animationSeed = agent.id,
                             showDisc = true,
                         )
                         Column(modifier = Modifier.weight(1f)) {

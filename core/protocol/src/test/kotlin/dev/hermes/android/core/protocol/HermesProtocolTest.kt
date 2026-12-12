@@ -234,6 +234,11 @@ class HermesProtocolTest {
             {
               "name": "coder",
               "has_avatar": true,
+              "ui_meta": {
+                "hermes-bots": {
+                  "buddyShape": "triangle"
+                }
+              },
               "last_session": {
                 "id": "s-1",
                 "preview": "Numeric timestamp",
@@ -243,6 +248,7 @@ class HermesProtocolTest {
         """.trimIndent()
         val profile = HermesJson.decodeFromString<ProfileDto>(profileJson).toDomain(0)
         assertTrue(profile.hasAvatar)
+        assertEquals(dev.hermes.android.core.model.BuddyShape.TRIANGLE, profile.buddyShape)
         assertTrue(profile.lastUpdatedLabel.startsWith("202"))
 
         val projectJson = """

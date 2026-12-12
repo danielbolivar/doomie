@@ -119,6 +119,7 @@ import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
@@ -189,7 +190,7 @@ fun ChatScreen(
     isDefaultTalkAgent: Boolean = false,
     isSavingProfile: Boolean = false,
     onLoadProfileDetails: (String) -> Unit = {},
-    onUpdateAgentProfile: (profileId: String, displayName: String, accentHex: Long, description: String, soul: String?) -> Unit = { _, _, _, _, _ -> },
+    onUpdateAgentProfile: (profileId: String, displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape?) -> Unit = { _, _, _, _, _, _ -> },
     onUploadAgentAvatar: (profileId: String, dataUrl: String) -> Unit = { _, _ -> },
     onClearAgentAvatar: (profileId: String) -> Unit = {},
     onSetDefaultTalkAgent: (String) -> Unit = {},
@@ -301,6 +302,7 @@ fun ChatScreen(
 
     val activeAgent = allAgents.firstOrNull { it.id == session.agentProfileId }
     val agentAccent = Color(activeAgent?.accentHex ?: 0xFF46DCA8)
+    val activeAgentShape = activeAgent?.buddyShape ?: BuddyShape.defaultFor(session.agentProfileId)
     val effectiveMood = when {
         session.pendingApproval != null || session.pendingClarify != null || session.pendingSensitivePrompt != null ->
             BuddyMood.WAITING_APPROVAL
@@ -408,19 +410,32 @@ fun ChatScreen(
                                 size = 46.dp,
                                 accentColor = agentAccent,
                                 avatarDataUrl = activeAgent?.avatarDataUrl,
+                                buddyShape = activeAgentShape,
+                                animationSeed = activeAgent?.id ?: session.agentProfileId,
                                 showDisc = true,
                             )
-                            HomeItemKind.GROUP -> GroupDuoBuddy(
-                                primaryAccent = Color(session.groupMembers.getOrNull(0)?.accentHex ?: 0xFF46DCA8),
-                                secondaryAccent = Color(session.groupMembers.getOrNull(1)?.accentHex ?: 0xFF8EC3FF),
-                                size = 46.dp,
-                                primaryMood = session.groupMembers.getOrNull(0)?.mood ?: effectiveMood,
-                                secondaryMood = session.groupMembers.getOrNull(1)?.mood ?: BuddyMood.IDLE,
-                            )
+                            HomeItemKind.GROUP -> {
+                                val firstMember = session.groupMembers.getOrNull(0)
+                                val secondMember = session.groupMembers.getOrNull(1)
+                                val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
+                                val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
+                                GroupDuoBuddy(
+                                    primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
+                                    secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
+                                    size = 46.dp,
+                                    primaryMood = firstMember?.mood ?: effectiveMood,
+                                    secondaryMood = secondMember?.mood ?: BuddyMood.IDLE,
+                                    primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
+                                    secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
+                                    animationSeed = session.groupId ?: session.targetId,
+                                )
+                            }
                             HomeItemKind.PROJECT -> ProjectBuddyBadge(
                                 accentColor = agentAccent,
                                 size = 46.dp,
                                 mood = effectiveMood,
+                                buddyShape = activeAgentShape,
+                                animationSeed = session.projectId ?: session.targetId,
                             )
                         }
 
@@ -512,8 +527,11 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         session.groupMembers.forEach { member ->
+                            val memberAgent = allAgents.firstOrNull { it.id == member.agentId }
                             GroupRosterChip(
                                 member = member,
+                                avatarDataUrl = memberAgent?.avatarDataUrl,
+                                buddyShape = memberAgent?.buddyShape ?: member.buddyShape,
                                 onClick = {
                                     MintHaptics.tap(view)
                                     insertMention(member)
@@ -548,6 +566,7 @@ fun ChatScreen(
                             if (idx > 0) {
                                 HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
                             }
+                            val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -559,10 +578,13 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                MidnightMintBuddy(
+                                AgentAvatar(
                                     mood = member.mood,
                                     size = 24.dp,
-                                    accentColor = Color(member.accentHex),
+                                    accentColor = Color(mentionAgent?.accentHex ?: member.accentHex),
+                                    avatarDataUrl = mentionAgent?.avatarDataUrl,
+                                    buddyShape = mentionAgent?.buddyShape ?: member.buddyShape,
+                                    animationSeed = member.agentId,
                                 )
                                 Text(
                                     text = member.displayName,
@@ -891,16 +913,29 @@ fun ChatScreen(
                                 size = 128.dp,
                                 accentColor = agentAccent,
                                 avatarDataUrl = activeAgent?.avatarDataUrl,
+                                buddyShape = activeAgentShape,
+                                animationSeed = activeAgent?.id ?: session.agentProfileId,
                                 showDisc = true,
                             )
-                            HomeItemKind.GROUP -> GroupDuoBuddy(
-                                primaryAccent = Color(session.groupMembers.getOrNull(0)?.accentHex ?: 0xFF46DCA8),
-                                secondaryAccent = Color(session.groupMembers.getOrNull(1)?.accentHex ?: 0xFF8EC3FF),
-                                size = 112.dp,
-                            )
+                            HomeItemKind.GROUP -> {
+                                val firstMember = session.groupMembers.getOrNull(0)
+                                val secondMember = session.groupMembers.getOrNull(1)
+                                val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
+                                val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
+                                GroupDuoBuddy(
+                                    primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
+                                    secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
+                                    size = 112.dp,
+                                    primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
+                                    secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
+                                    animationSeed = session.groupId ?: session.targetId,
+                                )
+                            }
                             HomeItemKind.PROJECT -> ProjectBuddyBadge(
                                 accentColor = agentAccent,
                                 size = 104.dp,
+                                buddyShape = activeAgentShape,
+                                animationSeed = session.projectId ?: session.targetId,
                             )
                         }
                         Text(
@@ -948,24 +983,42 @@ fun ChatScreen(
                         ?: session.title
                 }
 
+                val speakerShape = matchedAgent?.buddyShape
+                    ?: matchedMember?.buddyShape
+                    ?: activeAgentShape
+                val speakerAvatarDataUrl = matchedAgent?.avatarDataUrl
+                    ?: if (session.kind != HomeItemKind.GROUP) activeAgent?.avatarDataUrl else null
+                val speakerSeed = matchedAgent?.id
+                    ?: matchedMember?.agentId
+                    ?: currentSpeakerKey
+
                 ChatMessageRow(
                     message = msg,
                     showTurnHeader = isFirstInAgentRun,
                     isGroupChat = session.kind == HomeItemKind.GROUP,
                     speakerName = speakerName,
                     speakerColor = speakerColor,
+                    speakerShape = speakerShape,
+                    speakerAvatarDataUrl = speakerAvatarDataUrl,
+                    speakerAnimationSeed = speakerSeed,
                 )
             }
 
             session.pendingApproval?.let { approval ->
                 item(key = "approval-${approval.requestId}") {
+                    val approvalAgent = approval.memberId?.let { mid ->
+                        allAgents.firstOrNull { it.id == mid }
+                    } ?: activeAgent
                     val approvalAgentName = approval.memberId?.let { mid ->
                         session.groupMembers.firstOrNull { it.agentId == mid }?.displayName
-                            ?: allAgents.firstOrNull { it.id == mid }?.displayName
+                            ?: approvalAgent?.displayName
                     } ?: session.title
                     ApprovalCard(
                         approval = approval,
                         agentName = approvalAgentName,
+                        agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF46DCA8),
+                        agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
+                        animationSeed = approvalAgent?.id ?: session.agentProfileId,
                         onChoose = { choice ->
                             if (choice == ApprovalChoice.DENY) {
                                 MintHaptics.reject(view)
@@ -983,6 +1036,9 @@ fun ChatScreen(
                     ClarifyCard(
                         clarify = clarify,
                         agentName = session.title,
+                        agentAccent = agentAccent,
+                        agentShape = activeAgentShape,
+                        animationSeed = activeAgent?.id ?: session.agentProfileId,
                         onLockAnswer = { questionId, answer ->
                             MintHaptics.tap(view)
                             onLockClarifyAnswer(clarify.requestId, questionId, answer)
@@ -1069,8 +1125,8 @@ fun ChatScreen(
             isSaving = isSavingProfile,
             onDismiss = { showProfileSheet = false },
             onLoadDetails = { onLoadProfileDetails(activeAgent.id) },
-            onSaveProfile = { displayName, accentHex, description, soul ->
-                onUpdateAgentProfile(activeAgent.id, displayName, accentHex, description, soul)
+            onSaveProfile = { displayName, accentHex, description, soul, buddyShape ->
+                onUpdateAgentProfile(activeAgent.id, displayName, accentHex, description, soul, buddyShape)
             },
             onUploadAvatar = { dataUrl ->
                 onUploadAgentAvatar(activeAgent.id, dataUrl)
@@ -1188,10 +1244,13 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    MidnightMintBuddy(
+                                    AgentAvatar(
                                         mood = ag.mood,
                                         size = 24.dp,
                                         accentColor = Color(ag.accentHex),
+                                        avatarDataUrl = ag.avatarDataUrl,
+                                        buddyShape = ag.buddyShape,
+                                        animationSeed = ag.id,
                                     )
                                     Text(
                                         text = ag.displayName,
@@ -1290,6 +1349,8 @@ fun ChatScreen(
 @Composable
 private fun GroupRosterChip(
     member: GroupMemberStatus,
+    avatarDataUrl: String? = null,
+    buddyShape: BuddyShape = member.buddyShape,
     onClick: () -> Unit,
 ) {
     val dotColor = when (member.mood) {
@@ -1311,10 +1372,13 @@ private fun GroupRosterChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MidnightMintBuddy(
+            AgentAvatar(
                 mood = member.mood,
                 size = 24.dp,
                 accentColor = Color(member.accentHex),
+                avatarDataUrl = avatarDataUrl,
+                buddyShape = buddyShape,
+                animationSeed = member.agentId,
             )
             Text(
                 text = member.displayName,
@@ -1430,6 +1494,9 @@ private fun ChatMessageRow(
     isGroupChat: Boolean,
     speakerName: String,
     speakerColor: Color,
+    speakerShape: BuddyShape = BuddyShape.CLASSIC,
+    speakerAvatarDataUrl: String? = null,
+    speakerAnimationSeed: String = "",
 ) {
     if (message.author == MessageAuthor.USER) {
         Row(
@@ -1478,10 +1545,13 @@ private fun ChatMessageRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MidnightMintBuddy(
+                    AgentAvatar(
                         mood = BuddyMood.IDLE,
                         size = 28.dp,
                         accentColor = speakerColor,
+                        avatarDataUrl = speakerAvatarDataUrl,
+                        buddyShape = speakerShape,
+                        animationSeed = speakerAnimationSeed,
                     )
                     Text(
                         text = speakerName,
@@ -1755,6 +1825,9 @@ fun ApprovalCard(
     agentName: String = "Doomie",
     onChoose: (ApprovalChoice) -> Unit,
     modifier: Modifier = Modifier,
+    agentAccent: Color = MintPrimary,
+    agentShape: BuddyShape = BuddyShape.CLASSIC,
+    animationSeed: String = "",
 ) {
     var detailsExpanded by remember(approval.requestId) { mutableStateOf(false) }
     val isHighRisk = approval.risk == RiskLevel.HIGH
@@ -1779,6 +1852,9 @@ fun ApprovalCard(
             MidnightMintBuddy(
                 mood = BuddyMood.WAITING_APPROVAL,
                 size = 50.dp,
+                accentColor = agentAccent,
+                shape = agentShape,
+                animationSeed = animationSeed,
                 showDisc = true,
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -2010,6 +2086,9 @@ private fun ClarifyCard(
     agentName: String,
     onLockAnswer: (questionId: String, answer: String) -> Unit,
     onSubmitAnswers: (Map<String, String>) -> Unit,
+    agentAccent: Color = MintPrimary,
+    agentShape: BuddyShape = BuddyShape.CLASSIC,
+    animationSeed: String = "",
 ) {
     val answersMap = remember(clarify.requestId) {
         mutableStateMapOf<String, String>().apply {
@@ -2038,6 +2117,9 @@ private fun ClarifyCard(
             MidnightMintBuddy(
                 mood = BuddyMood.WAITING_APPROVAL,
                 size = 50.dp,
+                accentColor = agentAccent,
+                shape = agentShape,
+                animationSeed = animationSeed,
                 showDisc = true,
             )
             Column {

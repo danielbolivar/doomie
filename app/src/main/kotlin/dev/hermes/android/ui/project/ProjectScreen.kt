@@ -68,6 +68,8 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.ProjectSessionSummary
+import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.theme.InkMuted
@@ -219,6 +221,8 @@ fun ProjectScreen(
                             mood = BuddyMood.IDLE,
                             size = 36.dp,
                             accentColor = Color(defaultTalkAgent.accentHex),
+                            shape = defaultTalkAgent.buddyShape,
+                            animationSeed = defaultTalkAgent.id,
                         )
                     }
                     Text(
@@ -245,9 +249,13 @@ fun ProjectScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val projAgentShape = agents.firstOrNull { it.id == project.agentProfileId }?.buddyShape
+                            ?: BuddyShape.defaultFor(project.agentProfileId)
                         ProjectBuddyBadge(
                             accentColor = Color(project.accentHex),
                             size = 76.dp,
+                            buddyShape = projAgentShape,
+                            animationSeed = project.id,
                         )
                         Text(
                             text = "No chats in this project yet.",
@@ -287,10 +295,13 @@ fun ProjectScreen(
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    MidnightMintBuddy(
+                    AgentAvatar(
                         mood = matchingAgent?.mood ?: BuddyMood.IDLE,
                         size = 58.dp,
                         accentColor = agentAccent,
+                        avatarDataUrl = matchingAgent?.avatarDataUrl,
+                        buddyShape = matchingAgent?.buddyShape ?: BuddyShape.defaultFor(summary.agentProfileId),
+                        animationSeed = "${summary.id}:${summary.agentProfileId}",
                         showDisc = true,
                     )
 

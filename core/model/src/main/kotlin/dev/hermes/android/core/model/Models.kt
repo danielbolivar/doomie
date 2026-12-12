@@ -17,6 +17,53 @@ enum class BuddyMood {
     SLEEPING,
 }
 
+/**
+ * Distinct flat-matte animated avatar silhouettes for Hermes agents.
+ */
+@Serializable
+enum class BuddyShape(
+    val wireValue: String,
+    val label: String,
+) {
+    CLASSIC("classic", "Classic"),
+    CIRCLE("circle", "Circle"),
+    DIAMOND("diamond", "Diamond"),
+    TRIANGLE("triangle", "Triangle"),
+    CUBE("cube", "Cube"),
+    HEX("hex", "Hex"),
+    CLOUD("cloud", "Cloud"),
+    CAT("cat", "Cat"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): BuddyShape? {
+            val normalized = value?.trim()?.lowercase() ?: return null
+            if (normalized.isEmpty()) return null
+            return entries.firstOrNull {
+                it.wireValue == normalized || it.name.equals(normalized, ignoreCase = true)
+            }
+        }
+
+        /**
+         * Stable per-agent default silhouette so every roster naturally feels varied
+         * while keeping the flagship default/doomie/hermes bot in the Classic silhouette.
+         */
+        fun defaultFor(agentId: String): BuddyShape {
+            val clean = agentId.trim().lowercase()
+            if (clean.isEmpty() || clean == "default" || clean == "doomie" || clean == "hermes") {
+                return CLASSIC
+            }
+            var hash = 2166136261L
+            for (ch in clean) {
+                hash = (hash xor ch.code.toLong()) * 16777619L
+            }
+            val nonClassic = entries.filter { it != CLASSIC }
+            val idx = ((hash ushr 1) % nonClassic.size.toLong()).toInt()
+            return nonClassic[idx]
+        }
+    }
+}
+
 @Serializable
 enum class HomeFilter {
     ALL,
@@ -131,6 +178,7 @@ data class AgentProfile(
     val hasPendingApproval: Boolean = false,
     val hasAvatar: Boolean = false,
     val avatarDataUrl: String? = null,
+    val buddyShape: BuddyShape = BuddyShape.defaultFor(id),
 )
 
 @Serializable
@@ -152,6 +200,7 @@ data class GroupMemberStatus(
     val displayName: String,
     val accentHex: Long = 0xFF46DCA8,
     val mood: BuddyMood = BuddyMood.IDLE,
+    val buddyShape: BuddyShape = BuddyShape.defaultFor(agentId),
 )
 
 @Serializable
@@ -404,6 +453,8 @@ data class HomeListItem(
     val mood: BuddyMood = BuddyMood.IDLE,
     val accentHex: Long = 0xFF46DCA8,
     val secondaryAccentHex: Long = 0xFF60A5FA,
+    val buddyShape: BuddyShape = BuddyShape.defaultFor(targetId),
+    val secondaryBuddyShape: BuddyShape = BuddyShape.CIRCLE,
 )
 
 /**

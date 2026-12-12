@@ -250,10 +250,13 @@ fun SettingsConnectScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    MidnightMintBuddy(
+                    AgentAvatar(
                         mood = defaultTalkAgent.mood,
                         size = 42.dp,
                         accentColor = Color(defaultTalkAgent.accentHex),
+                        avatarDataUrl = defaultTalkAgent.avatarDataUrl,
+                        buddyShape = defaultTalkAgent.buddyShape,
+                        animationSeed = defaultTalkAgent.id,
                         showDisc = true,
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -608,6 +611,8 @@ fun SettingsConnectScreen(
                             size = 44.dp,
                             accentColor = Color(agent.accentHex),
                             avatarDataUrl = agent.avatarDataUrl,
+                            buddyShape = agent.buddyShape,
+                            animationSeed = agent.id,
                             showDisc = true,
                         )
                         Column(modifier = Modifier.weight(1f)) {

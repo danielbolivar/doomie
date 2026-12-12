@@ -21,6 +21,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintPrimary
 
@@ -37,7 +38,7 @@ val AgentAccentSwatches: List<Long> = listOf(
 
 /**
  * Renders a bot's custom uploaded avatar photo when [avatarDataUrl] is available,
- * otherwise falls back cleanly to [MidnightMintBuddy] tinted with [accentColor].
+ * otherwise falls back cleanly to [MidnightMintBuddy] in [buddyShape] tinted with [accentColor].
  */
 @Composable
 fun AgentAvatar(
@@ -46,6 +47,8 @@ fun AgentAvatar(
     size: Dp = 48.dp,
     accentColor: Color = MintPrimary,
     avatarDataUrl: String? = null,
+    buddyShape: BuddyShape = BuddyShape.CLASSIC,
+    animationSeed: String = "",
     showDisc: Boolean = false,
     contentDescription: String? = null,
 ) {
@@ -76,6 +79,8 @@ fun AgentAvatar(
             size = size,
             accentColor = accentColor,
             showDisc = showDisc,
+            shape = buddyShape,
+            animationSeed = animationSeed,
             contentDescription = contentDescription,
         )
     }

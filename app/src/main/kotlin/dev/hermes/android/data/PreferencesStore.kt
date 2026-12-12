@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.hermes.android.core.model.AuthMode
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -32,6 +33,7 @@ data class StoredSettings(
     val privateNotificationsEnabled: Boolean = true,
     val enabledCapabilities: Set<PhoneCapabilityKind> = emptySet(),
     val pushRelayUrl: String = "",
+    val agentBuddyShapes: Map<String, BuddyShape> = emptyMap(),
 )
 
 class PreferencesStore(
@@ -50,6 +52,7 @@ class PreferencesStore(
         val PRIVATE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("private_notifications_enabled")
         val ENABLED_CAPABILITIES = stringSetPreferencesKey("enabled_capabilities")
         val PUSH_RELAY_URL = stringPreferencesKey("push_relay_url")
+        val AGENT_BUDDY_SHAPES = stringSetPreferencesKey("agent_buddy_shapes")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -66,6 +69,17 @@ class PreferencesStore(
             .mapNotNull { raw -> PhoneCapabilityKind.entries.firstOrNull { it.name == raw } }
             .toSet()
 
+        val parsedBuddyShapes = prefs[Keys.AGENT_BUDDY_SHAPES]
+            .orEmpty()
+            .mapNotNull { entry ->
+                val sep = entry.indexOf('=')
+                if (sep <= 0) return@mapNotNull null
+                val id = entry.substring(0, sep).trim()
+                val shape = BuddyShape.fromWire(entry.substring(sep + 1)) ?: return@mapNotNull null
+                id to shape
+            }
+            .toMap()
+
         StoredSettings(
             serverUrl = prefs[Keys.SERVER_URL]?.trim().orEmpty(),
             authMode = parsedAuthMode,
@@ -77,6 +91,7 @@ class PreferencesStore(
             privateNotificationsEnabled = prefs[Keys.PRIVATE_NOTIFICATIONS_ENABLED] ?: true,
             enabledCapabilities = parsedCapabilities,
             pushRelayUrl = prefs[Keys.PUSH_RELAY_URL].orEmpty(),
+            agentBuddyShapes = parsedBuddyShapes,
         )
     }
 
@@ -177,6 +192,20 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.PUSH_RELAY_URL] = relayUrl.trim()
+        }
+    }
+
+    suspend fun saveAgentBuddyShape(agentId: String, shape: BuddyShape) {
+        val cleanId = agentId.trim()
+        if (cleanId.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val updated = prefs[Keys.AGENT_BUDDY_SHAPES]
+                .orEmpty()
+                .filterNot { it.startsWith("$cleanId=") }
+                .toMutableSet()
+            updated.add("$cleanId=${shape.wireValue}")
+            prefs[Keys.AGENT_BUDDY_SHAPES] = updated
         }
     }
 

@@ -312,6 +312,7 @@ class RichChatAndManagementTest {
     fun `ChatScreen tapping agent header opens profile editor sheet and saves changes`() {
         var savedName: String? = null
         var savedAccent: Long? = null
+        var savedShape: dev.hermes.android.core.model.BuddyShape? = null
         composeRule.setContent {
             MidnightMintTheme(reducedMotion = true) {
                 ChatScreen(
@@ -323,9 +324,10 @@ class RichChatAndManagementTest {
                     onSteer = {},
                     onStop = {},
                     onRespondApproval = {},
-                    onUpdateAgentProfile = { _, displayName, accentHex, _, _ ->
+                    onUpdateAgentProfile = { _, displayName, accentHex, _, _, buddyShape ->
                         savedName = displayName
                         savedAccent = accentHex
+                        savedShape = buddyShape
                     },
                 )
             }
@@ -335,11 +337,15 @@ class RichChatAndManagementTest {
         composeRule.onNodeWithTag("chat_profile_header").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("agent_profile_sheet").assertExists()
+        composeRule.onNodeWithTag("avatar_mode_buddy").assertExists()
+        composeRule.onNodeWithTag("avatar_mode_photo").assertExists()
+        composeRule.onNodeWithTag("buddy_shape_diamond").performScrollTo().performClick()
         composeRule.onNodeWithTag("profile_name_input").performScrollTo().performTextReplacement("Chief of Staff")
         composeRule.onNodeWithTag("profile_save_button").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         assertEquals("Chief of Staff", savedName)
         assertTrue(savedAccent != null)
+        assertEquals(dev.hermes.android.core.model.BuddyShape.DIAMOND, savedShape)
     }
 }

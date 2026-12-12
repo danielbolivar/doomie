@@ -19,6 +19,7 @@ import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.AuthSession
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
@@ -268,13 +269,18 @@ data class AppUiState(
                 hasPendingApproval = hasPending,
                 mood = effectiveMood,
                 accentHex = a.accentHex,
+                buddyShape = a.buddyShape,
             )
         }
         val groupItems = groups.map { g ->
             val key = PinnedEntry.keyFor(HomeItemKind.GROUP, g.id)
             val live = sessions[key]
-            val firstColor = agents.firstOrNull { it.id == g.memberIds.getOrNull(0) }?.accentHex ?: 0xFF46DCA8
-            val secondColor = agents.firstOrNull { it.id == g.memberIds.getOrNull(1) }?.accentHex ?: 0xFF60A5FA
+            val firstAgent = agents.firstOrNull { it.id == g.memberIds.getOrNull(0) }
+            val secondAgent = agents.firstOrNull { it.id == g.memberIds.getOrNull(1) }
+            val firstColor = firstAgent?.accentHex ?: 0xFF46DCA8
+            val secondColor = secondAgent?.accentHex ?: 0xFF60A5FA
+            val firstShape = firstAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(0) ?: g.id)
+            val secondShape = secondAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(1) ?: "${g.id}:2")
             val hasApproval = live?.pendingApproval != null ||
                 live?.pendingClarify != null ||
                 live?.pendingSensitivePrompt != null ||
@@ -299,10 +305,13 @@ data class AppUiState(
                 mood = effectiveMood,
                 accentHex = firstColor,
                 secondaryAccentHex = secondColor,
+                buddyShape = firstShape,
+                secondaryBuddyShape = secondShape,
             )
         }
         val projectItems = projects.map { p ->
             val key = PinnedEntry.keyFor(HomeItemKind.PROJECT, p.id)
+            val projAgent = agents.firstOrNull { it.id == p.agentProfileId }
             val preview = if (p.sessionCount > 0) {
                 val suffix = p.lastPreview.takeIf { it.isNotBlank() } ?: "Workspace"
                 "${p.sessionCount} chats · $suffix"
@@ -320,6 +329,7 @@ data class AppUiState(
                 unreadCount = p.unreadCount,
                 isPinned = key in pinned,
                 accentHex = p.accentHex,
+                buddyShape = projAgent?.buddyShape ?: BuddyShape.defaultFor(p.agentProfileId),
             )
         }
         return agentItems + groupItems + projectItems
@@ -460,10 +470,14 @@ class HermesRepository(
             _state.update { st ->
                 val currentSettings = if (st.settings.serverUrl.isNotBlank()) st.settings else initialPrefs
                 val mergedPins = snapshot?.pinnedKeys?.ifEmpty { currentSettings.pinnedKeys } ?: currentSettings.pinnedKeys
+                val hydratedAgents = snapshot?.agents.orEmpty().map { agent ->
+                    val savedShape = currentSettings.agentBuddyShapes[agent.id]
+                    if (savedShape != null) agent.copy(buddyShape = savedShape) else agent
+                }
                 st.copy(
                     isHydrated = true,
                     settings = currentSettings.copy(pinnedKeys = mergedPins),
-                    agents = if (st.agents.isNotEmpty()) st.agents else snapshot?.agents.orEmpty(),
+                    agents = if (st.agents.isNotEmpty()) st.agents else hydratedAgents,
                     groups = if (st.groups.isNotEmpty()) st.groups else snapshot?.groups.orEmpty(),
                     projects = if (st.projects.isNotEmpty()) st.projects else snapshot?.projects.orEmpty(),
                     sessions = if (st.sessions.isNotEmpty()) st.sessions else hydratedSessions,
@@ -828,11 +842,14 @@ class HermesRepository(
                 session?.pendingSensitivePrompt != null ||
                 existing?.hasPendingApproval == true
             val avatar = prof.avatarDataUrl ?: existing?.avatarDataUrl
+            val savedLocalShape = currentState.settings.agentBuddyShapes[prof.id]
+            val resolvedShape = savedLocalShape ?: prof.buddyShape
             prof.copy(
                 hasPendingApproval = hasPending,
                 mood = if (hasPending) BuddyMood.WAITING_APPROVAL else prof.mood,
                 unreadCount = existing?.unreadCount ?: prof.unreadCount,
                 avatarDataUrl = avatar,
+                buddyShape = resolvedShape,
             )
         }
 
@@ -2170,6 +2187,7 @@ class HermesRepository(
         accentHex: Long,
         description: String,
         soul: String? = null,
+        buddyShape: BuddyShape? = null,
     ) {
         val cleanName = displayName.trim().ifBlank {
             if (profileId.equals("default", ignoreCase = true)) "Hermes" else profileId.replaceFirstChar { it.uppercase() }
@@ -2177,6 +2195,9 @@ class HermesRepository(
         val cleanDesc = description.trim()
         scope.launch(ioDispatcher) {
             _state.update { it.copy(isSavingProfile = true) }
+            if (buddyShape != null) {
+                runCatching { prefs.saveAgentBuddyShape(profileId, buddyShape) }
+            }
             runCatching {
                 gateway.configureProfile(
                     name = profileId,
@@ -2184,6 +2205,7 @@ class HermesRepository(
                     accentHex = accentHex,
                     description = cleanDesc,
                     soul = soul,
+                    buddyShape = buddyShape,
                 )
             }.onSuccess {
                 val key = PinnedEntry.keyFor(HomeItemKind.AGENT, profileId)
@@ -2194,6 +2216,7 @@ class HermesRepository(
                                 displayName = cleanName,
                                 accentHex = accentHex,
                                 description = cleanDesc,
+                                buddyShape = buddyShape ?: agent.buddyShape,
                             )
                         } else {
                             agent
@@ -2213,7 +2236,13 @@ class HermesRepository(
                             )
                         )
                     } ?: st.profileDetails
+                    val updatedShapes = if (buddyShape != null) {
+                        st.settings.agentBuddyShapes + (profileId to buddyShape)
+                    } else {
+                        st.settings.agentBuddyShapes
+                    }
                     st.copy(
+                        settings = st.settings.copy(agentBuddyShapes = updatedShapes),
                         agents = updatedAgents,
                         sessions = updatedSessions,
                         profileDetails = updatedDetails,
@@ -2283,6 +2312,8 @@ class HermesRepository(
         name: String,
         description: String? = null,
         soul: String? = null,
+        buddyShape: BuddyShape? = null,
+        accentHex: Long? = null,
     ) {
         val slug = name.trim()
             .lowercase()
@@ -2294,6 +2325,9 @@ class HermesRepository(
             return
         }
         scope.launch(ioDispatcher) {
+            if (buddyShape != null) {
+                runCatching { prefs.saveAgentBuddyShape(slug, buddyShape) }
+            }
             runCatching {
                 gateway.createProfile(
                     name = slug,
@@ -2301,9 +2335,17 @@ class HermesRepository(
                     soul = soul?.trim()?.takeIf { it.isNotEmpty() },
                 )
                 val trimmedDisplay = name.trim()
-                if (!trimmedDisplay.equals(slug, ignoreCase = true)) {
+                val needsConfigure = !trimmedDisplay.equals(slug, ignoreCase = true) ||
+                    buddyShape != null ||
+                    accentHex != null
+                if (needsConfigure) {
                     runCatching {
-                        gateway.configureProfile(name = slug, displayName = trimmedDisplay)
+                        gateway.configureProfile(
+                            name = slug,
+                            displayName = trimmedDisplay,
+                            accentHex = accentHex,
+                            buddyShape = buddyShape,
+                        )
                     }
                 }
             }.onSuccess {
