@@ -2,18 +2,38 @@
 
 # hermes-android
 
-Cliente nativo de Android — táctil, cálido y absurdamente sencillo — para conversar con tus bots de **Hermes Agent** desde el teléfono.
+A native, minimalist, and tactile Android companion app for **Hermes Agent** — built in **Kotlin + Jetpack Compose** with the **Midnight Mint** visual language and distributed directly through **GitHub Releases** (with built-in SHA-256 verified in-app self-updates).
 
-Diseñado para superar por mucho la experiencia web móvil y Telegram: tarjetas grandes para tus bots, aprobaciones de un toque, voz a pantalla completa con *barge-in*, conexión directa por QR/Tailscale y actualizaciones in-app directamente desde GitHub Releases.
+## Highlights
 
-## Documentación de diseño y arquitectura
+- **Effortless messenger-style Home** — flat, airy chat list with live search, `All · Agents · Groups · Projects` filters, **Pin / Unpin** for any agent, group, or project, and a chunky bottom-right **Talk** FAB with your **pinned default Talk agent** (long-press to switch).
+- **Real Hermes 1.0.x OpenRPC (`/api/ws`)** — direct HTTPS/WSS connection to your Hermes gateway (`:9120`) over Tailscale or LAN: `profiles.*` (Agents), `groups.*` (multi-bot Group Chats), `projects.*` (Projects & sessions), streaming tokens, collapsible thinking/tool steps, `session.interrupt` & `session.steer`.
+- **1-Tap Approvals with High-Risk Guardrail** — approve or deny tool calls with big thumb-friendly buttons; `risk: high` commands surface an explicit warning and hide *"Always"*.
+- **Voice-First Mode** — reactive Midnight Mint buddy, live & batch STT support (compatible with local Parakeet STT / Whisper), 1-tap barge-in, and instant Talk-agent switching.
+- **GitHub-Only In-App Updates** — automatic release check against GitHub Releases (`ETag`), mandatory `SHA256SUMS.txt` verification, and seamless `PackageInstaller` updates (Obtainium-friendly too).
 
-- **[01 · Conectividad y protocolo Hermes 1.0.x](docs/01-hermes-connectivity.md)** — Auditoría de Hermes Agent (`v1.0.2+`), OpenRPC WebSocket (`/api/ws`), perfiles como bots, voz en vivo/lotes, aprobaciones HITL y `hermes-mobile-app-connector`.
-- **[02 · Tech stack, arquitectura y distribución GitHub](docs/02-tech-stack-architecture.md)** — Stack nativo Android (Kotlin + Jetpack Compose + Material 3 Expressive), arquitectura modular, auto-updater in-app con verificación SHA-256 sobre GitHub Releases, CI y análisis de licencia.
-- **[03 · Sistema de diseño y UX ("Arcilla y papel")](docs/03-design-system-ux.md)** — Dirección de arte, paletas **Crema** y **Noche**, sistema de mascotas **Hermitos** con 8 expresiones ligadas a eventos reales del servidor y flujos táctiles de una mano.
-- **[Prototipo interactivo](docs/prototype/index.html)** — Prototipo navegable autocontenido (4 pantallas, temas Crema/Noche, inspector de Hermitos y flujos interactivos).
+## Architecture
 
-## Estado
+- **`:core:model`** — pure Kotlin domain models, pinning & sorting logic, approval risk guardrails.
+- **`:core:protocol`** — Ktor/OkHttp HTTP discovery (`/api/health`, `/api/auth/providers`, `/api/auth/ws-ticket`) and OpenRPC 2.0 WebSocket client (`/api/ws`).
+- **`:core:updater`** — GitHub Releases API client, `SHA256SUMS.txt` verifier, and `PackageInstaller` / `FileProvider` installer.
+- **`:app`** — Jetpack Compose + Material 3 Midnight Mint UI (`Home`, `Chat`, `Voice`, `Settings & Connect`) with offline Demo Mode and live gateway switching.
 
-Fase 1 completada: arquitectura, protocolo Hermes 1.0.x, diseño visual y prototipo interactivo.  
-Siguiente paso: scaffold del proyecto Kotlin/Compose y conexión real al gateway de Hermes.
+## Build locally
+
+```bash
+./gradlew test :app:assembleDebug
+```
+
+Debug APKs are output to `app/build/outputs/apk/debug/app-debug.apk` and also built automatically by [GitHub Actions CI](.github/workflows/ci.yml). Tagging `v*` triggers [GitHub Releases](.github/workflows/release.yml) with `SHA256SUMS.txt`.
+
+## Docs & Prototype
+
+- **[01 · Hermes 1.0.x Connectivity & Protocol](docs/01-hermes-connectivity.md)**
+- **[02 · Android Tech Stack, Architecture & GitHub Updates](docs/02-tech-stack-architecture.md)**
+- **[03 · Midnight Mint Design System & UX Spec](docs/03-design-system-ux.md)**
+- **[Interactive Prototype](docs/prototype/index.html)** (self-contained HTML)
+
+## License
+
+[MIT](LICENSE)

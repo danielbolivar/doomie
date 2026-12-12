@@ -185,9 +185,13 @@ El protocolo sobre `/api/ws` utiliza **JSON-RPC 2.0** bidireccional (frames JSON
 - **Heartbeat**: ping cada ~15 s (deadline 45 s).
 - **Reconexión sin pérdida**: enviar `client.hello` con `replay_epoch` y `watermarks: { "<session_id>": <last_seq> }` (o invocar `session.events.since`) para recuperar eventos perdidos durante cortes de red móvil (4G/5G/Wi-Fi).
 
-#### Paso 2: Descubrir Bots / Perfiles y Mascotas
+#### Paso 2: Entidades de primer nivel en Home — Agents (`profiles.*`), Group Chats (`groups.*`) y Projects (`projects.*`)
 
-En Hermes 1.0.x, cada **"bot"** es un **Profile** (perfil con su propia identidad `SOUL.md`, modelo, skills, memoria y conversaciones):
+Hermes `1.0.x` modela las **3 entidades principales** de la pantalla Home como recursos nativos sobre `/api/ws` (con notificaciones push de cambio en tiempo real):
+
+##### A. Agents / Bots (`profiles.*`)
+
+Cada **"bot"** o **Agent** es un **Profile** con su propia identidad (`SOUL.md`), modelo, skills, memoria y sesiones:
 
 - **RPC**: `profiles.list` (o REST `GET /api/profiles`) devuelve todos los perfiles en una sola llamada con vista previa:
   - `name` (ID técnico, p. ej. `default`, `coder`, `researcher`)
@@ -196,10 +200,42 @@ En Hermes 1.0.x, cada **"bot"** es un **Profile** (perfil con su propia identida
   - `model`, `provider`
   - `skill_count`
   - `has_avatar` (descargable vía `profiles.get_asset` como data URL)
-  - `last_session` (última conversación + preview para pintar tarjetas al instante)
+  - `last_session` (última conversación + preview para pintar la fila al instante)
   - `ui_meta` (metadatos visuales por perfil)
-- **Mascotas animadas nativas**: `pet.info` devuelve si el bot tiene mascota activa, con `displayName`, spritesheet base64 y estados (`stateRows`).
-- **Salas multi-bot (Groups)**: `groups.list`, `groups.create`, `groups.send`, `groups.approve` permiten conversar con varios bots en una misma sala (excelente para fase 2 de la app).
+- **Mascotas animadas nativas**: `pet.info` devuelve si el agente tiene mascota activa, con `displayName`, spritesheet base64 y estados (`stateRows`).
+
+##### B. Group Chats multi-agente (`groups.*`)
+
+Salas persistentes alojadas por el gateway donde participan varios agentes con log replicado y aprobaciones por miembro:
+
+- **Listar y observar salas**:
+  - `groups.list` (`{ profile?, include_disbanded?, limit?, offset? }`) → devuelve `rooms[]` ordenadas por actividad reciente (`room_id`, `name`, `members[]`, `latest_seq`, `updated_at`, `authority_epoch`).
+  - `groups.state` (`{ room_id, profile? }`) → estado de la sala, `driver_status` en vivo y `context` compartido.
+  - `groups.log` (`{ room_id, since_seq?, limit? }`) → delta monotónico de eventos (`RoomEvent`: `seq`, `event_id`, `kind`, `actor`, `payload`, `created_at`) para sincronización incremental sin recargar todo el historial.
+- **Interactuar y controlar**:
+  - `groups.create` / `groups.rename` / `groups.members.update` / `groups.context` / `groups.disband`.
+  - `groups.send` (`{ room_id, event_id?, payload }`) → envía un mensaje del usuario de forma idempotente y despierta el driver de la sala.
+  - `groups.approve` (`{ room_id, member_id, task_id, execution_generation, choice, request_id }`) → resuelve aprobaciones pendientes de un agente concreto dentro del grupo.
+  - `groups.stop` / `groups.continue` / `groups.retry` / `groups.discard` y adjuntos (`groups.attachment.upload` / `download`).
+- **Notificación en tiempo real**: `groups.changed` (`{ room_ids, broadcast_id }`) indica qué salas cambiaron para refrescar el log delta (`groups.log`) y la vista previa en Home.
+
+##### C. Projects (`projects.*`)
+
+Workspaces multi-carpeta y repositorios git que agrupan sesiones por proyecto y rama/worktree (respaldados por `projects.db` por perfil y resueltos por el árbol autoritativo en `tui_gateway/project_tree.py`):
+
+- **Vista general para Home — `projects.tree`** (ejecutado en su propio pool `_tree_pool` con coalescing de lecturas para no bloquear chats ni controles):
+  - **Parámetros**: `{ profile?, preview_limit?, session_limit?, per_project_limit?, pinned_ids? }`.
+  - **Respuesta**: `{ projects: ProjectTreeNode[], active_id, scoped_session_ids }`, donde cada nodo incluye `id`, `label`, `path`, `color`, `icon`, `isAuto` (repo detectado automáticamente), `isNoProject` (bucket sintético `__no_project__` para chats sin carpeta), `sessionCount`, `lastActive`, `totalTokens`, `totalCostUsd`, `previewSessions[]`, `repos[]` (con lanes de rama `<repoRoot>::branch::<branch>`, `<repoRoot>::kanban` y worktrees enlazados) y `hasMore` / `nextCursor`.
+  - **REST equivalente multi-perfil**: `GET /api/profiles/projects/tree?profile=<name>` expone el árbol agregado por perfil.
+- **Drill-in de sesiones de un proyecto — `projects.project_sessions`**:
+  - **Parámetros**: `{ project_id, profile?, session_limit?, limit?, cursor?, pinned_ids? }`.
+  - **Respuesta**: `{ project: ProjectTreeNode }` con todas las lanes y sesiones hidratadas (`id`, `title`, `preview`, `model`, `last_active`, `pinned`, `unread`, `cwd`, `git_branch`, `project_id`, `message_count`).
+  - *Nota de diseño*: el árbol filtra automáticamente fuentes internas (`cron`, `kanban`, `oneshot` y plataformas de mensajería externa como Telegram/Slack) para mostrar únicamente conversaciones directas de workspace.
+- **Gestión de proyectos y repos**:
+  - `projects.list` / `projects.get` / `projects.create` / `projects.update` (`name`, `description`, `icon`, `color`, `board_slug`) / `projects.archive` (`restore: true` para restaurar) / `projects.delete` / `projects.set_active`.
+  - Carpetas y repositorios: `projects.add_folder`, `projects.remove_folder`, `projects.set_primary`, `projects.for_cwd`, `projects.discover_repos` (escaneo server-side de `.git` para clientes remotos) y `project.facts`.
+- **Estabilidad de IDs para pines locales**: los IDs emitidos (`p_<hex>` para proyectos explícitos, ruta raíz para proyectos auto-detectados, `__no_project__` para Home) están diseñados para ser estables byte-a-byte y servir como clave directa de **pinned items** en el cliente (`pinned_ids`).
+- **Notificación en tiempo real**: `projects.changed` (`{ profiles, profile_seqs, full_refresh, broadcast_id }`) avisa a la app cuando cambia `projects.db` para invalidar y refrescar el árbol de proyectos afectados.
 
 #### Paso 3: Sesiones y envío de mensajes
 
@@ -245,6 +281,7 @@ Todas las notificaciones llegan con `{ session_id, seq, type, payload }`:
 | `tool.output_risk` | Badge de advertencia si la salida de una herramienta fue marcada con riesgo |
 | `subagent.start` / `subagent.progress` / `subagent.complete` | Mini-indicador de ayudantes trabajando en segundo plano |
 | `status.update` / `session.title` / `sessions.changed` | Actualiza título autogenerado y lista de conversaciones en tiempo real |
+| `groups.changed` / `projects.changed` | Refresca en vivo salas grupales (`groups.log` / `groups.state`) y el árbol de proyectos (`projects.tree`) en Home |
 | `request.cancel` | Retira automáticamente una tarjeta de aprobación/pregunta si expiró o se respondió desde Desktop |
 
 #### Paso 5: Aprobaciones humanas (HITL) y preguntas (`clarify`)
@@ -341,7 +378,10 @@ Cuando el servidor tiene instalado el plugin oficial (`hermes plugins install he
 
 Puntos clave que `@stack-architect` y `@ui-designer` deben contemplar desde el día 1:
 
-- **Modelo de "Bots"**: Mapear cada tarjeta de la pantalla Home a un **Profile** (`profiles.list`: `name`, `display_name`, `description`, `model`, `has_avatar`, `last_session`, y opcionalmente `pet.info`).
+- **Entidades de primer nivel en Home (`All · Agents · Groups · Projects`)**:
+  - **Agents**: `profiles.list` (`name`, `display_name`, `description`, `model`, `has_avatar`, `last_session`, y opcionalmente `pet.info`).
+  - **Groups**: `groups.list` + `groups.state` + `groups.log` + `groups.send` + `groups.approve` + evento `groups.changed`.
+  - **Projects**: `projects.tree` (soporta `pinned_ids` y devuelve `ProjectTreeNode` con `sessionCount`, `previewSessions`, `repos`) + `projects.project_sessions` al abrir un proyecto + evento `projects.changed`.
 - **Estados en tiempo real del Bot** (directamente derivados de los eventos WS):
   - `idle` (listo)
   - `listening` (micrófono abierto / `transcribe-stream` activo con `partial` en vivo)

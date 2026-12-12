@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Antenna stem -->
+    <path
+        android:fillColor="#46DCA8"
+        android:pathData="M52,22h4v12h-4z" />
+    <!-- Antenna tip -->
+    <path
+        android:fillColor="#46DCA8"
+        android:pathData="M54,17m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <!-- Matte Mint rounded body -->
+    <path
+        android:fillColor="#46DCA8"
+        android:pathData="M34,32h40c10,0 16,6 16,16v24c0,10 -6,16 -16,16H34c-10,0 -16,-6 -16,-16V48c0,-10 6,-16 16,-16z" />
+    <!-- Dark matte faceplate -->
+    <path
+        android:fillColor="#0E1117"
+        android:pathData="M36,44h36c5.5,0 10,4.5 10,10v10c0,5.5 -4.5,10 -10,10H36c-5.5,0 -10,-4.5 -10,-10V54c0,-5.5 4.5,-10 10,-10z" />
+    <!-- Left eye -->
+    <path
+        android:fillColor="#46DCA8"
+        android:pathData="M43,59m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+    <!-- Right eye -->
+    <path
+        android:fillColor="#46DCA8"
+        android:pathData="M65,59m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+</vector>

@@ -51,16 +51,16 @@ Pensado para `gradle/libs.versions.toml` (Version Catalog), limpio, moderno y li
 ```toml
 [versions]
 # Toolchain & SDK
-agp = "9.5.0"                    # Built-in Kotlin + Gradle 9.x DSL
+agp = "9.5.3"                    # Built-in Kotlin + Gradle 9.x DSL (verificado en build local)
 gradle = "9.6.0"                 # Requerido por AGP 9.4–9.5
-jdk = "17"                       # Baseline requerido por AGP 9.5
+jdk = "21"                       # Temurin JDK 21 LTS (portable en ~/.local/jdk-21; mínimo AGP 9.5 = JDK 17)
 kotlin = "2.5.0"                 # Compilador K2 estable
-compileSdk = "37"                # Android 17
+compileSdk = "37.1"              # Android 17 (minorApiLevel = 1, platforms;android-37.1)
 targetSdk = "37"
 minSdk = "26"                    # Android 8.0+ (AudioTrack low-latency, NotificationChannels, Adaptive Icons)
 
 # UI & Compose
-composeBom = "2026.11.01"        # Incluye Compose 1.13.0 + Material 3 1.5.0 (M3 Expressive estable)
+composeBom = "2026.12.00"        # Incluye Compose 1.13.x + Material 3 1.5.x (M3 Expressive estable)
 navigation3 = "1.3.0"            # Backstack declarativo en estado Compose
 glance = "1.1.0"                 # Widgets nativos de pantalla de inicio
 coil = "3.7.0"                   # Avatares de bots e imágenes adjuntas
@@ -422,12 +422,9 @@ sequenceDiagram
 
 ### 6.3. Pipeline CI/CD en GitHub Actions
 
-1. **`.github/workflows/android-ci.yml`** (en cada push a `main` y Pull Request):
-   - Runner `ubuntu-latest` (JDK 17 + Android SDK preinstalados; `gradle/actions/setup-gradle@v4` cachea dependencias y build cache).
-   - Ejecuta:
-     1. `./gradlew testDebugUnitTest` (tests unitarios con `Ktor MockEngine` simulando eventos reales de Hermes `1.0.x` y el flujo del auto-actualizador).
-     2. `./gradlew lintDebug` (verificación estática + Compose stability/a11y).
-     3. `./gradlew assembleDebug`.
+1. **`.github/workflows/ci.yml`** (en cada push a `main` y Pull Request):
+   - Runner `ubuntu-latest` con JDK 21 Temurin + `platforms;android-37.1` y `build-tools;37.0.0` (`gradle/actions/setup-gradle@v4` cachea dependencias y build cache).
+   - Ejecuta `./gradlew test :app:assembleDebug --stacktrace` (tests unitarios de `:core:model`, `:core:protocol` con `Ktor MockEngine` y `:core:updater` con `SHA256SUMS.txt` + ETag 304).
    - Sube el APK debug como **Artifact del workflow** para pruebas rápidas por sideloading.
 
 2. **`.github/workflows/release.yml`** (al publicar un tag `v*.*.*`):

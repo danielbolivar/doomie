@@ -1,418 +1,416 @@
-# Sistema de diseño y experiencia de usuario: `hermes-android`
+# Design system and UX spec: `hermes-android`
 
-> **Documento de diseño público (03) · v0.2 «Arcilla y papel»**
-> Identidad visual, personaje (Hermito), flujos, microcopy, movimiento y háptica de la app nativa de Android para hablar con tus bots de **Hermes Agent 1.0.x**.
-> Esta versión es la segunda pasada de dirección de arte sobre el primer borrador, hecha con [`taste-skill`](https://github.com/Leonxlnx/taste-skill) (la sección 2 explica qué cambió y por qué).
-> Prototipo navegable: [`docs/prototype/index.html`](prototype/index.html).
-
----
-
-## 0. En treinta segundos
-
-- **Un compañero de bolsillo, no un panel de control.** Abres la app, ves a tus bots como personajes en tarjetas grandes, tocas uno y hablas.
-- **Arcilla y papel.** Fondos de papel cálido, tinta marrón casi negra y **un solo acento terracota**. El color vivo lo ponen los Hermitos, no la interfaz.
-- **Botones grandes y tiernos.** Nada interactivo mide menos de `48 dp`; las acciones frecuentes miden `56–64 dp` y el botón de voz `88 dp`.
-- **El personaje cuenta el estado.** El Hermito cambia de cara según los eventos reales de Hermes (`reasoning.delta`, `tool.start`, `approval`, `speak-stream`…). Leer texto de estado es opcional.
-- **Fiel a Hermes 1.0.x.** Cada pantalla se apoya en RPC y endpoints reales del Gateway `:9120` (ver [01](01-hermes-connectivity.md) y [02](02-tech-stack-architecture.md)). No hay funciones inventadas.
+> **Public design document 03 · v1.0 “Midnight Mint”**
+> The canonical visual and interaction spec for the native Android app that talks to your **Hermes Agent 1.0.x** bots.
+> Interactive prototype: [`docs/prototype/index.html`](prototype/index.html). The three directions we compared before choosing are archived in [`docs/prototype/directions.html`](prototype/directions.html).
+> Protocol and stack references: [01 · Hermes connectivity](01-hermes-connectivity.md), [02 · Tech stack and architecture](02-tech-stack-architecture.md).
 
 ---
 
-## 1. Visión y principios
+## 0. In thirty seconds
 
-Hablar con tus agentes de Hermes desde el teléfono no debería parecerse a abrir una terminal en una pantalla de seis pulgadas ni a escribir `/comandos` en un chat lleno de ruido. Nos inspiran la inmediatez de **Openbot**, **MausBot**, **Grok** y **Muse** (presencia con carácter, voz a un toque, cero menús que intimiden), pero `hermes-android` tiene su propia identidad: **inspirado no es copiado**.
-
-1. **Estúpidamente sencillo.** Abrir → tocar a tu bot → hablar o escribir. Sin menús anidados, sin comandos que memorizar, sin JSON a la vista.
-2. **Pulgar primero.** Lo frecuente vive en el tercio inferior. Áreas táctiles de `56 dp` como norma, `64 dp` en acciones clave y `88 dp` en el botón de voz. Se usa caminando y con una mano.
-3. **Tierno por el personaje, sobrio por el sistema.** La ternura la pone el Hermito (su cara, sus alitas, su forma de reaccionar). La interfaz se queda tranquila: papel, tinta, un acento. Así la ternura no se vuelve ruido.
-4. **Detalle técnico a un toque, nunca por defecto.** Razonamiento (`reasoning.delta`), herramientas (`tool.*`) y comandos de aprobación aparecen como una línea discreta que se despliega si la tocas.
-5. **Nada inventado.** Cada elemento visual corresponde a un evento o RPC real del Gateway (`/api/ws`, `/api/audio/*`) o del plugin opcional `hermes-mobile-app-connector` v2.0.3.
+- **A messenger you already know how to use.** Home is a plain chat list, like WhatsApp or Telegram: Agents, Groups and Projects in one list, filters on top, one big **Talk** button bottom right.
+- **Midnight Mint.** Obsidian `#0E1117`, solid slate `#171B24`, one mint accent `#46DCA8`. Dark first, flat and matte. **Zero glow, zero blur, zero gradients behind things.**
+- **Less is more.** Every row shows an avatar, a name, one preview line, a time, and a badge only when you need to act. Nothing else.
+- **The buddies carry the charm.** Each agent is a small matte buddy whose face changes with what the agent is really doing on your server (thinking, using a tool, waiting for your OK, speaking).
+- **Pin what matters.** Long-press any agent, group or project to pin it to the top. Long-press **Talk** to choose who answers by default.
+- **Faithful to Hermes 1.0.x.** Every element maps to a real RPC, event or endpoint of the Gateway on `:9120`. Nothing is invented.
 
 ---
 
-## 2. Cómo nos informó `taste-skill` (dirección de arte y renuncias)
+## 1. Principles
 
-`taste-skill` (tasteskill 2.5) es un skill «anti-slop» pensado para webs de empresa. No todo aplica a una app nativa, pero su núcleo sí: **un solo sistema, un acento, contraste por jerarquía y no por color, copy llano con voz propia, movimiento con propósito y una lista explícita de señales que delatan diseño hecho por inercia**. Lo usamos como auditoría del primer borrador y como regla de contención.
+1. **Stupidly simple.** Open the app, tap a chat or tap Talk. Everything stays on the surface in plain English.
+2. **Thumb first.** Frequent actions live in the bottom third. Touch targets are `48 dp` minimum, `56–64 dp` for main actions, `88 dp` for the voice button.
+3. **Less is more.** Minimal chrome, generous spacing, one accent. Detail appears only when it helps you decide something.
+4. **Cute through character, calm through the system.** The buddies are expressive; the interface stays quiet and neutral so the buddies stand out.
+5. **Technical detail is one tap away, never in the way.** Reasoning (`reasoning.delta`), tools (`tool.*`) and approval commands are collapsed lines you can open.
+6. **Nothing invented.** Every UI element corresponds to Hermes 1.0.x: `profiles.*`, `groups.*`, `projects.*`, `session.*`, `/api/audio/*`, and the optional `hermes-mobile-app-connector` plugin.
 
-### 2.1. Reglas que adoptamos
+---
 
-| Regla de `taste-skill` | Qué significa en `hermes-android` |
+## 2. How we got here
+
+### 2.1. What the user asked for
+
+The direction was shaped by the user's own feedback across three review rounds:
+
+| Feedback | Decision |
 |---|---|
-| *La interfaz se queda 90–95 % neutra; el color viene del producto.* | Papel + tinta + terracota. El color vivo vive en los Hermitos (cada bot tiene su tinte de arcilla). Ningún estado pinta la pantalla de colores. |
-| *Un acento como máximo, y solo el botón principal va relleno de acento.* | Terracota `#A3472B` (Crema) / `#E58A66` (Noche) solo para la acción principal de cada vista, el foco y el estado de voz. Todo lo demás es tinta o tonal. |
-| *Nunca violeta ni lavanda.* | Eliminados el «Ciruela noche» `#16131E`, el «Lavanda tenue» y el `state.thinking` lavanda del borrador. «Pensando» ya no es un color: es una cara del Hermito. |
-| *Un sistema: un par de botones, una familia de radios, un estilo de tarjeta, un set de iconos.* | Botón primario (relleno terracota) y secundario (tonal), en tres alturas: `48 / 56 / 64 dp`. Radios `12 / 18 / 24 / 32`. Una tarjeta: superficie + filete de `1 dp`, sin sombra en reposo. Un set de iconos de línea dibujado para la app. |
-| *Contraste de texto: lo que se lee, 7:1 en tinta; el gris, solo para etiquetas (4.5:1+).* | Texto de lectura en `ink` (13.6:1 Crema, 15.5:1 Noche). `muted` solo para metadatos y etiquetas. Nada por debajo de `13 sp`. |
-| *Resaltar por contraste, nunca por color; mayúscula inicial; sin versalitas.* | Sin etiquetas en MAYÚSCULAS, sin píldoras de colores para resaltar, sin barras de color al lado de las tarjetas. |
-| *Copy: botones con verbo + objeto, cero muletillas, cero emojis como viñetas, pocas exclamaciones.* | «Escanear código QR», «Actualizar ahora», «Hablar con Hermes». Fuera los «✨», «🎉», «💭» de la interfaz y los signos de exclamación del microcopy. |
-| *Movimiento solo en tres sitios y siempre con motivo; nada parpadea al azar.* | Se mueve lo que comunica estado (el Hermito, el nivel del micrófono, el progreso). Sin brillos, sin pulsos decorativos, sin auras de neón. |
-| *Sin rebote ni overshoot en la interfaz.* | Controles con muelles críticamente amortiguados (`dampingRatio = 1f`). El rebote se reserva al personaje (ver 2.3). |
-| *Dos niveles de caja como máximo.* | Tarjeta → contenido. El comando de una aprobación es un bloque dentro de la tarjeta, no una tarjeta dentro de una tarjeta dentro de un panel. |
-| *Todo control con nombre accesible; foco visible al instante.* | Cada botón de solo icono lleva `contentDescription` en español; anillo de foco de `2 dp` en el color de acción, sin animación. |
+| Dark mode felt better than the warm light clay-and-paper draft (v0.2). | Dark first. The light draft is retired. |
+| The quirky display font did not land. | **Plus Jakarta Sans** for everything (friendly geometric, no ink traps) + **JetBrains Mono** for commands. |
+| Chat, Voice and Connect were good; Home was not. | Chat, Voice and Connect kept their structure. Home was rebuilt. |
+| “Make Home simple, like Telegram or WhatsApp.” | Home is a plain chat list: rows, filters and one Talk button. |
+| Remove the server pill at the top left. | Gone. The server lives in Settings; an offline banner appears only when the server is unreachable. |
+| “I don't like glowy effects.” | Flat surfaces and crisp 1 dp hairlines only. Radial glows, blurred halos, glass, LED bloom and glowing shadows were all removed. |
+| Groups, projects and agents should all be first-class. | One list with `All · Agents · Groups · Projects` filters, mapped to `profiles.*`, `groups.*` and `projects.*`. |
+| “Less is more: minimalist, with just enough detail.” | Rows carry only the essentials. One FAB. One slim update row. |
+| Everything in English. | 100% English UI copy. |
+| Choose who Talk calls; pin things. | Default Talk agent and Pin / Unpin are first-class features (sections 6.1 and 6.6). |
 
-### 2.2. Qué quitamos del primer borrador
+Three dark directions were prototyped side by side (Midnight Mint, Pocket Toy, Nordic Ink). The user chose **Midnight Mint**.
 
-| Señal de inercia (primer borrador) | Cambio |
+### 2.2. How `taste-skill` informed the restraint
+
+We used [`taste-skill`](https://github.com/Leonxlnx/taste-skill) (an anti-slop design skill) as an audit of the first drafts:
+
+| `taste-skill` rule | How it shows up here |
 |---|---|
-| Lavanda/violeta para «pensando» y herramientas, fondo oscuro ciruela. | Fuera. Noche es un marrón tostado casi negro `#17130F`; pensar se expresa con la cara del Hermito. |
-| Coral `#FF7857` con texto blanco en el botón principal (**2.6:1**, no pasa AA). | Terracota `#A3472B` con blanco (**6.0:1**); en Noche `#E58A66` con tinta oscura (**7.1:1**). |
-| Cinco colores de estado (menta, fresa, miel, lavanda, coral) compitiendo en pantalla. | Un acento + verde pino para «conectado/verificado» + ocre solo para «te pide permiso». «Denegar» es el botón secundario, no un rojo de alarma. |
-| Emojis como iconos de interfaz (`✨ 💭 🎉 ☀️ 🌙`). | Un set propio de iconos de línea (rejilla 24, trazo 1.9, puntas redondas). |
-| Píldoras por todas partes (estado, herramientas, salas, actualización). | Las píldoras se quedan para botones. Pasos de herramientas y razonamiento son líneas discretas con icono; la actualización es una fila de tarjeta. |
-| Burbujas del bot en tarjeta + burbujas del usuario en acento. | El bot escribe sobre el papel, sin burbuja (como un buen chat moderno); el usuario va en burbuja de tinta. El acento queda libre para la acción principal. |
-| Tipos de letra genéricos (Plus Jakarta / Nunito / Inter). | Bricolage Grotesque (titulares, con eje óptico) + Figtree (texto) + DM Mono (comandos). Todas OFL, se empaquetan en la app. |
-| Copy con muletillas: «Nueva versión lista ✨», «¡Ya tienes lo nuevo! 🎉», «Descargando mejora…». | «Versión 1.2.0 lista», «Ya tienes la versión 1.2.0», «Descargando · 64 %». |
-| Anillos pulsantes y «aura radial» decorativa en voz. | Un disco mate del color del bot que crece solo con el nivel real del micrófono; el anillo del botón principal también es el nivel, no un pulso de adorno. |
+| Keep the interface 90–95% neutral; colour comes from the product. | Neutral slate surfaces; colour comes from the buddies. |
+| One accent; only the main action is filled with it. | Mint is reserved for the main action of each view, the active filter, unread badges and focus. |
+| Never violet or lavender. | Violet appears nowhere. “Thinking” is shown by a buddy face. |
+| One system: one button pair, one radius family, one icon set. | Primary (mint) + secondary (tonal) buttons; radii `12 / 16 / 20 / 28`; one hand-drawn line icon set. |
+| Contrast comes from hierarchy; nothing under 13 sp. | Ink for reading, muted only for meta. Every pair passes WCAG AA (section 3.1). |
+| Copy: verb + object buttons, plain sentences, full stops. | “Scan QR code”, “Update now”, “Yes, this once”. The UI uses icons, never emoji. |
+| Motion only with a purpose; nothing blinks at random. | Movement means state: the buddy's mood, the mic level, progress. |
+| No overshoot in UI motion. | Controls use critically damped springs. Only the buddy hops. |
 
-### 2.3. Dónde nos apartamos de `taste-skill` a propósito
-
-`taste-skill` está escrito para webs. En una app táctil hay tres desvíos deliberados:
-
-1. **El personaje sí rebota.** La regla «sin overshoot» se cumple en toda la interfaz. El Hermito es un personaje, no un control: su salto de alegría usa un muelle con `dampingRatio = 0.5f`. Es el único elemento con rebote.
-2. **Presión visible bajo el pulgar.** Para una web, `taste-skill` pide pulsar a `scale .985`. Bajo un pulgar eso no se nota, así que usamos `0.97` en botones y `0.93–0.94` en botones redondos, sin rebote al soltar.
-3. **Tema oscuro.** `taste-skill` reserva lo oscuro a productos técnicos; un cliente de agentes de IA lo es, y además se usa de noche. Noche no es un negro OLED ni un violeta: es arcilla tostada.
+Deliberate deviations: the buddy, being a character, is the only thing allowed to bounce; button press scale is `0.97` so it is visible under a thumb; the app is dark first because the user prefers it.
 
 ---
 
-## 3. Por qué supera a Hermes Mobile Web y a Telegram
+## 3. Visual foundation
 
-| Experiencia | Hermes Mobile Web | Bot de Telegram | **`hermes-android`** |
+### 3.1. Colour (Midnight Mint)
+
+| Token | Use | Hex | Contrast |
 |---|---|---|---|
-| **Primer emparejamiento** | URL larga, cookies, teclado que tapa campos. | BotFather, token, chat ID, comandos. | **Un QR** o tocar un servidor detectado en Tailscale/LAN (`GET /api/health` + `GET /api/auth/providers`). |
-| **Cambiar de bot (perfil)** | Menú lateral o recargas. | Chats mezclados con familia y grupos. | **Tus bots en portada**: una tarjeta grande por perfil (`profiles.list`) con su Hermito y su estado en vivo. |
-| **Ergonomía a una mano** | Botones de escritorio de `32–40 px`. | Botones inline diminutos. | **`56–88 dp`** en la zona del pulgar, con háptica distinta por acción. |
-| **Herramientas y razonamiento** | Bloques enormes que empujan la respuesta. | Mensajes editados con texto técnico. | **Una línea discreta** («Ejecutó las pruebas · 2,6 s») que se despliega si la tocas. |
-| **Aprobaciones (HITL)** | Modales pequeños. | Botones apretados; sin `clarify`/`sudo`/`secret`. | **Tarjeta de un toque**: frase humana, comando plegado, «Sí, esta vez» / «No» de `64 dp`, y solo las opciones de `choices` que mande el servidor. Se pliega sola con `request.cancel`. |
-| **Voz** | Permisos frágiles, se corta al bloquear. | Notas de voz asíncronas. | **Voz a pantalla completa**: subtítulos en vivo (`transcribe-stream`, con caída automática a `POST /api/audio/transcribe`), respuesta hablada (`speak-stream`) y **interrupción de un toque**. |
-| **Corregir el rumbo** | Difícil mientras hace scroll. | Escribir `/stop`. | «Detener» (`session.interrupt`) y «Guiar» (`session.steer`) a un toque, sin perder el turno. |
-| **Avisos y privacidad** | Sin push fiable. | Todo pasa por Telegram. | **Conexión directa a tu servidor** y avisos opcionales **cifrados de extremo a extremo** (AES-256-GCM), silenciados si estás en el ordenador (`desktop_active`). |
-| **Cortes de red** | Se pierde el stream. | Se pierde el estado de herramientas. | **Reconexión silenciosa** con `client.hello` + `watermarks` y recuperación de `open_requests`. |
+| `bg` | App background | `#0E1117` | |
+| `surface` | Sheets, cards, input field | `#171B24` | |
+| `surface2` | Secondary (tonal) buttons, chips, code | `#222835` | |
+| `ink` | Reading text, icons | `#E8EAEE` | 15.7 : 1 on `bg` |
+| `ink2` | Secondary reading text | `#C5CDD8` | 11.8 : 1 on `bg` |
+| `muted` | Meta only: times, labels, previews | `#8E97A6` | 6.4 : 1 on `bg`, 5.0 : 1 on `surface2` |
+| `line` | 1 dp hairlines | white at 8% | |
+| `accent` | Main action, active filter, unread badge, focus | `#46DCA8` | 10.9 : 1 on `bg` |
+| `onAccent` | Text on mint | `#06180F` | 10.5 : 1 |
+| `warn` | Only “needs your OK” and risk | `#F0B45A` | 10.2 : 1 on `bg` |
+| `onWarn` | Text on amber badge | `#2A1C00` | 9.0 : 1 |
+| `bubble` | User message bubble | `#253041` | ink 11.1 : 1 |
 
----
+Rules:
 
-## 4. Identidad visual: «Arcilla y papel»
+- One filled mint element per view at most (the FAB on Home, the primary button in sheets).
+- Amber appears only when an agent is waiting for you, so it always means something.
+- “No” and “Stop” are tonal secondary buttons; red is omitted.
+- **Zero glow:** no `radial-gradient` auras, no blurred shadows, no `backdrop-filter`, no drop-shadow bloom on eyes or icons. Separation comes from flat surface steps and 1 dp hairlines.
 
-La referencia física es un compañero de bolsillo hecho a mano: papel de algodón, arcilla mate, tinta marrón. Superficies sin brillo, sin cristal, sin degradados, sin sombras en reposo.
+**Buddy tints** (from the profile's `ui_meta`, or derived from its name): Peach `#F2A88A`, Mint `#7FE0B6`, Sky `#8EC3FF`, Butter `#FFD27A`, Rose `#F2A6B3`, Stone `#C9C2B8`. On Home each buddy sits on a **solid disc** of its tint mixed 24% into `bg`.
 
-### 4.1. Color
+### 3.2. Typography
 
-Base derivada de la paleta *Flour and terracotta* de la biblioteca de `taste-skill` (`library/palettes.json`), ajustada para pantalla y para un tema oscuro propio.
+- **Plus Jakarta Sans** (OFL) for all UI text. Headings 800, body 400–600, tight tracking on large sizes.
+- **JetBrains Mono** (OFL) only for commands, paths and tool output.
+- Both are bundled in `res/font` (no runtime download). The prototype loads them from Google Fonts and falls back to system fonts offline.
 
-| Token | Uso | **Crema** | **Noche** | Contraste |
-|---|---|---|---|---|
-| `bg` | Lienzo | `#F6F1E7` | `#17130F` | |
-| `surface` | Tarjetas, hojas, campo de texto | `#FFFCF6` | `#221C17` | |
-| `surface2` | Botón secundario (tonal), bloques de código, pistas | `#ECE4D6` | `#2E2720` | |
-| `ink` | Texto de lectura, iconos, burbuja del usuario | `#2B241E` | `#F2EADF` | 13.6 / 15.5 : 1 |
-| `ink2` | Texto secundario de lectura (rol del bot, cuerpo de pasos) | `#4B4139` | `#D5CABC` | 8.8 / 11.4 : 1 |
-| `muted` | Solo etiquetas, horas, metadatos | `#6A5F54` | `#A99C8D` | 5.5 / 6.9 : 1 |
-| `line` | Filetes de `1 dp` | tinta al 12 % | tinta al 11 % | |
-| `accent` | **Solo** el botón principal, foco, estado de voz | `#A3472B` | `#E58A66` | 5.3 / 7.2 : 1 sobre `bg` |
-| `onAccent` | Texto sobre el acento | `#FFFFFF` | `#1C120C` | 6.0 / 7.1 : 1 |
-| `ok` | Conectado, verificado, aprobado | `#2E6B4E` | `#88C3A1` | 5.6 / 9.1 : 1 |
-| `warn` + `warnSoft` | Solo «te pide permiso» (texto + fondo de la tarjeta) | `#7A5512` / `#F4E7C9` | `#E3B55C` / `#2F2617` | 5.5 / 7.8 : 1 |
-
-**Reglas**
-
-- Una vista tiene **un** botón relleno de acento como mucho. Si hay dos acciones, la otra es tonal.
-- `warn` aparece solo cuando un bot espera tu permiso. Por eso, cuando aparece, se ve.
-- No hay rojo de error para «No» ni para «Detener»: son decisiones normales, no alarmas. Un error real del servidor (`turn_error`) usa tinta y la cara del Hermito, con el texto del error.
-
-**Tintes de arcilla de los Hermitos** (`ui_meta` del perfil, o derivado del nombre cuando no hay):
-
-| Tinte | Hex | | Tinte | Hex |
-|---|---|---|---|---|
-| Melocotón | `#EBA98A` | | Cielo | `#A9C6DD` |
-| Salvia | `#A9C6A4` | | Mantequilla | `#EDCB82` |
-| Rosa arcilla | `#E3A6A1` | | Piedra | `#C9BBA8` |
-
-Los tintes nunca llevan texto encima; siempre van contorneados en tinta `#2B241E`, así se leen igual en Crema y en Noche. En Noche, el Hermito gana además un **borde troquelado de papel crema** (`#E9DFD0`, ~2 dp, mate, sin brillo) por fuera del contorno, como una pegatina sobre papel tostado; sin él, la tinta se fundía con `surface`.
-
-### 4.2. Tipografía
-
-Pareja *bricolage* de `library/type.json` («consumer products and brands with character»): una grotesca con carácter y eje óptico para titulares, y una sans redonda y muy legible para leer respuestas largas.
-
-- **Titulares y nombres de bot**: `Bricolage Grotesque` (OFL), peso 600, tracking `-0.02` a `-0.035 em`, `opsz` alto en tamaños grandes.
-- **Texto, botones y chat**: `Figtree` (OFL), 400/500/600.
-- **Comandos y rutas**: `DM Mono` (OFL), solo dentro de bloques de comando y salidas.
-- En Android se empaquetan en `res/font` (sin depender de Google Fonts en tiempo de ejecución). El prototipo las carga de Google Fonts y, sin red, cae a `ui-rounded`/`system-ui` sin romperse.
-
-| Estilo | Tamaño / interlínea | Peso | Uso |
+| Style | Size / line | Weight | Use |
 |---|---|---|---|
-| `display` | `36 / 38 sp` | 600 Bricolage | «¿Con quién hablamos?» |
-| `title` | `25–30 / 30–32 sp` | 600 Bricolage | Títulos de hoja y de Conectar, subtítulos de voz (`25 sp`, 500) |
-| `cardTitle` | `21 / 24 sp` | 600 Bricolage | Nombre del bot en su tarjeta, título de aprobación (`19 sp`) |
-| `body` | `17 / 27 sp` | 400 Figtree | Respuestas del bot |
-| `bodySmall` | `16 / 24 sp` | 400 Figtree | Burbuja del usuario, rol del bot, cuerpo de pasos |
-| `button` | `17–18 sp` | 600 Figtree | Botones |
-| `label` | `13–15 sp` | 500 Figtree | Estado, metadatos, pistas bajo los botones de voz |
-| `mono` | `13.5–15 sp` | 400/500 DM Mono | Comandos y salidas |
+| `display` | 28 / 32 sp | 800 | “Hermes” app bar, Connect title |
+| `title` | 24 / 28 sp | 800 | Sheet titles, voice captions (24 sp, 700) |
+| `rowName` | 17 / 22 sp | 700 | Chat row name, chat header name (18 sp) |
+| `body` | 17 / 27 sp | 400 | Bot replies |
+| `bodySmall` | 15–16 / 22 sp | 400–600 | Row preview, user bubble, step bodies |
+| `label` | 13 sp | 600–700 | Times, filter counts, captions under voice buttons |
+| `mono` | 13.5–15 sp | 400–500 | Commands and output |
 
-Reglas: mayúscula solo inicial; nunca versalitas ni mayúsculas espaciadas; nada por debajo de `13 sp`; números con su unidad separados por espacio fino irrompible (`2,6 s`, `64 %`, `18 ms`) y coma decimal.
+Sentence case everywhere. Nothing under 13 sp. Numbers keep their unit with a non-breaking space (`2.6 s`, `14 MB`).
 
-### 4.3. Forma, espacio y tacto
+### 3.3. Shape, spacing and touch
 
-- **Radios (una familia)**: `12` controles pequeños y bloques de código · `18` cuerpos desplegados · `24` tarjetas y filas · `32` hojas inferiores · cápsula completa solo para botones.
-- **Escala de espacio**: `4, 8, 12, 16, 20, 24, 32, 48`. Márgenes laterales de `20 dp`; `12 dp` entre tarjetas; `16 dp` entre elementos del chat.
-- **Superficies**: tarjeta = `surface` + filete de `1 dp` (`line`). Sin sombra en reposo. Las hojas inferiores tampoco llevan sombra: el velo (`scrim`) basta.
-- **Áreas táctiles**:
+- **Radii:** `12` small controls and code, `16` command blocks and fields inside cards, `20` cards and rows in sheets, `28` approval cards and sheets. Buttons and chips are full pills.
+- **Spacing scale:** `4, 8, 12, 16, 20, 24, 32, 48`. Screen side margin `20 dp`.
+- **Elevation:** none. Surfaces step in flat colour; sheets sit on a black 55% scrim.
 
-| Control | Tamaño |
+| Control | Size |
 |---|---|
-| Iconos de cabecera, volver, nuevo chat | `48 dp` |
-| Botón secundario pequeño, «Detener», opciones extra de aprobación | `48 dp` de alto |
-| Botón estándar, adjuntar, enviar/micro del chat | `56 dp` |
-| Acción principal de cada vista, «Sí, esta vez» / «No», «Hablar con…» | `64 dp` de alto |
-| Botón de voz de cada tarjeta de bot | `60 dp` |
-| Botones laterales del modo voz | `64 dp` |
-| **Botón central del modo voz** | **`88 dp`** |
-| Interruptor | `56 × 34 dp` visibles, `48 dp` de área real |
+| App bar icons (Search, Settings, Back) | 48 dp |
+| Filter chips | 44 dp tall |
+| Chat list rows | 80 dp tall, 58 dp avatar |
+| Standard buttons, composer field, attach, send | 56 dp |
+| Main actions (“Yes, this once”, “Scan QR code”, “Update now”) | 64 dp |
+| **Talk FAB** | 64 dp tall pill |
+| Voice side buttons | 64 dp |
+| **Voice main button** | **88 dp** |
 
-### 4.4. Botones
+### 3.4. Icons
 
-Un par y nada más:
-
-- **Primario**: relleno `accent`, texto `onAccent`. Uno por vista.
-- **Secundario**: relleno tonal `surface2`, texto `ink`.
-- Tres alturas (`48 / 56 / 64 dp`), cápsula completa, etiqueta de `16–18 sp` / 600, icono de `22 dp` a la izquierda cuando ayuda a reconocerlo.
-- Nunca degradados, sombras, contornos fantasma ni un tercer estilo.
-- El botón de enviar se transforma: **micro** (campo vacío) → **flecha** (hay texto) → **«Guiar»** con icono (hay texto mientras el bot responde, `session.steer`). Cambia de ancho con un muelle sin rebote.
-
-### 4.5. Iconos
-
-Un set de línea propio, dibujado para la app: rejilla de `24`, trazo `1.9`, puntas y uniones redondas, sin rellenos (salvo el cuadrado de «Detener»). Toman el color del texto. Lista actual: micro, enviar, más, volver, abajo, derecha, check, cerrar, detener, mano (interrumpir), altavoz, altavoz apagado, chat, onda (voz), nuevo, QR, servidor, wifi, candado, actualizar, terminal, archivo, buscar, bombilla (pensó), cámara, ajustes, llave, usuario, globo, campana, guiar, lápiz. Se exportan como `ImageVector` en `:core:designsystem`.
-
-Logotipos de terceros (GitHub, Tailscale, Nous) solo cuando hagan falta y con su marca real, nunca redibujados.
+One line set drawn for the app: 24 grid, 1.9 stroke, round caps and joins, no fills (except the stop square). Icons take the text colour. Set: mic, send, plus, back, down, right, check, close, stop, hand (interrupt), speaker, speaker off, chat, wave, new chat, update, terminal, file, folder, search, bulb (thought), camera, settings, steer, lock, wifi, wifi off, pin, unpin, QR, server, bell, key, user, globe, pen. Shipped as `ImageVector`s in `:core:designsystem`.
 
 ---
 
-## 5. Hermito: el personaje
+## 4. The buddy
 
-### 5.1. Quién es
+### 4.1. Anatomy
 
-Un mensajero pequeño y voluntarioso. Cuerpo de canto rodado de arcilla mate, un brotecito arriba, dos alitas de tres plumas a los lados (el guiño a Hermes y sus sandalias aladas), ojos ovalados de tinta con un brillo, mejillas sonrojadas. Se toma su trabajo muy en serio y se le nota en la cara: saca la lengua cuando se concentra, levanta un ala cuando te pide permiso y da un saltito cuando termina.
+A soft rounded body in the agent's tint with a flat matte bottom shade (same tint, darker, clipped to the body), two small ears, an antenna with a round tip, and a **dark face plate** with bright eyes and a small mouth — completely flat and matte.
 
-**Construcción** (igual en Compose `Canvas` y en el prototipo SVG, `viewBox 120`):
+- Built procedurally in Compose `Canvas` (and as SVG in the prototype, `viewBox 120`).
+- Sizes: 28 (turn author in chat), 46 (chat header), 58–70 (list rows), 96–132 (sheets and empty states), 208 (voice).
+- **Groups:** a duo avatar of two member buddies, overlapping.
+- **Projects:** a folder tile with the active agent as a small badge in the corner.
+- **Image precedence:** native pet (`pet.info` spritesheet) → profile avatar (`has_avatar` → `profiles.get_asset`) → generated buddy.
 
-- Contorno de tinta `#2B241E` de `2.4–2.6`; relleno plano del tinte del bot; sombra mate inferior (tinte + 20 % de tinta) recortada al cuerpo; un único reflejo suave arriba a la izquierda. Sin brillos de plástico ni 3D.
-- Las alitas usan el tinte aclarado al 50 %. Giran desde su punto de unión.
-- Ojos a media altura del cuerpo (más abajo que arriba): es lo que lo hace tierno.
-- Tamaños: `28` (autor de turno en el chat), `44–52` (cabecera, aprobación), `76` (tarjeta de bot), `96–132` (hojas y vacíos), `200–208` (modo voz).
+### 4.2. Moods mapped to real Hermes events
 
-**Prioridad de imagen**: mascota nativa del perfil (`pet.info`, spritesheet) → avatar propio (`has_avatar` → `profiles.get_asset`) → Hermito generado con el tinte de `ui_meta` o derivado del nombre del perfil.
-
-### 5.2. Caras y eventos de Hermes 1.0.x
-
-| Cara | Evento real | Ojos y boca | Cuerpo y alas |
+| Mood | Hermes 1.0.x signal | Face | Body |
 |---|---|---|---|
-| **Disponible** (`idle`) | Conectado, sin turno activo | Ovalados con brillo, sonrisa pequeña, parpadeo cada `~5 s` | Respira despacio (`3.6 s`) |
-| **Escuchando** (`listening`) | `WS /api/audio/transcribe-stream` abierto o grabando | Ojos grandes y atentos | Alitas hacia delante; el cuerpo crece con el **nivel real del micro** |
-| **Pensando** (`thinking`) | `message.start`, `reasoning.delta`, `thinking.delta` | Mira arriba a un lado, boca de «mmm» | Balanceo suave `±3°`; dos burbujitas de pensamiento quietas |
-| **Trabajando** (`using_tool`) | `tool.generating`, `tool.start`, `tool.progress`, `subagent.*` | Párpados de concentración y **la lengua fuera** | Saltito rítmico, alitas batiendo; un engranaje gira a su lado |
-| **Te pide permiso** (`waiting_approval`) | Petición `approval`, `clarify`, `sudo`, `secret` | Cejas arriba, ojos grandes, boquita en «o» | **Levanta un ala** como quien levanta la mano, y la mueve despacio |
-| **Hablando** (`speaking`) | `WS /api/audio/speak-stream` reproduciendo PCM | Boca abierta que sigue el **volumen del audio** | Respira más rápido, alitas relajadas |
-| **Terminado** (`happy`) | `message.complete` sin error, aprobación resuelta | Ojos en arco `^ ^`, sonrisa grande, mejillas más rojas | Un salto con muelle (`dampingRatio 0.5f`), vuelve a Disponible en `~1.5 s` |
-| **Sin conexión** (`sleep`) | WebSocket cerrado, reconectando | Ojos cerrados, boca pequeña, una «z» | Respira muy lento, alitas caídas |
+| **Ready** (`idle`) | Connected, no active turn | Rounded eyes, small smile, blinks every ~5 s | Slow breathing (3.6 s) |
+| **Listening** | `WS /api/audio/transcribe-stream` open or recording | Bigger eyes | Ears forward; body scales with the **real mic level** |
+| **Thinking** | `message.start`, `reasoning.delta`, `thinking.delta` | Looks up to one side, flat mouth | Gentle ±3° sway; two small thought dots |
+| **Using a tool** | `tool.generating`, `tool.start`, `tool.progress`, `subagent.*` | Focused narrow eyes | Small rhythmic bob; a gear turns beside it |
+| **Needs your OK** (`waiting_approval`) | Server request `approval`, `clarify`, `sudo`, `secret` | Raised brows, wide eyes, small “o” | **One ear raised like a hand**; antenna tip turns amber |
+| **Speaking** | `WS /api/audio/speak-stream` playing PCM | Mouth follows the **audio level** | Faster breathing |
+| **Done** (`happy`) | `message.complete` without error, approval resolved | `^ ^` eyes, big smile | One spring hop (`dampingRatio 0.5f`), back to Ready after ~1.5 s |
+| **Offline** (`sleep`) | WebSocket closed, reconnecting | Closed eyes, a small “z” | Very slow breathing, ears down |
 
-Cada cara expone `contentDescription` («Chispa te pide permiso para ejecutar un comando») y se anuncia con `LiveRegion.Polite` solo cuando cambia a «Te pide permiso».
+Every mood has a spoken description for TalkBack (“Spark needs your OK to run a command”). Only the change to “Needs your OK” is announced (`LiveRegion.Polite`).
 
 ---
 
-## 6. Arquitectura de información y flujos
+## 5. Information architecture
 
-Cuatro pantallas y hojas inferiores. Sin barra de pestañas ni menú hamburguesa.
+Five places, reached in one or two taps, keeping navigation shallow without a tab bar or drawer.
 
 ```mermaid
 flowchart TD
-    Launch["Abrir hermes-android"] --> HasHost{"¿Servidor guardado y accesible?"}
-    HasHost -- "No" --> Connect["Conectar: QR, Tailscale/LAN o dirección"]
+    Launch["Open hermes-android"] --> Saved{"Saved server reachable?"}
+    Saved -- "No" --> Connect["Connect: QR, Tailscale/LAN or address"]
     Connect -- "GET /api/health + auth + client.capabilities" --> Home
-    HasHost -- "Sí, reconexión silenciosa" --> Home["Tus bots: tarjetas de profiles.list"]
-    Home -- "Tocar tarjeta" --> Chat["Chat: pasos plegables + tarjeta de aprobación"]
-    Home -- "Tocar micro de la tarjeta o Hablar con…" --> Voice["Voz a pantalla completa"]
-    Home -- "Tocar el chip del servidor" --> Connect
-    Home -- "Fila Versión X lista" --> Update["Hoja de actualización (GitHub Releases)"]
-    Chat -- "Botón de voz" --> Voice
-    Voice -- "Ver chat" --> Chat
-    Chat -- "approval / clarify (server request)" --> Hitl["Tarjeta de aprobación en el hilo"]
-    Voice -- "approval durante la voz" --> HitlSheet["Hoja de aprobación sobre la voz"]
+    Saved -- "Yes, silent reconnect" --> Home["Home: chat list (Agents, Groups, Projects)"]
+    Home -- "Tap agent or group" --> Chat["Chat"]
+    Home -- "Tap project" --> Project["Project: its sessions"]
+    Project -- "Tap session" --> Chat
+    Home -- "Tap Talk FAB" --> Voice["Voice (default Talk agent)"]
+    Home -- "Long-press row" --> Ctx["Pin / Unpin · Make default Talk agent · Mark as read"]
+    Home -- "Long-press Talk" --> Picker["Default Talk agent picker"]
+    Home -- "Settings" --> Settings["Settings: default Talk agent, server, notifications, version"]
+    Chat -- "Voice button" --> Voice
+    Voice -- "Open chat" --> Chat
+    Voice -- "Tap agent name" --> Switch["Switch agent"]
 ```
 
-### 6.1. Tus bots (portada)
-
-- **Arriba**: chip del servidor (punto verde, «Servidor de casa», `18 ms`) que abre Conectar, y botón de Ajustes (tema, servidor, avisos, versión).
-- **Saludo**: «Buenas tardes» en gris y, debajo, en grande, **«¿Con quién hablamos?»**.
-- **Fila de actualización** (solo si hay release nuevo): icono en su baldosa, «Versión 1.2.0 lista», «Mira qué trae y actualiza en un toque». Nunca interrumpe un chat ni un turno de voz.
-- **Tarjetas de bot** (`profiles.list`), una por fila, `≥ 108 dp`:
-  - Hermito de `76 dp` con su cara en vivo.
-  - Nombre (`display_name`), rol en una línea (`description`) y una línea de estado: la última conversación (`last_session`), un **«Te pide permiso»** en ocre si hay `open_requests`, o un spinner pequeño con lo que está haciendo («Buscando en la web») si tiene un turno en curso.
-  - Botón redondo de **voz de `60 dp`**: entra directo al modo voz con ese bot.
-  - Tocar el resto de la tarjeta abre el chat.
-- **Abajo, en la zona del pulgar**: un único botón primario de `64 dp`, **«Hablar con Hermes»** (cambia al último bot que usaste; el primer día, el perfil por defecto). No hay barra de pestañas: Conectar ya está en el chip del servidor y en Ajustes.
-- **Fase 2**: si existen salas (`groups.list`), una fila de tarjetas «Salas» aparece encima de los bots. Si no, no ocupa sitio.
-
-### 6.2. Chat
-
-- **Cabecera (`68 dp`)**: volver (`48`), Hermito en vivo (`46`), nombre y estado en palabras («Disponible», «Pensando», «Usando la terminal», «Te pide permiso»), conversación nueva (`session.create`) y voz.
-- **Hilo**:
-  - Usuario: burbuja de tinta (`ink` sobre papel), esquina inferior derecha recogida.
-  - Bot: texto directamente sobre el papel, Markdown limpio, `17 sp`. El primer elemento de cada turno es un mini Hermito con el nombre del bot. Streaming de `message.delta` (~30 fps) sin saltos de scroll.
-  - **Pasos plegables** (línea con icono en círculo tonal, `44 dp`):
-    - Razonamiento: «Pensando» con spinner → «Pensó · 2 s». Al tocar, el texto de `reasoning.delta`.
-    - Herramientas: «Ejecutando las pruebas · 1 s, 2 s…» → «Ejecutó las pruebas · 2,6 s». Al tocar, el resumen de `tool.complete` (`summary`, `inline_diff`, `image_path`). Si llega `tool.output_risk`, la línea añade «Revisa la salida» en ocre.
-    - Subagentes (`subagent.*`): una sola línea «2 ayudantes trabajando», nunca un turno por ayudante.
-- **Tarjeta de aprobación** (`approval`): fondo `warnSoft` y filete ocre, radio `24`.
-  - Hermito levantando el ala + **«Chispa quiere ejecutar las pruebas»** + por qué, en una línea.
-  - Comando plegado en mono (`npm test`) con «Ver detalle» → carpeta (`path`), herramienta (`tool_name`), riesgo según Hermes (`risk`).
-  - **«Sí, esta vez»** (primario, `64 dp`, ancho 1.35) y **«No»** (secundario, `64 dp`).
-  - Debajo, solo las opciones que traiga `choices`: «En esta sesión» (`session`), «Siempre» (`always`), en secundario de `48 dp`.
-  - **Salvaguarda de riesgo**: si Hermes marca `risk` alto (borrar, sobrescribir, red, `sudo`), la tarjeta añade una línea ocre con candado («Riesgo alto: borra archivos. Solo se puede aprobar esta vez.») y **la app oculta «Siempre» y «En esta sesión» aunque vengan en `choices`**: un pulgar con prisa nunca deja aprobado un `rm` para siempre.
-  - Al decidir, la tarjeta se convierte en una línea: «Aprobado una vez · `npm test`». Si se resolvió en otro dispositivo o expiró (`request.cancel`): «Resuelto en otro dispositivo».
-  - **`clarify`**: misma tarjeta con una opción por botón de `56 dp` (y `clarify.lock` en lote) + «Escribir otra respuesta».
-  - **`sudo` / `secret`**: hoja inferior con candado, campo enmascarado (sin autocompletar, sin portapapeles) y «Enviar» de `64 dp`.
-- **Mientras responde**: aparece **«Detener»** (`session.interrupt`) encima del campo. Si escribes, el botón de enviar se convierte en **«Guiar»** (`session.steer`) y tu mensaje se marca como «Guía» sin cortar la respuesta.
-- **Barra inferior**: adjuntar (`56`), campo «Escribe a Chispa» (`56`, crece hasta 4 líneas) y micro/enviar (`56`). Adjuntar abre una hoja con dos baldosas grandes: **Foto o cámara** (`image.attach_bytes`) y **Archivo o PDF** (`POST /api/chat/file-upload` + `file.attach`). Mantener el micro dicta directo al campo.
-- **Vacío**: Hermito grande, el nombre del bot y «Escríbele o toca el micro para hablar en voz alta».
-
-### 6.3. Voz a pantalla completa
-
-- **Al entrar**: `POST /api/audio/stt-lease` y `tts-lease` para que el motor local (Parakeet, `faster-whisper`) esté caliente antes de hablar.
-- **Centro**: Hermito de `208 dp` sobre un disco mate del color del bot. El disco y el anillo del botón central crecen con el **nivel real** del micrófono; nada más se mueve.
-- **Subtítulos** (`25 sp`, Bricolage 500) con quién habla encima («Tú», «Chispa»):
-  - Con `transcribe-stream`: las palabras aparecen en gris (`partial`) y pasan a tinta (`final`).
-  - Con STT por lotes (`POST /api/audio/transcribe`): barras de nivel mientras hablas, «Transcribiendo…» breve, y el texto final. La app elige sola, el usuario no ve errores.
-  - Respuesta (`speak-stream`): la frase que se está diciendo.
-- **Controles**:
-  - Izquierda (`64`): **voz activada / solo texto** (si quieres leer en vez de oír).
-  - Centro (`88`, primario): **Toca para hablar** → **Toca para enviar** → (pensando) **Toca para detener** → (hablando) **Toca para interrumpir**: corta el audio al instante (`{"stop": true}` en `speak-stream` + `session.interrupt`) y vuelve a escucharte. Bajo cada estado, su etiqueta en palabras.
-  - Derecha (`64`): **Ver chat**, con todo el historial sincronizado.
-- **Aprobación durante la voz**: hoja inferior con la misma tarjeta y los mismos dos botones de `64 dp`; la llamada sigue abierta.
-
-### 6.4. Conectar (primera vez o cambiar de servidor)
-
-- Hermito **dormido** + **«Conecta tu servidor Hermes»** + «Escanea el código QR de tu servidor. Solo hace falta la primera vez.»
-- **«Escanear código QR»** (primario, `64 dp`): visor con esquinas redondeadas y una línea de barrido; al encontrarlo, esquinas en verde, check y vibración corta. El QR trae la URL del gateway y el método de entrada.
-- **En tu red**: servidores detectados por mDNS/NSD o recientes de tu tailnet, con nombre, dirección en mono (`your-hermes-host:9120 · Tailscale`) y un toque para conectar.
-- **«Escribir la dirección»** (secundario): hoja con campo etiquetado y `https://your-hermes-host:9120` de ejemplo.
-- **Elegir cómo entrar**: la app consulta `GET /api/auth/providers` y muestra **solo** lo que el servidor tiene activado: token de sesión, usuario y contraseña (`basic`), Nous Portal u OIDC (OAuth 2.0 PKCE, RFC 8252, con Custom Tabs).
-- **Conectando** (hoja): tres pasos que se marcan uno a uno (el servidor responde → sesión iniciada → 4 bots encontrados), el Hermito se despierta y salta, y **«Ver mis bots»**.
-- **Avisos privados** (si existe `GET /api/plugins/hermes-mobile-app-connector/setup`): un interruptor, «Te avisa con la app cerrada. Cifrado de extremo a extremo». Ejecuta `POST .../pair` y guarda `preview_key` en el Keystore.
-
-### 6.5. Actualizar dentro de la app (GitHub Releases)
-
-`hermes-android` se distribuye solo por GitHub Releases. Actualizar tiene que ser tan tranquilo como hablar con un bot.
-
-1. **Aviso sin interrumpir**: la comprobación va en segundo plano (`If-None-Match`/ETag). Si hay versión nueva, aparece la fila «Versión 1.2.0 lista» en la portada. Nada de diálogos.
-2. **Hoja de novedades**: Hermito contento, «Versión 1.2.0 lista», «14 MB · desde GitHub Releases», y **tres frases humanas** sacadas del changelog (nada de hashes ni jerga de commits). «Actualizar ahora» (primario) y «Ahora no» (oculta la fila hasta el siguiente release o el día siguiente).
-3. **Permiso, una sola vez**: si Android aún no permite instalar desde la app (`REQUEST_INSTALL_PACKAGES`), una fila ocre explica en una frase por qué hace falta, y el botón pasa a **«Abrir el permiso»**.
-4. **Descarga en el propio botón**: el relleno avanza dentro de la cápsula («Descargando · 64 %»), luego «Comprobando el paquete» (SHA-256 contra `SHA256SUMS.txt` del release, con la línea técnica en pequeño debajo), «Paquete verificado» con check, «Instalando» (`PackageInstaller`).
-5. **Al volver**: aviso breve «Ya tienes la versión 1.2.0». Si la verificación falla, no se instala nada: «El paquete no coincide con el publicado. No se ha instalado nada.» y un botón «Reintentar».
-
 ---
 
-## 7. Voz y tono
+## 6. Screens
 
-**Registro**: tuteo cercano, frases cortas, como hablaría una persona amable que sabe lo que hace. La gracia la pone el Hermito, no las palabras.
+### 6.1. Home: the chat list
 
-- **Botones = verbo + objeto**: «Escanear código QR», «Actualizar ahora», «Hablar con Hermes», «Ver mis bots», «Abrir el permiso». Nunca «Más información», «Explorar» ni «Haz clic».
-- **Decisiones cortas y claras**: «Sí, esta vez» / «No». Las variantes dicen el alcance: «En esta sesión», «Siempre».
-- **El estado en palabras de persona**: «Pensando», «Usando la terminal», «Te pide permiso», «Escuchándote». No «Procesando solicitud…».
-- **Sin emojis en la interfaz, sin signos de exclamación**, sin «¡Genial!», sin «mágico», «potente», «sin esfuerzo» ni «revolucionario». Si una palabra no dice un hecho, sobra.
-- **Números con su unidad**: `2,6 s`, `14 MB`, `64 %`.
-- **Errores que dicen qué pasó y qué hacer**: «No encuentro el servidor. Comprueba que Hermes está en marcha y que estás en la misma red o en Tailscale.»
+**App bar** (64 dp): “Hermes” on the left; **Search** and **Settings** on the right. Nothing else.
 
-| Momento | Texto |
+**Filters** (one row of 44 dp chips): `All · Agents · Groups · Projects`. The active chip is a soft mint tint with mint text.
+
+**Update row** (only when a new GitHub release exists, only in All): one slim 52 dp row, “Version 1.2.0 is ready · Update”. It opens the update sheet (6.7).
+
+**Offline banner** (only when the server is unreachable): “Can't reach your server. Retrying…” in amber; all buddies switch to Offline.
+
+**Rows** (80 dp, edge to edge, 1 dp hairline starting after the avatar):
+
+| Part | Content |
 |---|---|
-| Portada | «¿Con quién hablamos?» |
-| Bot con petición abierta | «Te pide permiso» |
-| Tarjeta de aprobación | «Chispa quiere ejecutar las pruebas» · «Para comprobar si el cambio rompe algo.» |
-| Aprobación resuelta | «Aprobado una vez · `npm test`» / «No lo permitiste · `npm test`» / «Resuelto en otro dispositivo» |
-| Paso de razonamiento | «Pensando» → «Pensó · 2 s» |
-| Paso de herramienta | «Ejecutando las pruebas» → «Ejecutó las pruebas · 2,6 s» |
-| Guía enviada | «Tu guía llegó sin cortar la respuesta» |
-| Voz, reposo | «Toca el botón y habla con Chispa.» |
-| Voz, interrumpida | «Te escucho…» |
-| Conectar | «Conecta tu servidor Hermes» |
-| Actualización | «Versión 1.2.0 lista» → «Ya tienes la versión 1.2.0» |
-| Vacío del chat | «Escríbele o toca el micro para hablar en voz alta.» |
+| Left | 58 dp buddy on its tinted disc (agent), duo avatar (group), or folder + agent badge (project) |
+| Middle | Name (17 sp, bold) and **one** preview line (15 sp, muted) |
+| Right | Time on top (`now`, `2m`, `12:41`, `Mon`); below it, only when actionable, an unread count in mint or an amber **OK** badge; a small pin glyph before the time on pinned rows |
+
+Preview line states:
+
+- Waiting for approval: “Wants to run npm test” in amber + amber **OK** badge.
+- Working: spinner + “Searching the web…” in mint (like “typing…” in a messenger).
+- Otherwise: the last message (groups prefix the speaker: “Spark: Build passed, ready to ship?”; projects show “3 chats · Kotlin setup & UI specs”).
+
+**Entities and their Hermes sources:**
+
+| Row type | Source | Tap opens |
+|---|---|---|
+| Agent | `profiles.list` (`display_name`, `description`, `last_session`, `ui_meta`) + live events | Its chat (`session.resume`) |
+| Group | `groups.list`, `groups.state`, `groups.send` | Multi-agent chat, one avatar per speaker |
+| Project | `projects.tree`, `projects.project_sessions`, `projects.changed` | Project screen (6.2) |
+
+**Order:** pinned rows first (most recently pinned on top), then everything else by most recent activity. Opening a chat clears its unread count.
+
+**Search** (magnifier): a 48 dp field slides in under the app bar and filters rows by name as you type.
+
+**Talk FAB** (bottom right, 64 dp pill, mint): shows the **default Talk agent's buddy** and the word “Talk”. Tap starts Voice with that agent. **Long-press** opens the Default Talk agent picker. Its accessible name says both: “Talk to Hermes. Long-press to choose your default Talk agent.”
+
+**Long-press a row** (also right-click or Shift+F10 / Menu key): a small sheet with the item's avatar and name, then:
+
+- **Pin to top** / **Unpin**
+- **Make default Talk agent** (agents only; shows “Default Talk agent” when it already is)
+- **Mark as read** (only enabled with unread messages)
+
+Pins and the default Talk agent are stored locally (Proto DataStore) per server; pinned IDs are passed as `pinned_ids` to `projects.tree` and `projects.project_sessions`.
+
+### 6.2. Project
+
+App bar with Back, the project name and “3 chats · Hermes project”. Below, the project's sessions as rows (agent buddy, session title, “Agent: last line”, time). Tap a session to open its chat; the chat starts with a quiet header line “hermes-android · Kotlin setup” and Back returns to the project. The Talk FAB stays.
+
+### 6.3. Chat
+
+- **Header** (68 dp): Back, buddy (or duo avatar), name and a one-word live status (“Ready”, “Thinking”, “Using the terminal”, “Needs your OK” in amber), New conversation (`session.create`), Voice.
+- **Thread:**
+  - Your messages: `bubble` pill, bottom-right corner tucked.
+  - The agent writes directly on the background, no bubble; each turn starts with a 28 dp buddy and the agent's name. Streaming `message.delta` (~30 fps) without scroll jumps.
+  - **Steps** are 44 dp lines with an icon in a tonal circle: “Thinking” → “Thought · 2 s”; “Running the tests · 1 s, 2 s…” → “Ran the tests · 2.6 s”. Tap to expand the reasoning or the `tool.complete` summary, diff or output. `tool.output_risk` adds “Check the output” in amber. Sub-agents collapse into one line (“2 helpers working”).
+  - In groups, every turn shows the speaking agent's buddy and name.
+- **Approval card** (`approval`), amber tint, 28 dp radius:
+  - Raised-ear buddy + “Spark wants to run the tests” + one line of why.
+  - Command collapsed in mono (`npm test`) with **Details** (folder `path`, `tool_name`, risk according to Hermes).
+  - **Yes, this once** (primary, 64 dp) and **No** (secondary, 64 dp).
+  - Below, only what `choices` allows: **This session** and **Always** (48 dp, secondary).
+  - **High-risk guardrail:** when Hermes marks `risk` high (deletes, overwrites, network, `sudo`), the card adds an amber lock line “High risk: deletes files. Can only be approved this once.” and **the app hides “This session” and “Always” even if they arrive in `choices`**.
+  - After a decision the card collapses into a line: “Approved once · `npm test`”, “You said no · `npm test`”, or “Resolved on another device” (`request.cancel`).
+  - **`clarify`:** one 56 dp button per option (+ `clarify.lock` for batches) and “Write another answer”.
+  - **`sudo` / `secret`:** a sheet with a lock, a masked field (autofill and clipboard history off) and **Send** (64 dp).
+- **While the agent replies:** **Stop** (`session.interrupt`) appears above the composer. Typing turns the send button into **Steer** (`session.steer`); your message is tagged “Steer” and the reply continues.
+- **Composer:** Attach (56 dp), field “Message Spark” (56 dp, grows to 4 lines), mic/send (56 dp). Attach opens two large tiles: **Photo or camera** (`image.attach_bytes`) and **File or PDF** (`POST /api/chat/file-upload` + `file.attach`). Long-press the mic to dictate into the field.
+- **Empty state:** large buddy, the agent's name, “Write something, or tap the mic to talk out loud.”
+
+### 6.4. Voice
+
+- **On entry:** `POST /api/audio/stt-lease` and `tts-lease` warm the local engines (Parakeet, `faster-whisper`).
+- **Header:** close (down chevron) and the **agent name as a button with a chevron**: one tap opens “Talk to” to switch agents without leaving voice (the default agent is labelled).
+- **Centre:** 208 dp buddy on a flat tinted disc. Only the real mic level and the buddy move.
+- **Captions** (24 sp, 700) with the speaker above (“You”, “Spark”):
+  - Live STT (`transcribe-stream`): words appear muted (partial) and turn ink (final).
+  - Batch STT (`POST /api/audio/transcribe`, automatic fallback): level bars while you speak, a brief “Transcribing…”, then the final text.
+  - Reply (`speak-stream`): the sentence being spoken.
+- **Controls:**
+  - Left (64 dp): **Voice on / Text only**.
+  - Centre (88 dp, mint): **Tap to talk** → **Tap to send** → (thinking) **Tap to stop** → (speaking) **Tap to interrupt**, which cuts audio instantly (`{"stop": true}` on `speak-stream` + `session.interrupt`) and listens again. The level is a crisp outline ring that moves outward, not a glow.
+  - Right (64 dp): **Open chat**, with the history in sync.
+- **Approval during voice:** a sheet with the same card and the same two 64 dp buttons; the call stays open. The high-risk guardrail applies.
+
+### 6.5. Connect
+
+- Sleeping buddy, “Connect your Hermes server”, “Scan the QR code from your server. You only do this once.”
+- **Scan QR code** (primary, 64 dp): viewfinder with rounded corners and a scan line; on success the corners turn mint and a check appears. The QR carries the gateway URL and sign-in method.
+- **On your network:** servers found via mDNS/NSD or your tailnet, name + mono address (`your-hermes-host:9120 · Tailscale`), one tap to connect.
+- **Enter address** (secondary): a sheet with a labelled field (`https://your-hermes-host:9120`).
+- **Choose how to sign in:** the app calls `GET /api/auth/providers` and shows **only** what the server has turned on: session token, username and password (`basic`), Nous Portal or OIDC (OAuth 2.0 PKCE, RFC 8252, Custom Tabs).
+- **Connecting** sheet: steps tick one by one (Server responds → Signed in → “4 agents, 1 group, 2 projects”), the buddy wakes up and hops, then **See my chats**.
+- **Private notifications** (when `GET /api/plugins/hermes-mobile-app-connector/setup` exists): one switch, “Alerts with the app closed. End-to-end encrypted.” It calls `POST …/pair` and keeps `preview_key` in the Keystore.
+
+### 6.6. Settings
+
+A sheet, one row each:
+
+- **Default Talk agent** · “Hermes answers when you tap Talk” → the picker (radio list of agents with their buddies).
+- **Server** · “Home server · Hermes 1.0.2” → Connect.
+- **Private notifications** · switch.
+- **App version** · “Updates from GitHub Releases” · `1.1.0`.
+
+### 6.7. In-app updates (GitHub Releases)
+
+1. Background check with `If-None-Match`/ETag; when a release exists, the slim update row appears on Home. Never a dialog.
+2. **Update sheet:** happy buddy, “Version 1.2.0 is ready”, “14 MB · from GitHub Releases”, three plain-language notes from the changelog, **Update now** and **Not now**.
+3. **Permission once:** if Android does not yet allow installs from the app (`REQUEST_INSTALL_PACKAGES`), an amber row explains why in one sentence and the button becomes **Open permission**.
+4. **Inside the button:** “Downloading · 64%” fills the pill, then “Checking the package” (SHA-256 against the release's `SHA256SUMS.txt`, shown in small text), “Package verified”, “Installing” (`PackageInstaller`).
+5. **After:** “You're on version 1.2.0”. If verification fails, nothing is installed: “The package doesn't match the published one. Nothing was installed.” with **Try again**.
 
 ---
 
-## 8. Movimiento y háptica
+## 7. Copy and voice
 
-Se mueve lo que cuenta algo: el personaje, el nivel de la voz, el progreso y la llegada de una hoja. Nada brilla ni parpadea por adorno. Con «Quitar animaciones» activado, todo queda en su estado final y los cambios son fundidos de `150 ms`.
+Friendly, short and plain; the charm comes from the buddies, and the copy stays factual.
 
-| Interacción | Animación (Compose) | Física | Háptica (`HapticFeedbackConstants`) |
+- **Buttons are a verb and an object:** “Scan QR code”, “Update now”, “See my chats”, “Open permission”. Never “Learn more”.
+- **Decisions are short:** “Yes, this once” / “No”; scope options say their scope: “This session”, “Always”.
+- **Status in human words:** “Thinking”, “Using the terminal”, “Needs your OK”, “Listening”.
+- **Full stops and icons:** sentences end with a full stop, and icons do the job emoji would. Adjectives that state no fact are cut.
+- **Errors say what happened and what to do:** “Can't reach your server. Check that Hermes is running and that you're on the same network or on Tailscale.”
+
+| Moment | Copy |
+|---|---|
+| App bar | “Hermes” |
+| Pending approval preview | “Wants to run npm test” + **OK** |
+| Approval card | “Spark wants to run the tests” · “To check whether the change breaks anything.” |
+| Resolved | “Approved once · `npm test`” / “You said no · `npm test`” / “Resolved on another device” |
+| Steps | “Thinking” → “Thought · 2 s”; “Running the tests” → “Ran the tests · 2.6 s” |
+| Steer sent | “Your steer landed without stopping the reply” |
+| Pin | “Pin to top” / “Unpin” → toast “Pinned Crumb” |
+| Default Talk agent | “Who answers when you tap Talk.” → toast “Talk now goes to Compass” |
+| Voice idle | “Tap the button and talk to Spark.” |
+| Voice interrupted | “I'm listening…” |
+| Connect | “Connect your Hermes server” |
+| Update | “Version 1.2.0 is ready” → “You're on version 1.2.0” |
+| Offline | “Can't reach your server. Retrying…” |
+
+---
+
+## 8. Motion and haptics
+
+Movement means state. With “Remove animations” on, everything rests in its final state and changes fade in 150 ms.
+
+| Interaction | Animation (Compose) | Physics | Haptic (`HapticFeedbackConstants`) |
 |---|---|---|---|
-| Pulsar botón o tarjeta | `scale 1 → 0.97` (redondos `0.94`) | `spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh)`, sin rebote | `KEYBOARD_TAP` |
-| Desplegar un paso o un comando | Aparece con fundido + `8 dp` de subida | `tween(240, EaseOutCubic)`; el hueco con `animateContentSize(spring(1f, StiffnessMediumLow))` | `CLOCK_TICK` |
-| Llega una aprobación | La tarjeta sube `8 dp` y aparece; el Hermito levanta el ala | `tween(360, CubicBezierEasing(0.22f, 1f, 0.36f, 1f))` | `GESTURE_START` |
-| «Sí, esta vez» | La tarjeta se convierte en línea; el Hermito salta | Interfaz: `dampingRatio 1f`. **Hermito: `dampingRatio 0.5f, stiffness 380f`** | `CONFIRM` |
-| «No» o «Detener» | La tarjeta se convierte en línea, cara neutra | `tween(200)` | `REJECT` |
-| Micro ↔ enviar ↔ «Guiar» | Cambio de icono y de ancho | `spring(1f, StiffnessMedium)` | `CLOCK_TICK` |
-| Escuchando | Disco, anillo y cuerpo siguen el RMS del micro | Muestreo a 60 Hz, suavizado exponencial (`α ≈ 0.35`) | `LONG_PRESS` al abrir, `GESTURE_END` al enviar |
-| Interrumpir (barge-in) | El audio se corta en `< 20 ms`; el Hermito pasa a escuchar | Inmediato | `CONTEXT_CLICK` |
-| Hoja inferior | Sube desde abajo con velo | `tween(360, CubicBezierEasing(0.22f, 1f, 0.36f, 1f))`; *Predictive Back* la arrastra | — |
-| Cambio Crema ↔ Noche | Fundido de tokens | `tween(280)` | `CLOCK_TICK` |
-| Descarga de actualización | Relleno dentro del botón, luego check | Progreso lineal; check `dampingRatio 1f` | `CONFIRM` al verificar |
+| Press a button or row | `scale 1 → 0.97` (round buttons `0.94`) | `spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh)` | `KEYBOARD_TAP` |
+| Long-press a row or Talk | Context sheet rises | After 480 ms hold; `tween(360, CubicBezierEasing(0.22f, 1f, 0.36f, 1f))` | `LONG_PRESS` |
+| Pin / Unpin | Row moves to its new place | `animateItem(spring(1f, StiffnessMediumLow))` | `CLOCK_TICK` |
+| Expand a step or command | Fades in with an 8 dp rise | `tween(240, EaseOutCubic)` | `CLOCK_TICK` |
+| Approval arrives | Card rises 8 dp; buddy raises an ear | `tween(360, CubicBezierEasing(0.22f, 1f, 0.36f, 1f))` | `GESTURE_START` |
+| “Yes, this once” | Card collapses into a line; buddy hops | UI `dampingRatio 1f`; **buddy `dampingRatio 0.5f, stiffness 380f`** | `CONFIRM` |
+| “No” or “Stop” | Card collapses, neutral face | `tween(200)` | `REJECT` |
+| Mic ↔ send ↔ Steer | Icon and width morph | `spring(1f, StiffnessMedium)` | `CLOCK_TICK` |
+| Listening | Disc ring and buddy follow mic RMS | 60 Hz sampling, exponential smoothing (`α ≈ 0.35`) | `LONG_PRESS` on open, `GESTURE_END` on send |
+| Barge-in | Audio cut in < 20 ms; buddy listens | Immediate | `CONTEXT_CLICK` |
+| Sheets | Rise with scrim; Predictive Back drags them | `tween(360, CubicBezierEasing(0.22f, 1f, 0.36f, 1f))` | none |
+| Update download | Fill inside the button, then a check | Linear progress; check `dampingRatio 1f` | `CONFIRM` on verification |
 
-**Bucles permitidos** (solo mientras el estado dura): respiración del Hermito (`3.6 s`), parpadeo (`~5 s`), engranaje (`2.4 s`), spinner (`1 s`), línea del visor QR. Nada más da vueltas.
-
----
-
-## 9. Accesibilidad
-
-- **Texto dinámico hasta 200 %** sin recortar: con `fontScale ≥ 1.4`, «Sí, esta vez» y «No» pasan a columna; las tarjetas de bot crecen en alto.
-- **Contraste**: todos los pares de la sección 4.1 pasan WCAG AA; el texto de lectura pasa AAA.
-- **TalkBack**: cada botón de icono tiene nombre («Hablar con Chispa», «Adjuntar foto o archivo»); el Hermito describe su cara; el estado del bot es región viva educada; las hojas atrapan el foco y se cierran con atrás.
-- **Movimiento reducido**: sin bucles; el Hermito cambia de cara sin moverse.
-- **Sin depender del color**: «Te pide permiso» lleva texto, y el Hermito cambia de cara, además del ocre.
-- **Una mano**: todas las acciones principales caben en el tercio inferior de un teléfono de 6,7″.
+Loops allowed only while their state lasts: buddy breathing (3.6 s), blink (~5 s), gear (2.4 s), spinner (1 s), QR scan line.
 
 ---
 
-## 10. Tokens para Compose (`:core:designsystem`)
+## 9. Accessibility
+
+- **Dynamic type to 200%** without clipping; with `fontScale ≥ 1.4` “Yes, this once” and “No” stack vertically and rows grow taller.
+- **Contrast:** every pair in 3.1 passes WCAG AA; reading text passes AAA.
+- **TalkBack:** rows read as one sentence (“Pinned. Spark. Needs your OK: wants to run npm test. now”); icon buttons have names; long-press actions are also exposed as custom accessibility actions (Pin, Unpin, Make default Talk agent, Mark as read); sheets trap focus and close with Back.
+- **Not colour alone:** “Needs your OK” has text and a face change as well as amber.
+- **Reduced motion:** no loops; moods change without movement.
+- **One hand:** every main action fits in the bottom third of a 6.7″ phone.
+
+---
+
+## 10. Compose tokens for `:core:designsystem`
 
 ```kotlin
-object HermesColors {
-    val Crema = lightColorScheme(
-        background = Color(0xFFF6F1E7), surface = Color(0xFFFFFCF6),
-        surfaceContainerHigh = Color(0xFFECE4D6),
-        onBackground = Color(0xFF2B241E), onSurface = Color(0xFF2B241E),
-        onSurfaceVariant = Color(0xFF6A5F54), outlineVariant = Color(0x1F2B241E),
-        primary = Color(0xFFA3472B), onPrimary = Color(0xFFFFFFFF),
-        tertiary = Color(0xFF2E6B4E), // ok
-    )
-    val Noche = darkColorScheme(
-        background = Color(0xFF17130F), surface = Color(0xFF221C17),
-        surfaceContainerHigh = Color(0xFF2E2720),
-        onBackground = Color(0xFFF2EADF), onSurface = Color(0xFFF2EADF),
-        onSurfaceVariant = Color(0xFFA99C8D), outlineVariant = Color(0x1CF2EADF),
-        primary = Color(0xFFE58A66), onPrimary = Color(0xFF1C120C),
-        tertiary = Color(0xFF88C3A1),
-    )
-    // warn / warnSoft viven en un CompositionLocal propio: solo los usa la aprobación.
+object MintColors {
+    val Bg = Color(0xFF0E1117)
+    val Surface = Color(0xFF171B24)
+    val Surface2 = Color(0xFF222835)
+    val Ink = Color(0xFFE8EAEE)
+    val Ink2 = Color(0xFFC5CDD8)
+    val Muted = Color(0xFF8E97A6)
+    val Line = Color(0x14FFFFFF)        // white at 8%
+    val Accent = Color(0xFF46DCA8)
+    val OnAccent = Color(0xFF06180F)
+    val Warn = Color(0xFFF0B45A)        // approvals and risk only
+    val OnWarn = Color(0xFF2A1C00)
+    val Bubble = Color(0xFF253041)
 }
 
-object HermesShapes { val sm = 12.dp; val md = 18.dp; val lg = 24.dp; val xl = 32.dp }
-object HermesTouch { val icon = 48.dp; val std = 56.dp; val key = 64.dp; val voice = 88.dp }
+val MidnightMint = darkColorScheme(
+    background = MintColors.Bg, surface = MintColors.Surface,
+    surfaceContainerHigh = MintColors.Surface2,
+    onBackground = MintColors.Ink, onSurface = MintColors.Ink,
+    onSurfaceVariant = MintColors.Muted, outlineVariant = MintColors.Line,
+    primary = MintColors.Accent, onPrimary = MintColors.OnAccent,
+    tertiary = MintColors.Warn, onTertiary = MintColors.OnWarn,
+)
 
-val UiSpring = spring<Float>(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)      // controles
-val HermitoHop = spring<Float>(dampingRatio = 0.5f, stiffness = 380f)                    // solo el personaje
+object MintShapes { val sm = 12.dp; val md = 16.dp; val lg = 20.dp; val xl = 28.dp }
+object MintTouch { val icon = 48.dp; val chip = 44.dp; val row = 80.dp; val std = 56.dp; val key = 64.dp; val voice = 88.dp }
+
+val UiSpring = spring<Float>(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)   // controls
+val BuddyHop = spring<Float>(dampingRatio = 0.5f, stiffness = 380f)                  // the buddy only
 ```
 
-Se desactiva el color dinámico (Material You) por defecto: la identidad es la arcilla. Queda como opción en Ajustes para quien la prefiera.
+Dynamic colour (Material You) is off by default so the identity stays consistent; it can be offered later as an option.
 
 ---
 
-## 11. Prototipo interactivo
+## 11. Prototype files
 
-[`docs/prototype/index.html`](prototype/index.html): un único archivo HTML/CSS/JS, sin dependencias ni compilación. Las fuentes se cargan de Google Fonts y, sin conexión, cae a fuentes redondeadas del sistema sin romper nada.
+- **[`docs/prototype/index.html`](prototype/index.html): the canonical Midnight Mint prototype.** One live phone with Chats, Chat, Voice and Connect; `All · Agents · Groups · Projects` filters and search; long-press or right-click to Pin / Unpin; long-press Talk (or Settings) to pick the default Talk agent; agent switcher in the voice header; approvals with the high-risk guardrail; live and batch STT; GitHub update flow; Online / Offline; and the eight buddy moods. Self-contained HTML/CSS/JS, no build step.
+- [`docs/prototype/directions.html`](prototype/directions.html): the three dark directions we compared (archive).
 
-- **Vista Teléfono**: un teléfono vivo con las cuatro pantallas y sus hojas.
-- **Vista Galería**: cuatro teléfonos independientes, cada uno empezando en una pantalla, todos interactivos.
-- **Crema / Noche**, desde el panel o desde Ajustes dentro de la app.
-- **Transcripción del servidor: en vivo / por lotes**, para ver los dos caminos de STT.
-- **Caras del Hermito**: las ocho caras con el evento de Hermes que las dispara.
-- Recorridos completos: actualización (permiso → descarga → verificación → instalación), aprobación en el chat (una vez / sesión / siempre / no), «Guiar» y «Detener» mientras responde, adjuntar, voz con interrupción y aprobación dentro de la llamada, escaneo de QR, elección del método de entrada, dirección a mano y avisos privados.
-
-Todos los datos del prototipo son de ejemplo: bots ficticios y direcciones de marcador (`your-hermes-host`, `hermes.local`). No contiene hosts, IPs, tokens ni datos personales reales.
+All prototype data is sample data: fictional agents and placeholder addresses (`your-hermes-host`, `hermes.local`). No real hosts, IPs, tokens or personal data.

@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.HermesAndroid" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/midnight_bg</item>
+        <item name="android:statusBarColor">@color/midnight_bg</item>
+        <item name="android:navigationBarColor">@color/midnight_bg</item>
+    </style>
+
+    <color name="midnight_bg">#0E1117</color>
+</resources>

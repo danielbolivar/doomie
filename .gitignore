@@ -1,0 +1,24 @@
+# Gradle & Build outputs
+.gradle/
+build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local environment & IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Signing & Secrets (NEVER commit keystores or credentials)
+*.jks
+*.keystore
+*.p12
+keystore.properties
+google-services.json
+
+# Android / Kotlin caches
+captures/
+.cxx/
+.kotlin/
+*.hprof
