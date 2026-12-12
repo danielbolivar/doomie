@@ -94,15 +94,15 @@ object FlexibleTimestampSerializer : KSerializer<String?> {
 data class GroupMemberDto(
     val id: String,
     val displayName: String,
-    val accentHex: Long = 0xFF46DCA8,
+    val accentHex: Long = 0xFF60A5FA,
     val mood: BuddyMood = BuddyMood.IDLE,
 ) {
     fun toDomain(index: Int = 0): GroupMemberStatus {
-        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA)
+        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
         return GroupMemberStatus(
             agentId = id,
             displayName = displayName,
-            accentHex = if (accentHex != 0xFF46DCA8) accentHex else accents[index % accents.size],
+            accentHex = if (accentHex != 0xFF60A5FA) accentHex else accents[index % accents.size],
             mood = mood,
         )
     }
@@ -136,7 +136,7 @@ object GroupMemberListSerializer : KSerializer<List<GroupMemberDto>> {
             ?: return decoder.decodeSerializableValue(ListSerializer(GroupMemberDto.serializer()))
         val elem = jsonDecoder.decodeJsonElement()
         val array = elem as? JsonArray ?: return emptyList()
-        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA)
+        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
         return array.mapIndexedNotNull { idx, item ->
             when (item) {
                 is JsonPrimitive -> {
@@ -487,7 +487,7 @@ data class ProfileDto(
     val uiMeta: JsonObject? = null,
 ) {
     fun toDomain(index: Int): AgentProfile {
-        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA, 0xFFF472B6, 0xFF2DD4BF)
+        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6, 0xFF2DD4BF, 0xFF818CF8)
         val botsMeta = uiMeta?.get("hermes-bots") as? JsonObject
         val botTitle = (botsMeta?.get("title") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedName = botTitle
@@ -677,7 +677,7 @@ data class ProjectTreeNodeDto(
     val totalCostUsd: Double = 0.0,
 ) {
     fun toDomain(index: Int): HermesProject {
-        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A)
+        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A)
         val firstSession = previewSessions.firstOrNull()
         val resolvedLabel = label.ifBlank { name }.ifBlank { id }
         return HermesProject(

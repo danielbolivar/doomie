@@ -316,8 +316,8 @@ data class AppUiState(
             val live = sessions[key]
             val firstAgent = agents.firstOrNull { it.id == g.memberIds.getOrNull(0) }
             val secondAgent = agents.firstOrNull { it.id == g.memberIds.getOrNull(1) }
-            val firstColor = firstAgent?.accentHex ?: 0xFF46DCA8
-            val secondColor = secondAgent?.accentHex ?: 0xFF60A5FA
+            val firstColor = firstAgent?.accentHex ?: 0xFF60A5FA
+            val secondColor = secondAgent?.accentHex ?: 0xFFA78BFA
             val firstShape = firstAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(0) ?: g.id)
             val secondShape = secondAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(1) ?: "${g.id}:2")
             val hasApproval = live?.pendingApproval != null ||
@@ -2194,7 +2194,7 @@ class HermesRepository(
                     },
                     senderId = ev.actor,
                     senderName = matchedAgent?.displayName ?: ev.actor.replaceFirstChar { it.uppercase() },
-                    senderAccentHex = matchedAgent?.accentHex ?: 0xFF46DCA8,
+                    senderAccentHex = matchedAgent?.accentHex ?: 0xFF60A5FA,
                     text = ev.text,
                     timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatMessageTimestamp(ev.createdAt)
                         .ifBlank { dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()) },
@@ -2207,7 +2207,7 @@ class HermesRepository(
                 groupObj?.memberStatuses.orEmpty().ifEmpty {
                     groupObj?.memberIds.orEmpty().mapIndexed { idx, id ->
                         val ag = currentAgents.firstOrNull { it.id == id }
-                        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA)
+                        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
                         GroupMemberStatus(
                             agentId = id,
                             displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
@@ -2914,7 +2914,7 @@ class HermesRepository(
                             agentId = parsed.agentId,
                             title = parsed.title,
                             body = parsed.body,
-                            accentHex = agent?.accentHex ?: 0xFF46DCA8,
+                            accentHex = agent?.accentHex ?: 0xFF60A5FA,
                             buddyShape = agent?.buddyShape ?: BuddyShape.defaultFor(parsed.agentId ?: "doomie"),
                             isApproval = parsed.type == "approval" || parsed.type == "clarify" || parsed.type == "secret",
                         ),
@@ -4042,7 +4042,7 @@ class HermesRepository(
     private fun parseGroupMembersFromState(obj: JsonObject?): List<GroupMemberStatus> {
         if (obj == null) return emptyList()
         val arr = obj["members"] as? JsonArray ?: return emptyList()
-        val accents = listOf(0xFF46DCA8, 0xFF60A5FA, 0xFFF0B45A, 0xFFA78BFA)
+        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
         val currentAgents = _state.value.agents
         return arr.mapIndexedNotNull { idx, elem ->
             when (elem) {
@@ -4160,7 +4160,7 @@ class HermesRepository(
                 id = dto.id.ifBlank { "res-$idx-${dto.seq}" },
                 author = msgAuthor,
                 senderName = dto.senderName.ifBlank { ag?.displayName.orEmpty() },
-                senderAccentHex = ag?.accentHex ?: 0xFF46DCA8,
+                senderAccentHex = ag?.accentHex ?: 0xFF60A5FA,
                 text = body,
                 timestampLabel = formatMessageTimestamp(dto.createdAt),
                 thinkingText = attachedThinking,

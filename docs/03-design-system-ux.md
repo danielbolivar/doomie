@@ -1,7 +1,7 @@
-# Design system and UX spec: **Doomie** (`hermes-android`)
+# Design system and UX spec: **Doomie**
 
 > **Public design document 03 · v1.0 “Midnight Mint”**
-> The canonical visual and interaction spec for **Doomie — the Android companion for Hermes Agent** (`danielbolivar/hermes-android`), talking to your **Hermes Agent 1.0.x** bots.
+> The canonical visual and interaction spec for **Doomie — the Android companion for Hermes Agent** (`danielbolivar/doomie`), talking to your **Hermes Agent 1.0.x** bots.
 > Interactive prototype: [`docs/prototype/index.html`](prototype/index.html). The three directions we compared before choosing are archived in [`docs/prototype/directions.html`](prototype/directions.html).
 > Protocol and stack references: [01 · Hermes connectivity](01-hermes-connectivity.md), [02 · Tech stack and architecture](02-tech-stack-architecture.md).
 

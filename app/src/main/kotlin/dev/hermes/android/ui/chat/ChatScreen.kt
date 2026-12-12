@@ -198,6 +198,7 @@ import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.components.rememberCoilImageModel
+import dev.hermes.android.ui.theme.DoomieBlue
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MintHaptics
@@ -480,7 +481,7 @@ fun ChatScreen(
     }
 
     val activeAgent = allAgents.firstOrNull { it.id == session.agentProfileId }
-    val agentAccent = Color(activeAgent?.accentHex ?: 0xFF46DCA8)
+    val agentAccent = Color(activeAgent?.accentHex ?: 0xFF60A5FA)
     val activeAgentShape = activeAgent?.buddyShape ?: BuddyShape.defaultFor(session.agentProfileId)
     val effectiveMood = when {
         isDictating -> BuddyMood.LISTENING
@@ -618,7 +619,7 @@ fun ChatScreen(
                                 val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
                                 val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
                                 GroupDuoBuddy(
-                                    primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
+                                    primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF60A5FA),
                                     secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
                                     size = 38.dp,
                                     primaryMood = firstMember?.mood ?: effectiveMood,
@@ -1367,7 +1368,7 @@ fun ChatScreen(
                                         val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
                                         val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
                                         GroupDuoBuddy(
-                                            primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
+                                            primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF60A5FA),
                                             secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
                                             size = 104.dp,
                                             primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
@@ -1549,7 +1550,7 @@ fun ChatScreen(
                         ApprovalCard(
                             approval = approval,
                             agentName = approvalAgentName,
-                            agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF46DCA8),
+                            agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF60A5FA),
                             agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
                             animationSeed = approvalAgent?.id ?: session.agentProfileId,
                             onChoose = { choice ->
@@ -2974,13 +2975,18 @@ private fun C1QuietActivityRow(
     }
 }
 
+/**
+ * Option 3 · Soft Chat Ask (Sin caja):
+ * Integrates directly onto the chat canvas like a natural, calm question from the buddy —
+ * zero beige box, zero heavy border, simple 1-tap Approve / No buttons.
+ */
 @Composable
 fun ApprovalCard(
     approval: ApprovalRequest,
     agentName: String = "Doomie",
     onChoose: (ApprovalChoice) -> Unit,
     modifier: Modifier = Modifier,
-    agentAccent: Color = MintPrimary,
+    agentAccent: Color = DoomieBlue,
     agentShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
 ) {
@@ -2993,52 +2999,48 @@ fun ApprovalCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.lg))
-            .background(colors.amberSurface)
-            .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.lg))
-            .padding(18.dp)
+            .padding(vertical = 4.dp)
             .testTag("approval_card"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Conversational agent turn header with floating buddy
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MidnightMintBuddy(
                 mood = BuddyMood.WAITING_APPROVAL,
-                size = 44.dp,
+                size = 28.dp,
                 accentColor = agentAccent,
                 shape = agentShape,
                 animationSeed = animationSeed,
                 showDisc = false,
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$agentName wants to ${approval.toolName}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.ink,
-                )
-                if (approval.description.isNotBlank()) {
-                    Text(
-                        text = approval.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
+            Text(
+                text = agentName,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.inkSecondary,
+            )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Warm, plain-language ask directly on the canvas
+        Text(
+            text = approval.description.ifBlank { "Okay if I run ${approval.toolName}?" },
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.ink,
+        )
+
+        // Quiet tonal command block with optional expandable details
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 46.dp)
-                    .clip(RoundedCornerShape(MintShapes.md))
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(colors.surface)
                     .clickable { detailsExpanded = !detailsExpanded }
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 13.dp, vertical = 10.dp)
                     .testTag("approval_details_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -3046,8 +3048,8 @@ fun ApprovalCard(
                 Icon(
                     imageVector = Icons.Rounded.Terminal,
                     contentDescription = null,
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(16.dp),
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = approval.command,
@@ -3068,9 +3070,9 @@ fun ApprovalCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(MintShapes.md))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(colors.surface)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!approval.path.isNullOrBlank()) {
@@ -3089,66 +3091,47 @@ fun ApprovalCard(
         }
 
         if (isHighRisk) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = colors.amber,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "High risk${approval.riskReason?.let { ": $it" } ?: ""}. Can only be approved this once.",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = colors.amber,
-                )
-            }
+            Text(
+                text = "High risk${approval.riskReason?.let { ": $it" } ?: ""}. Can only be approved this once.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.amber,
+            )
         }
 
+        // Clean 1-tap Approve / Deny pills (stacked vertically for large font scales)
         if (fontScale >= 1.4f) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isHighRisk) {
-                    HighRiskHoldApproveButton(
-                        onConfirmed = { onChoose(ApprovalChoice.ONCE) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(MintTouch.std),
+                Button(
+                    onClick = { onChoose(ApprovalChoice.ONCE) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
                     )
-                } else {
-                    Button(
-                        onClick = { onChoose(ApprovalChoice.ONCE) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(MintTouch.std),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
-                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MintTouch.std),
+                        .height(44.dp),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.surfaceElevated,
-                        contentColor = colors.ink,
+                        containerColor = colors.surface,
+                        contentColor = colors.inkSecondary,
                     ),
                 ) {
                     Text("No", style = MaterialTheme.typography.labelLarge)
@@ -3159,43 +3142,34 @@ fun ApprovalCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isHighRisk) {
-                    HighRiskHoldApproveButton(
-                        onConfirmed = { onChoose(ApprovalChoice.ONCE) },
-                        modifier = Modifier
-                            .weight(1.35f)
-                            .height(MintTouch.std),
+                Button(
+                    onClick = { onChoose(ApprovalChoice.ONCE) },
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(44.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
                     )
-                } else {
-                    Button(
-                        onClick = { onChoose(ApprovalChoice.ONCE) },
-                        modifier = Modifier
-                            .weight(1.35f)
-                            .height(MintTouch.std),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
-                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
                     modifier = Modifier
                         .weight(1f)
-                        .height(MintTouch.std),
+                        .height(44.dp),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.surfaceElevated,
-                        contentColor = colors.ink,
+                        containerColor = colors.surface,
+                        contentColor = colors.inkSecondary,
                     ),
                 ) {
                     Text("No", style = MaterialTheme.typography.labelLarge)
@@ -3218,11 +3192,11 @@ fun ApprovalCard(
                         onClick = { onChoose(choice) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp),
+                            .height(38.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.surfaceElevated,
-                            contentColor = colors.ink,
+                            containerColor = colors.surface,
+                            contentColor = colors.inkSecondary,
                         ),
                     ) {
                         Text(label, style = MaterialTheme.typography.labelMedium)
@@ -3256,7 +3230,7 @@ private fun ClarifyCard(
     agentName: String,
     onLockAnswer: (questionId: String, answer: String) -> Unit,
     onSubmitAnswers: (Map<String, String>) -> Unit,
-    agentAccent: Color = MintPrimary,
+    agentAccent: Color = DoomieBlue,
     agentShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
 ) {
@@ -3609,98 +3583,6 @@ private fun readUriBytes(
         resolver.openInputStream(uri)?.use { it.readBytes() }
     }.getOrNull() ?: return null
     return Triple(name, mime, bytes)
-}
-
-/**
- * 0.5s hold-to-confirm button for HIGH risk tool approvals to prevent accidental taps,
- * with smooth horizontal fill progress and heavy haptic confirmation.
- */
-@Composable
-private fun HighRiskHoldApproveButton(
-    onConfirmed: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Tinta.colors
-    val view = LocalView.current
-    val scope = rememberCoroutineScope()
-    val holdProgress = remember { Animatable(0f) }
-    var isHolding by remember { mutableStateOf(false) }
-
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(colors.primary.copy(alpha = 0.22f))
-            .border(1.dp, colors.primary.copy(alpha = 0.55f), CircleShape)
-            .pointerInput(onConfirmed) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    isHolding = true
-                    MintHaptics.tick(view)
-                    val holdJob = scope.launch {
-                        holdProgress.snapTo(0f)
-                        holdProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = 520, easing = LinearEasing),
-                        )
-                        if (isHolding) {
-                            MintHaptics.heavyHold(view)
-                            onConfirmed()
-                            isHolding = false
-                        }
-                    }
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.changes.all { !it.pressed }) break
-                    }
-                    if (isHolding) {
-                        isHolding = false
-                        holdJob.cancel()
-                        scope.launch {
-                            holdProgress.animateTo(0f, tween(160))
-                        }
-                    }
-                }
-            }
-            .semantics {
-                onClick(label = "Yes, this once") {
-                    onConfirmed()
-                    true
-                }
-            }
-            .testTag("high_risk_hold_approve_button"),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (holdProgress.value > 0f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(holdProgress.value)
-                    .fillMaxHeight()
-                    .align(Alignment.CenterStart)
-                    .background(colors.primary),
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 14.dp),
-        ) {
-            val fgColor = if (holdProgress.value > 0.45f) colors.onPrimary else colors.ink
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = fgColor,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = if (isHolding) "Hold…" else "Yes, this once",
-                style = MaterialTheme.typography.labelLarge,
-                color = fgColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
 }
 
 @Composable

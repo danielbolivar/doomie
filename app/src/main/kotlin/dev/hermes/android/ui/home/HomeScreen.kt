@@ -1408,9 +1408,6 @@ private fun HomeChatRow(
     onToggleMute: (() -> Unit)? = null,
 ) {
     val colors = Tinta.colors
-    val view = LocalView.current
-    val density = LocalDensity.current
-    val coroutineScope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val isWorking = item.mood == BuddyMood.THINKING ||
         item.mood == BuddyMood.USING_TOOL ||
@@ -1435,150 +1432,45 @@ private fun HomeChatRow(
         if (item.timestampLabel.isNotBlank()) append(item.timestampLabel)
     }
 
-    val thresholdPx = with(density) { 64.dp.toPx() }
-    val maxDragPx = with(density) { 96.dp.toPx() }
-    val offsetX = remember(item.key) { Animatable(0f) }
-    var rowWidthPx by remember { mutableIntStateOf(1000) }
-    var thresholdReached by remember { mutableStateOf(false) }
-    val leftActionIsRead = item.unreadCount > 0
-    val leftActionEnabled = leftActionIsRead || onToggleMute != null
-
-    val progress = (abs(offsetX.value) / thresholdPx).coerceIn(0f, 1.15f)
-    val iconScale by animateFloatAsState(
-        targetValue = if (abs(offsetX.value) >= thresholdPx) 1.18f else 0.75f + progress * 0.25f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
-        label = "swipe-icon-scale",
-    )
-
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .onSizeChanged { rowWidthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(item.key, leftActionEnabled) {
-                var activeEdgeSwipe = false
-                detectHorizontalDragGestures(
-                    onDragStart = { start ->
-                        val frac = start.x / rowWidthPx.toFloat()
-                        activeEdgeSwipe = frac < 0.24f || (frac > 0.76f && leftActionEnabled)
-                        thresholdReached = false
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        if (!activeEdgeSwipe) return@detectHorizontalDragGestures
-                        val proposed = offsetX.value + dragAmount
-                        val clamped = when {
-                            proposed > 0f -> proposed.coerceAtMost(maxDragPx)
-                            proposed < 0f && leftActionEnabled -> proposed.coerceAtLeast(-maxDragPx)
-                            else -> 0f
-                        }
-                        change.consume()
-                        coroutineScope.launch { offsetX.snapTo(clamped) }
-                        val passed = abs(clamped) >= thresholdPx
-                        if (passed && !thresholdReached) {
-                            thresholdReached = true
-                            MintHaptics.thresholdPop(view)
-                        } else if (!passed && thresholdReached) {
-                            thresholdReached = false
-                        }
-                    },
-                    onDragEnd = {
-                        if (activeEdgeSwipe) {
-                            val current = offsetX.value
-                            if (current >= thresholdPx) {
-                                onTogglePin()
-                            } else if (current <= -thresholdPx) {
-                                if (leftActionIsRead) onMarkAsRead() else onToggleMute?.invoke()
-                            }
-                            coroutineScope.launch {
-                                offsetX.animateTo(
-                                    0f,
-                                    spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-                                )
-                            }
-                        }
-                        activeEdgeSwipe = false
-                        thresholdReached = false
-                    },
-                    onDragCancel = {
-                        if (activeEdgeSwipe) {
-                            coroutineScope.launch {
-                                offsetX.animateTo(
-                                    0f,
-                                    spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-                                )
-                            }
-                        }
-                        activeEdgeSwipe = false
-                        thresholdReached = false
+            .background(colors.bg)
+            .defaultMinSize(minHeight = MintTouch.row)
+            .tactilePress(interaction, 0.985f)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .semantics {
+                contentDescription = accessibleSummary
+                val actions = mutableListOf(
+                    CustomAccessibilityAction(if (item.isPinned) "Unpin" else "Pin to top") {
+                        onTogglePin()
+                        true
                     },
                 )
-            },
-    ) {
-        // Magnetic reveal background underneath row
-        if (abs(offsetX.value) > 2f) {
-            val isRight = offsetX.value > 0f
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(colors.surface)
-                    .padding(horizontal = 24.dp),
-                contentAlignment = if (isRight) Alignment.CenterStart else Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = when {
-                        isRight -> Icons.Rounded.PushPin
-                        leftActionIsRead -> Icons.Rounded.Check
-                        item.isMuted -> Icons.Rounded.NotificationsActive
-                        else -> Icons.Rounded.NotificationsOff
-                    },
-                    contentDescription = null,
-                    tint = if (abs(offsetX.value) >= thresholdPx) colors.ink else colors.inkMuted,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .scale(iconScale),
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .fillMaxWidth()
-                .background(colors.bg)
-                .defaultMinSize(minHeight = MintTouch.row)
-                .tactilePress(interaction, 0.985f)
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                )
-                .semantics {
-                    contentDescription = accessibleSummary
-                    val actions = mutableListOf(
-                        CustomAccessibilityAction(if (item.isPinned) "Unpin" else "Pin to top") {
-                            onTogglePin()
-                            true
-                        },
-                    )
-                    if (item.unreadCount > 0) {
-                        actions += CustomAccessibilityAction("Mark as read") {
-                            onMarkAsRead()
-                            true
-                        }
+                if (item.unreadCount > 0) {
+                    actions += CustomAccessibilityAction("Mark as read") {
+                        onMarkAsRead()
+                        true
                     }
-                    if (onToggleMute != null) {
-                        actions += CustomAccessibilityAction(
-                            if (item.isMuted) "Unmute notifications" else "Mute notifications",
-                        ) {
-                            onToggleMute()
-                            true
-                        }
-                    }
-                    customActions = actions
                 }
-                .padding(horizontal = 20.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+                if (onToggleMute != null) {
+                    actions += CustomAccessibilityAction(
+                        if (item.isMuted) "Unmute notifications" else "Mute notifications",
+                    ) {
+                        onToggleMute()
+                        true
+                    }
+                }
+                customActions = actions
+            }
+            .padding(horizontal = 20.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
             HomeItemAvatar(
                 item = item,
                 offline = offline,
@@ -1751,7 +1643,6 @@ private fun HomeChatRow(
                 }
             }
         }
-    }
 }
 
 @Composable

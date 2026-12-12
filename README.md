@@ -1,41 +1,71 @@
-<img src="assets/icon.svg" width="64" height="64" alt="Doomie">
+<p align="center">
+  <img src="assets/icon.svg" width="76" height="76" alt="Doomie">
+</p>
 
-# Doomie
+<h1 align="center">Doomie</h1>
 
-**[Doomie](https://github.com/danielbolivar/doomie)** is a native Android client for Hermes, built in **Kotlin + Jetpack Compose** with the **Tinta** monochrome design system (Auto, Dark & Light) and distributed directly via **GitHub Releases** with SHA-256 verified in-app self-updates.
+<p align="center">
+  A calm, native Android companion for your <strong>Hermes</strong> agents.<br>
+  Talk by text or voice notes, approve tool runs in a tap, and stay in sync from your phone.
+</p>
 
-## Highlights
+<p align="center">
+  <a href="https://github.com/danielbolivar/doomie/releases/latest"><strong>Download APK</strong></a>
+  &nbsp;·&nbsp;
+  <a href="docs/">Documentation</a>
+  &nbsp;·&nbsp;
+  <a href="LICENSE">MIT License</a>
+</p>
 
-- **Tinta Design System (Auto · Dark · Light)** — calm monochrome ink-and-paper surfaces, restrained typographic hierarchy, tactile spring motion, floating **Plano Tinta** morph dock (`All · Agents · Groups · Projects` + `+`), **Carpeta Mate** project folders, and animated per-agent buddies that bring color and personality to every row.
-- **Native Hermes Gateway Client (`/api/ws`)** — direct HTTPS/WSS connection to your Hermes gateway (`:9120`) over Tailscale or LAN: custom agent profiles with 8 animated buddy silhouettes, multi-agent group chats with live roster & `@mentions`, project workspaces, canonical **Bot Chat** sync across devices, and a **session history picker** for Telegram, routines, and Desktop threads.
-- **Quiet, High-Craft Chat** — animated header status (`Thinking…` / `Writing…`), inline monochrome thinking indicator directly on canvas, 1-level expandable tool activity rail (no nested dropdowns), unified single-pill composer with inline `Stop` / `Steer`, rich Markdown + code copy + attachments.
-- **Inline Voice Dictation & On-Device Parakeet v3 STT** — responsive live audio waveform inside the chat composer with selectable **Hermes server** or private offline **Parakeet v3** (`sherpa-onnx`, Spanish & English) transcription right on your phone.
-- **1-Tap Approvals with High-Risk Guardrails** — soft amber waiting indicators, thumb-friendly approval cards where `risk: high` actions expose only *Yes, this once* and *No* (never *This session* or *Always*), plus interactive `clarify`, `sudo`, and `secret` prompts.
-- **Private Background Alerts & Phone Capabilities** — hardware-backed Tink Keystore credential storage, direct background sync & daily brief alerts, optional UnifiedPush E2EE notifications, Glance home-screen widget, Quick Settings Tile, and opt-in phone capabilities (alarms, timers, reminders, calendar).
-- **SHA-256 Verified Self-Updates** — automatic release check against GitHub Releases (`ETag`), mandatory `SHA256SUMS.txt` verification, and seamless in-app `PackageInstaller` upgrades.
+<br>
 
-## Modules
+<p align="center">
+  <img src="assets/screenshots/home-dark.png" width="23%" alt="Home — Dark Tinta" />
+  &nbsp;
+  <img src="assets/screenshots/chat-voice.png" width="23%" alt="Chat & Voice Notes" />
+  &nbsp;
+  <img src="assets/screenshots/approvals-light.png" width="23%" alt="Approvals — Light Tinta" />
+  &nbsp;
+  <img src="assets/screenshots/onboarding.png" width="23%" alt="3-Step Onboarding" />
+</p>
 
-- **`:core:model`** — domain models, smart timestamp formatting, pinning & sorting logic, theme modes, approval guardrails, and capability models.
-- **`:core:protocol`** — Ktor/OkHttp server discovery (`/api/health`, `/api/auth/providers`, password/PKCE auth, `/api/webapp/socket-ticket`) and OpenRPC 2.0 WebSocket client (`/api/ws`) with `replay_epoch`/watermark recovery.
-- **`:core:database`** — Room offline cache for profiles, groups, sessions, messages, and `sync_watermarks`.
-- **`:core:updater`** — GitHub Releases API client, `SHA256SUMS.txt` verifier, and `PackageInstaller` / `FileProvider` installer.
-- **`:app`** — Jetpack Compose + Material 3 **Tinta** UI (`Connect`, `Home`, `Project`, `Chat`, `Settings`), bundled `Plus Jakarta Sans` & `JetBrains Mono` fonts, Predictive Back navigation, Tink Keystore vault, `VoiceStreamEngine`, `ParakeetOnDeviceStt`, background sync worker, Glance widget, and Quick Settings tile.
+<br>
 
-## Build locally
+## What is Doomie?
+
+Doomie connects directly to your own **Hermes** server over Wi-Fi or Tailscale so you can work with your AI agents from Android without relying on third-party messaging bridges or web wrappers.
+
+It is designed around **Tinta** — a quiet, monochrome dark & light interface where the chrome stays out of the way and your agents' animated buddies bring warmth and personality to each conversation.
+
+## What you can do
+
+- **Chat with all your agents, groups, and projects** — switch smoothly across *All*, *Agents*, *Groups*, and *Projects*, jump into past Telegram, routine, or Desktop threads, or search everything instantly with highlighted matches.
+- **Send fast voice notes** — tap or hold the mic to record, slide to cancel or lock hands-free, and send immediately as a playable voice note with scrubbing and `1x / 1.5x / 2x` speed. Transcribe on your Hermes server or privately offline on your phone with **Parakeet v3** (Spanish & English).
+- **Approve actions effortlessly** — review commands right inside the conversation and approve or deny in one tap, with single-use guardrails for high-risk actions and secure prompts for sensitive inputs.
+- **Notifications without the noise** — choose whether alerts come from *All agents*, *Default only*, or a *Custom* list, with *Quiet* background sync by default so there is no annoying permanent notification in your shade.
+- **Optional phone superpowers** — let your agents set alarms, timers, reminders, or read your upcoming calendar events whenever you opt in.
+- **Direct in-app updates** — distributed via GitHub Releases with automatic SHA-256 verification and one-tap upgrades.
+
+## Getting started
+
+1. **Install Doomie** — grab the latest `doomie-*-release.apk` from [GitHub Releases](https://github.com/danielbolivar/doomie/releases/latest).
+2. **Pair your Hermes server** — open Doomie and either tap your auto-discovered server on Wi-Fi / Tailscale, scan the QR code (`Hermes Desktop → Mobile` or `hermes mobile pair`), or enter your server address.
+3. **Start chatting** — your agents, groups, projects, and active conversations sync right away.
+
+## Documentation
+
+Looking for architecture details, protocol notes, or design specs?
+
+- [Hermes Connectivity & Protocol](docs/01-hermes-connectivity.md)
+- [Tech Stack, Architecture & Releases](docs/02-tech-stack-architecture.md)
+- [Design System & UX Spec](docs/03-design-system-ux.md)
+
+If you want to build Doomie from source:
 
 ```bash
-./gradlew test lintDebug :app:assembleDebug
+./gradlew test :app:assembleDebug
 ```
-
-Debug APKs are output to `app/build/outputs/apk/debug/app-debug.apk` and built automatically by [GitHub Actions CI](.github/workflows/ci.yml) (`doomie-debug-apk`). Tagging `v*` triggers [GitHub Releases](.github/workflows/release.yml) publishing `doomie-<version>-release.apk` and `SHA256SUMS.txt`.
-
-## Docs
-
-- **[01 · Hermes Connectivity & Protocol](docs/01-hermes-connectivity.md)**
-- **[02 · Android Tech Stack, Architecture & Updates](docs/02-tech-stack-architecture.md)**
-- **[03 · Design System & UX Spec](docs/03-design-system-ux.md)**
 
 ## License
 
-[MIT](LICENSE)
+Doomie is open-source software licensed under the [MIT License](LICENSE).

@@ -1,6 +1,6 @@
-# Stack Tecnológico, Arquitectura y Pipeline de Build para **Doomie** (`hermes-android`)
+# Stack Tecnológico, Arquitectura y Pipeline de Build para **Doomie**
 
-> **Documento técnico público (02)** — Evaluación de stack móvil (estándares finales de 2026) para **Doomie — the Android companion for Hermes Agent** (`danielbolivar/hermes-android`), arquitectura modular alineada 1:1 con el protocolo real de **Hermes Agent `1.0.x`** (ver [01-hermes-connectivity.md](./01-hermes-connectivity.md)), pipeline de audio/voz en tiempo real y guía de compilación headless en Linux + CI/CD en GitHub Actions.
+> **Documento técnico público (02)** — Evaluación de stack móvil (estándares finales de 2026) para **Doomie — the Android companion for Hermes Agent** (`danielbolivar/doomie`), arquitectura modular alineada 1:1 con el protocolo real de **Hermes Agent `1.0.x`** (ver [01-hermes-connectivity.md](./01-hermes-connectivity.md)), pipeline de audio/voz en tiempo real y guía de compilación headless en Linux + CI/CD en GitHub Actions.
 
 ---
 
@@ -21,7 +21,7 @@
 
 ## 2. Evaluación de Stack: ¿Por qué Android Nativo vence para *esta* UX?
 
-El objetivo de **Doomie** (`hermes-android`) no es "mostrar un chat web en una caja", sino lograr una experiencia táctil, inmediata y adorable (al nivel de **Openbot** o **Grok Bot**) que haga que usar Telegram o la web móvil se sienta torpe y anticuado.
+El objetivo de **Doomie** no es "mostrar un chat web en una caja", sino lograr una experiencia táctil, inmediata y adorable (al nivel de **Openbot** o **Grok Bot**) que haga que usar Telegram o la web móvil se sienta torpe y anticuado.
 
 ### Comparativa técnica (ecosistema late-2026)
 
@@ -86,13 +86,13 @@ browser = "1.10.0"               # Chrome Custom Tabs para OAuth RFC 8252 (Nous 
 work = "2.11.2"                  # WorkManager para sincronización/device bridge en segundo plano
 ```
 
-> **Nota sobre `EncryptedSharedPreferences`**: `androidx.security:security-crypto` fue deprecado oficialmente por Google debido a bloqueos síncronos en hilo principal y corrupción de keysets ante cierres abruptos. **Doomie** (`hermes-android`) utiliza desde el día 1 **Proto DataStore (`1.3.0`) + Google Tink (`1.24.0`)** respaldado por **Android Keystore / StrongBox** (cifrando el stream completo en un `Serializer<T>` asíncrono).
+> **Nota sobre `EncryptedSharedPreferences`**: `androidx.security:security-crypto` fue deprecado oficialmente por Google debido a bloqueos síncronos en hilo principal y corrupción de keysets ante cierres abruptos. **Doomie** utiliza desde el día 1 **Proto DataStore (`1.3.0`) + Google Tink (`1.24.0`)** respaldado por **Android Keystore / StrongBox** (cifrando el stream completo en un `Serializer<T>` asíncrono).
 
 > **Nota sobre DI (Koin `4.2.2` vs Hilt `2.59+`)**: Recomendamos **Koin `4.2.2`** por su integración directa con Navigation 3 (`koin-compose-navigation3`), soporte nativo en módulos Kotlin puros (`:core:protocol`) y compilaciones significativamente más rápidas en CI/Linux headless al evitar procesadores pesados de anotaciones. Si el equipo prefiere validación de grafo 100% en tiempo de compilación, **Hilt** sigue siendo una alternativa viable solo para los módulos Android.
 
 ---
 
-## 4. Arquitectura modular de Doomie (`hermes-android`)
+## 4. Arquitectura modular de Doomie
 
 La aplicación adopta **Clean Architecture pragmática + UDF (Unidirectional Data Flow / MVI ligero)** con separación estricta entre el protocolo de red de Hermes `1.0.x`, el estado offline en Room, el pipeline de audio en tiempo real y la capa visual expresiva.
 
@@ -369,7 +369,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### 6.2. Distribución 100% GitHub Releases y Auto-Actualizador In-App (`:core:updater`)
 
-**Doomie** (`danielbolivar/hermes-android`) se distribuye **exclusivamente por GitHub Releases (sin Google Play Store)**. Esto elimina las restricciones de Play sobre `REQUEST_INSTALL_PACKAGES`, permite iterar sin revisiones externas y mantiene el proyecto 100% abierto y verificable.
+**Doomie** (`danielbolivar/doomie`) se distribuye **exclusivamente por GitHub Releases (sin Google Play Store)**. Esto elimina las restricciones de Play sobre `REQUEST_INSTALL_PACKAGES`, permite iterar sin revisiones externas y mantiene el proyecto 100% abierto y verificable.
 
 ```mermaid
 sequenceDiagram
@@ -406,7 +406,7 @@ sequenceDiagram
    - Antes de invocar el instalador del sistema, `:core:updater` calcula el hash `MessageDigest("SHA-256")` del archivo descargado y lo contrasta con el archivo `SHA256SUMS.txt` (y/o el campo `digest` de GitHub Releases). Si hay cualquier discrepancia, borra el archivo temporal y aborta.
 3. **Permiso e instalación moderna (`PackageInstaller` Session API + `FileProvider`)**:
    - Declara `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />` en `AndroidManifest.xml` (totalmente permitido en distribución fuera de Play Store).
-   - Verifica `packageManager.canRequestPackageInstalls()`. Si aún no está concedido, muestra un paso amigable y abre `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` apuntando directamente al paquete de `hermes-android`.
+   - Verifica `packageManager.canRequestPackageInstalls()`. Si aún no está concedido, muestra un paso amigable y abre `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` apuntando directamente al paquete de Doomie.
    - Usa **`PackageInstaller` Session API** (`MODE_FULL_INSTALL`, `SessionParams`) escribiendo el APK verificado en el stream de sesión y haciendo `commit()` con un `BroadcastReceiver` que reporta éxito o error legible (`STATUS_PENDING_USER_ACTION`, `STATUS_SUCCESS`, `STATUS_FAILURE_CONFLICT`). Incluye fallback vía `FileProvider` (`content://`) + `Intent.ACTION_VIEW` (`application/vnd.android.package-archive`) para ROMs peculiares.
    - Limpia automáticamente `cacheDir/updates/*.apk` tras instalar o al iniciar la nueva versión.
 4. **Firma estable en GitHub Secrets (crítico para actualizar sin desinstalar)**:
@@ -418,7 +418,7 @@ sequenceDiagram
      - `KEY_PASSWORD`
    - **Nunca** se commitea el keystore ni contraseñas al repositorio.
 5. **Compatibilidad con Obtainium**:
-   - Al mantener tags estándar `vX.Y.Z` y nombres deterministas de APK (`doomie-X.Y.Z-release.apk` / `doomie-X.Y.Z-unsigned.apk`, con soporte retrocompatible en el updater para `hermes-android-*.apk`), quienes prefieran gestionar sus apps open-source desde **Obtainium** pueden añadir la URL del repo `danielbolivar/hermes-android` y recibir actualizaciones automáticas sin configuración adicional.
+   - Al mantener tags estándar `vX.Y.Z` y nombres deterministas de APK (`doomie-X.Y.Z-release.apk` / `doomie-X.Y.Z-unsigned.apk`, con soporte retrocompatible en el updater para `hermes-android-*.apk`), quienes prefieran gestionar sus apps open-source desde **Obtainium** pueden añadir la URL del repo `danielbolivar/doomie` y recibir actualizaciones automáticas sin configuración adicional.
 
 ### 6.3. Pipeline CI/CD en GitHub Actions
 
@@ -448,9 +448,9 @@ sequenceDiagram
 
 ## 8. Licencia Open-Source recomendada
 
-**Sin ataduras de licencia (*zero license lock-in*)**: **Hermes Agent** (`NousResearch/hermes-agent`) está publicado bajo licencia **MIT**, y todo el stack Android elegido (Kotlin, Jetpack Compose, AndroidX, Ktor, OkHttp, Room, Google Tink, Koin, CameraX, ZXing, Coil, Media3) utiliza licencias permisivas **Apache-2.0** o **MIT**. Por lo tanto, `hermes-android` tiene libertad total para elegir su propia licencia:
+**Sin ataduras de licencia (*zero license lock-in*)**: **Hermes Agent** (`NousResearch/hermes-agent`) está publicado bajo licencia **MIT**, y todo el stack Android elegido (Kotlin, Jetpack Compose, AndroidX, Ktor, OkHttp, Room, Google Tink, Koin, CameraX, ZXing, Coil, Media3) utiliza licencias permisivas **Apache-2.0** o **MIT**. Por lo tanto, **Doomie** tiene libertad total para elegir su propia licencia:
 
-| Licencia | Tipo | Ventajas para `hermes-android` | Contras / Consideraciones |
+| Licencia | Tipo | Ventajas para Doomie | Contras / Consideraciones |
 |---|---|---|---|
 | **MIT** *(Recomendada por alineación con Hermes)* | Permisiva | Idéntica a `hermes-agent`; texto ultra-corto y simple; máxima facilidad para que contribuidores y la comunidad de Hermes reutilicen módulos (como `:core:protocol`). | No incluye cláusula explícita de patentes; permite forks cerrados. |
 | **Apache-2.0** | Permisiva + Patentes | Estándar de facto del ecosistema Android/Kotlin/Jetpack; añade concesión y defensa explícita de patentes sobre MIT. | Un poco más extensa, pero igual de amigable para la comunidad. |

@@ -137,14 +137,14 @@ class V040ExperienceUpgradeTest {
             MidnightMintTheme {
                 SettingsConnectScreen(
                     settings = StoredSettings(
-                        serverUrl = "https://hpnode.ts.net:9120",
+                        serverUrl = "https://hermes.example.ts.net:9120",
                         privateNotificationsEnabled = true,
                         notificationScope = NotificationScope.CUSTOM,
                         notifiedAgentIds = setOf("doomie"),
                         backgroundSyncMode = BackgroundSyncMode.QUIET,
                     ),
                     connectionState = ConnectionState.Connected(
-                        serverUrl = "https://hpnode.ts.net:9120",
+                        serverUrl = "https://hermes.example.ts.net:9120",
                         serverVersion = "1.0.0",
                     ),
                     availableUpdate = null,
@@ -182,10 +182,10 @@ class V040ExperienceUpgradeTest {
         var discoveryStarted = false
         val discovered = listOf(
             DiscoveredServer(
-                name = "hpnode",
-                host = "100.103.217.98",
+                name = "hermes-home",
+                host = "100.64.0.12",
                 port = 9120,
-                url = "https://100.103.217.98:9120",
+                url = "https://100.64.0.12:9120",
                 kindLabel = "Tailscale",
             ),
         )

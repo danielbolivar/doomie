@@ -56,7 +56,7 @@ import dev.hermes.android.ui.theme.AmberApproval
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MidnightBg
 import dev.hermes.android.ui.theme.MidnightSurfaceElevated
-import dev.hermes.android.ui.theme.MintPrimary
+import dev.hermes.android.ui.theme.DoomieBlue
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.isReducedMotionEnabled
 import kotlinx.coroutines.delay
@@ -130,7 +130,7 @@ fun MidnightMintBuddy(
     mood: BuddyMood,
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
-    accentColor: Color = MintPrimary,
+    accentColor: Color = DoomieBlue,
     micAmplitude: Float = 0f,
     showDisc: Boolean = false,
     shape: BuddyShape = BuddyShape.CLASSIC,

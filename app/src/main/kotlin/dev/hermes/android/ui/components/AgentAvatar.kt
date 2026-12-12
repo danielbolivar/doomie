@@ -22,14 +22,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
-import dev.hermes.android.ui.theme.MintPrimary
+import dev.hermes.android.ui.theme.DoomieBlue
 import dev.hermes.android.ui.theme.Tinta
 
 val AgentAccentSwatches: List<Long> = listOf(
-    0xFF46DCA8, // Midnight Mint
-    0xFF60A5FA, // Sky
-    0xFFF0B45A, // Amber
+    0xFF60A5FA, // Electric Sky (Default Doomie)
+    0xFF4F8BFF, // Tinta Cobalt
     0xFFA78BFA, // Violet
+    0xFFF0B45A, // Amber
     0xFFF472B6, // Rose
     0xFFFB7185, // Coral
     0xFF2DD4BF, // Teal
@@ -45,7 +45,7 @@ fun AgentAvatar(
     mood: BuddyMood,
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
-    accentColor: Color = MintPrimary,
+    accentColor: Color = DoomieBlue,
     avatarDataUrl: String? = null,
     buddyShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",

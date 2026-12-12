@@ -601,7 +601,7 @@ fun ConnectScreen(
                         value = manualUrl,
                         onValueChange = { manualUrl = it },
                         placeholder = {
-                            Text("hpnode.ts.net or 192.168.1.42", style = HermesMonoStyle, color = colors.inkMuted)
+                            Text("my-hermes.ts.net or 192.168.1.42", style = HermesMonoStyle, color = colors.inkMuted)
                         },
                         singleLine = true,
                         textStyle = HermesMonoStyle.copy(color = colors.ink),

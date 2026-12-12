@@ -1,4 +1,4 @@
-# Investigación de Hermes Agent 1.0.x y Estrategia de Conectividad para **Doomie** (`hermes-android`)
+# Investigación de Hermes Agent 1.0.x y Estrategia de Conectividad para **Doomie**
 
 > **Documento técnico público (01)** — Análisis exhaustivo de la versión actual de Hermes Agent (`1.0.x`), todos sus protocolos de red, autenticación, capacidades en tiempo real y recomendación oficial de conectividad para una app Android nativa.
 
@@ -27,7 +27,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Android["App Nativa Android — Doomie (hermes-android)"]
+    subgraph Android["App Nativa Android — Doomie"]
         UI["UI / Chat / Voz / Mascotas"]
         WS["Cliente JSON-RPC 2.0 (WSS)"]
         HTTP["Cliente REST (HTTPS)"]
@@ -353,7 +353,7 @@ Cuando el servidor tiene instalado el plugin oficial (`hermes plugins install he
 
 ---
 
-## 5. Estrategia recomendada para Doomie (`hermes-android`)
+## 5. Estrategia recomendada para Doomie
 
 ### Recomendación clara: **Directo al Gateway `:9120` (JSON-RPC WS + REST + Audio WS) + Plugin móvil opcional**
 

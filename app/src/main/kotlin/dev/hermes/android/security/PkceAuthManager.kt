@@ -181,7 +181,7 @@ class PkceAuthManager(
                         "<!doctype html><html><body style='background:#0E1117;color:#E8EAEE;font-family:sans-serif;padding:32px'>" +
                             "<h2>Sign-in did not complete</h2><p>You can close this tab and return to Doomie.</p></body></html>"
                     } else {
-                        "<!doctype html><html><body style='background:#0E1117;color:#46DCA8;font-family:sans-serif;padding:32px'>" +
+                        "<!doctype html><html><body style='background:#0E1117;color:#60A5FA;font-family:sans-serif;padding:32px'>" +
                             "<h2>Signed in to Doomie</h2><p style='color:#E8EAEE'>You can close this tab and return to the app.</p></body></html>"
                     }
                     writeHttpResponse(socket.getOutputStream(), statusCode = 200, body = html)

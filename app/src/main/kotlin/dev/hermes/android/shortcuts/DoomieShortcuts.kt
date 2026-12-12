@@ -32,7 +32,7 @@ object DoomieShortcuts {
     private const val ICON_SIZE_PX = 108
 
     private const val MIDNIGHT_BG = 0xFF0E1117.toInt()
-    private const val MIDNIGHT_MINT = 0xFF46DCA8.toInt()
+    private const val MIDNIGHT_MINT = 0xFF60A5FA.toInt()
     private const val TALK_DISC_BG = 0xFF17322A.toInt()
     private const val EYE_WHITE = 0xFFF4FFFB.toInt()
 

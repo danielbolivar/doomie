@@ -112,6 +112,7 @@ val MidnightSurfaceElevated = DarkTintaColors.surfaceElevated
 val MidnightHairline = DarkTintaColors.hairline
 val MidnightHairlineStrong = DarkTintaColors.hairlineStrong
 
+val DoomieBlue = Color(0xFF60A5FA)
 val MintPrimary = DarkTintaColors.primary
 val MintOnPrimary = DarkTintaColors.onPrimary
 val MintSoft = DarkTintaColors.primarySoft
