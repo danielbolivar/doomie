@@ -14,6 +14,7 @@ import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SttEngineMode
+import dev.hermes.android.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -37,6 +38,7 @@ data class StoredSettings(
     val agentBuddyShapes: Map<String, BuddyShape> = emptyMap(),
     val sttEngineMode: SttEngineMode = SttEngineMode.SERVER_HERMES,
     val lastNotifiedSignatures: Map<String, String> = emptyMap(),
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 )
 
 class PreferencesStore(
@@ -58,6 +60,7 @@ class PreferencesStore(
         val AGENT_BUDDY_SHAPES = stringSetPreferencesKey("agent_buddy_shapes")
         val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
         val LAST_NOTIFIED_SIGNATURES = stringSetPreferencesKey("last_notified_signatures")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -89,6 +92,10 @@ class PreferencesStore(
             ?.let { raw -> SttEngineMode.entries.firstOrNull { it.name == raw } }
             ?: SttEngineMode.SERVER_HERMES
 
+        val parsedThemeMode = prefs[Keys.THEME_MODE]
+            ?.let { raw -> ThemeMode.entries.firstOrNull { it.name == raw } }
+            ?: ThemeMode.SYSTEM
+
         val parsedNotifiedSigs = prefs[Keys.LAST_NOTIFIED_SIGNATURES]
             .orEmpty()
             .mapNotNull { entry ->
@@ -114,6 +121,7 @@ class PreferencesStore(
             agentBuddyShapes = parsedBuddyShapes,
             sttEngineMode = parsedSttEngineMode,
             lastNotifiedSignatures = parsedNotifiedSigs,
+            themeMode = parsedThemeMode,
         )
     }
 
@@ -235,6 +243,13 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.STT_ENGINE_MODE] = mode.name
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.THEME_MODE] = mode.name
         }
     }
 

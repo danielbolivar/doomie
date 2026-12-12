@@ -980,9 +980,9 @@ class VoiceStreamEngine(
                         val shouldEmitBar = amplitudeHistory.isEmpty() ||
                             waveformWindowFrameCount >= WAVEFORM_FRAMES_PER_BAR
                         if (shouldEmitBar) {
-                            val blendedRms = (waveformWindowPeakRms * 0.55f + smoothedRms * 0.45f)
+                            val blendedRms = (waveformWindowPeakRms * 0.72f + smoothedRms * 0.28f)
                             val rawBar = rmsToWaveformBar(blendedRms)
-                            val calmBar = (lastWaveformBar * 0.35f + rawBar * 0.65f).coerceIn(0.08f, 1f)
+                            val calmBar = (lastWaveformBar * 0.20f + rawBar * 0.80f).coerceIn(0.08f, 1f)
                             lastWaveformBar = calmBar
                             waveformWindowFrameCount = 0
                             waveformWindowPeakRms = 0f
@@ -1343,8 +1343,14 @@ class VoiceStreamEngine(
         const val WAVEFORM_FRAMES_PER_BAR = 4
 
         fun rmsToWaveformBar(rms: Float): Float {
-            if (rms <= 0.002f) return 0.08f
-            return (sqrt(rms.coerceIn(0f, 1f)) * 1.35f).coerceIn(0.08f, 1f)
+            val clamped = rms.coerceIn(0f, 1f)
+            if (clamped <= 0.003f) return 0.08f
+            // Perceptual dB mapping (-48 dB ambient floor .. -12 dB conversational speech peak)
+            // so normal phone microphone voice clearly animates vertical bars.
+            val db = (20.0 * kotlin.math.log10(clamped.toDouble())).toFloat()
+            val normalized = ((db + 48f) / 36f).coerceIn(0f, 1f)
+            val shaped = Math.pow(normalized.toDouble(), 0.80).toFloat()
+            return (0.12f + shaped * 0.88f).coerceIn(0.08f, 1f)
         }
 
         /**

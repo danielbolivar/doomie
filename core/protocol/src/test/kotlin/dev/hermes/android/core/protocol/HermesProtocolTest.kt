@@ -249,7 +249,9 @@ class HermesProtocolTest {
         val profile = HermesJson.decodeFromString<ProfileDto>(profileJson).toDomain(0)
         assertTrue(profile.hasAvatar)
         assertEquals(dev.hermes.android.core.model.BuddyShape.TRIANGLE, profile.buddyShape)
-        assertTrue(profile.lastUpdatedLabel.startsWith("202"))
+        assertTrue(profile.lastActiveIso?.startsWith("202") == true)
+        assertTrue(profile.lastUpdatedLabel.isNotBlank())
+        assertTrue(profile.lastUpdatedLabel != "Now")
 
         val projectJson = """
             {
@@ -268,8 +270,9 @@ class HermesProtocolTest {
         val proj = projNode.toDomain(0)
         assertTrue(proj.isAuto)
         assertEquals(9000L, proj.totalTokens)
-        assertTrue(proj.lastUpdatedLabel.startsWith("202"))
-        assertTrue(projNode.previewSessions.first().toSummary().lastActiveLabel.startsWith("202"))
+        assertTrue(proj.lastUpdatedLabel.isNotBlank())
+        assertTrue(proj.lastUpdatedLabel != "Recent")
+        assertTrue(projNode.previewSessions.first().toSummary().lastActiveLabel.isNotBlank())
     }
 
     @Test

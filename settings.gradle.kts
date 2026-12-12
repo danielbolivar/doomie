@@ -20,7 +20,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "hermes-android"
+rootProject.name = "doomie"
 
 include(":app")
 include(":core:model")

@@ -18,23 +18,23 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.hermes.android.ui.theme.MintPrimary
+import dev.hermes.android.ui.theme.Tinta
 import kotlin.math.PI
 import kotlin.math.sin
 
 /**
  * Live audio waveform visualizer driven by real-time mic amplitude bars (`amplitudeBars`).
- * Styled after T3 Code / Voice Memos: clean rounded vertical capsules that breathe gently
- * when quiet and ripple smoothly with speech — zero noisy live partial transcript text.
+ * Styled for Doomie Tinta: high-contrast vertical monochrome capsules with perceptual response
+ * so conversational speech produces clear, lively bars.
  */
 @Composable
 fun AudioWaveformBar(
     amplitudes: List<Float>,
     modifier: Modifier = Modifier,
     barCount: Int = 28,
-    barColor: Color = MintPrimary,
-    inactiveColor: Color = MintPrimary.copy(alpha = 0.28f),
-    height: Dp = 28.dp,
+    barColor: Color = Tinta.colors.ink,
+    inactiveColor: Color = Tinta.colors.inkMuted.copy(alpha = 0.34f),
+    height: Dp = 32.dp,
     isActive: Boolean = true,
 ) {
     val transition = rememberInfiniteTransition(label = "audio-waveform-idle")
@@ -42,7 +42,7 @@ fun AudioWaveformBar(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "waveform-phase",
@@ -57,10 +57,10 @@ fun AudioWaveformBar(
         val totalWidth = size.width
         val totalHeight = size.height
         val slotWidth = totalWidth / count
-        val barWidth = (slotWidth * 0.48f).coerceIn(2.5.dp.toPx(), 4.dp.toPx())
+        val barWidth = (slotWidth * 0.50f).coerceIn(2.6.dp.toPx(), 4.dp.toPx())
         val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-        val minBarHeight = (totalHeight * 0.16f).coerceAtLeast(3.dp.toPx())
-        val maxBarHeight = (totalHeight * 0.94f).coerceAtLeast(minBarHeight + 1f)
+        val minBarHeight = (totalHeight * 0.16f).coerceAtLeast(3.5.dp.toPx())
+        val maxBarHeight = (totalHeight * 0.96f).coerceAtLeast(minBarHeight + 1f)
 
         val recent = if (amplitudes.size > count) {
             amplitudes.takeLast(count)
@@ -73,7 +73,7 @@ fun AudioWaveformBar(
             val sampleIndex = i - emptyLeading
             val hasLiveSample = sampleIndex >= 0 && sampleIndex < recent.size
             val idleRipple = if (isActive) {
-                0.08f + 0.045f * ((sin(phase + i * 0.28f) + 1f) * 0.5f)
+                0.09f + 0.055f * ((sin(phase + i * 0.30f) + 1f) * 0.5f)
             } else {
                 0.08f
             }
@@ -81,14 +81,15 @@ fun AudioWaveformBar(
                 val curr = recent[sampleIndex].coerceIn(0.08f, 1f)
                 val prev = recent.getOrElse(sampleIndex - 1) { curr }.coerceIn(0.08f, 1f)
                 val next = recent.getOrElse(sampleIndex + 1) { curr }.coerceIn(0.08f, 1f)
-                (prev * 0.2f + curr * 0.6f + next * 0.2f).coerceIn(0.08f, 1f)
+                // Light 12/76/12 smoothing preserves speech peaks without jitter
+                (prev * 0.12f + curr * 0.76f + next * 0.12f).coerceIn(0.08f, 1f)
             } else {
                 idleRipple
             }
 
-            // Soft edge tapering so outer bars look sculpted like Voice Memos
-            val normPos = (i.toFloat() / (count - 1).coerceAtLeast(1)) * 2f - 1f // -1..1
-            val envelope = (1f - 0.25f * normPos * normPos).coerceIn(0.65f, 1f)
+            // Gentle edge tapering so outer bars stay legible while center peaks shine
+            val normPos = (i.toFloat() / (count - 1).coerceAtLeast(1)) * 2f - 1f
+            val envelope = (1f - 0.16f * normPos * normPos).coerceIn(0.80f, 1f)
             val level = (rawLevel * envelope).coerceIn(0.08f, 1f)
 
             val barHeight = minBarHeight + (maxBarHeight - minBarHeight) * level
@@ -97,7 +98,7 @@ fun AudioWaveformBar(
 
             val color = when {
                 !isActive -> inactiveColor
-                hasLiveSample -> barColor.copy(alpha = (0.55f + 0.45f * level).coerceIn(0.55f, 1f))
+                hasLiveSample -> barColor.copy(alpha = (0.68f + 0.32f * level).coerceIn(0.68f, 1f))
                 else -> inactiveColor
             }
 

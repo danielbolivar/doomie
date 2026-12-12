@@ -1,31 +1,134 @@
 package dev.hermes.android.ui.theme
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Canonical Midnight Mint Palette — matte, zero glow, AA+ contrast
-val MidnightBg = Color(0xFF0E1117)
-val MidnightSurface = Color(0xFF171B24)
-val MidnightSurfaceElevated = Color(0xFF222835) // Surface2
-val MidnightHairline = Color(0x14FFFFFF) // white @ 8%
-val MidnightHairlineStrong = Color(0x33FFFFFF) // white @ 20%
+/**
+ * Doomie "Tinta" Design System — pure monochrome ink & paper surfaces in Dark and Light modes,
+ * leaving animated agent buddies to carry warmth and personality while soft amber marks
+ * human-in-the-loop waiting states.
+ */
+@Immutable
+data class TintaColors(
+    val isDark: Boolean,
+    val bg: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val surface3: Color,
+    val hairline: Color,
+    val hairlineStrong: Color,
+    val primary: Color,
+    val onPrimary: Color,
+    val primarySoft: Color,
+    val amber: Color,
+    val onAmber: Color,
+    val amberSurface: Color,
+    val amberBorder: Color,
+    val userBubble: Color,
+    val onUserBubble: Color,
+    val ink: Color,
+    val inkSecondary: Color,
+    val inkMuted: Color,
+    val inkDim: Color,
+    val folderTab: Color,
+    val folderBody: Color,
+    val folderHighlight: Color,
+    val scrim: Color,
+    val danger: Color,
+)
 
-val MintPrimary = Color(0xFF46DCA8)
-val MintOnPrimary = Color(0xFF06180F)
-val MintSoft = Color(0x2446DCA8) // Mint @ 14% for active chips & banners
-val MintSubtle = Color(0xFF152C26)
+val DarkTintaColors = TintaColors(
+    isDark = true,
+    bg = Color(0xFF09090B),
+    surface = Color(0xFF141418),
+    surfaceElevated = Color(0xFF202026),
+    surface3 = Color(0xFF2B2B33),
+    hairline = Color(0x13FFFFFF),       // white @ 7.5%
+    hairlineStrong = Color(0x2EFFFFFF), // white @ 18%
+    primary = Color(0xFFFAFAFA),
+    onPrimary = Color(0xFF09090B),
+    primarySoft = Color(0xFF202026),
+    amber = Color(0xFFE5AE58),
+    onAmber = Color(0xFF1A1204),
+    amberSurface = Color(0x1AE5AE58),
+    amberBorder = Color(0x4DE5AE58),
+    userBubble = Color(0xFF1E1E24),
+    onUserBubble = Color(0xFFFAFAFA),
+    ink = Color(0xFFFAFAFA),
+    inkSecondary = Color(0xFFC2C2C8),
+    inkMuted = Color(0xFF76767E),
+    inkDim = Color(0xFF5A5A63),
+    folderTab = Color(0xFF26262E),
+    folderBody = Color(0xFF32323C),
+    folderHighlight = Color(0x18FFFFFF),
+    scrim = Color(0x9909090B),
+    danger = Color(0xFFE06C6C),
+)
 
-val AmberApproval = Color(0xFFF0B45A)
-val AmberOnApproval = Color(0xFF2A1C00)
-val AmberSurface = Color(0x17F0B45A) // Warn @ 9%
-val AmberBorder = Color(0x57F0B45A) // Warn @ 34%
+val LightTintaColors = TintaColors(
+    isDark = false,
+    bg = Color(0xFFFFFFFF),
+    surface = Color(0xFFF3F3F6),
+    surfaceElevated = Color(0xFFE6E6EC),
+    surface3 = Color(0xFFD8D8E0),
+    hairline = Color(0x1309090B),       // ink @ 7.5%
+    hairlineStrong = Color(0x2909090B), // ink @ 16%
+    primary = Color(0xFF09090B),
+    onPrimary = Color(0xFFFFFFFF),
+    primarySoft = Color(0xFFE6E6EC),
+    amber = Color(0xFFB86E0E),
+    onAmber = Color(0xFFFFFFFF),
+    amberSurface = Color(0x1AB86E0E),
+    amberBorder = Color(0x4DB86E0E),
+    userBubble = Color(0xFF111114),
+    onUserBubble = Color(0xFFFFFFFF),
+    ink = Color(0xFF09090B),
+    inkSecondary = Color(0xFF4A4A52),
+    inkMuted = Color(0xFF8B8B94),
+    inkDim = Color(0xFFA1A1AA),
+    folderTab = Color(0xFFD4D4DC),
+    folderBody = Color(0xFFE4E4EC),
+    folderHighlight = Color(0x80FFFFFF),
+    scrim = Color(0x6609090B),
+    danger = Color(0xFFC63A3A),
+)
 
-val UserBubble = Color(0xFF253041)
+val LocalTintaColors = staticCompositionLocalOf { DarkTintaColors }
 
-val InkPrimary = Color(0xFFE8EAEE)
-val InkSecondary = Color(0xFFC5CDD8)
-val InkMuted = Color(0xFF8E97A6)
+object Tinta {
+    val colors: TintaColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalTintaColors.current
+}
 
-// Buddy profile tints (from docs/03-design-system-ux.md §3.1)
+// Compatibility tokens mapped to Dark Tinta for non-composable callers and tests
+val MidnightBg = DarkTintaColors.bg
+val MidnightSurface = DarkTintaColors.surface
+val MidnightSurfaceElevated = DarkTintaColors.surfaceElevated
+val MidnightHairline = DarkTintaColors.hairline
+val MidnightHairlineStrong = DarkTintaColors.hairlineStrong
+
+val MintPrimary = DarkTintaColors.primary
+val MintOnPrimary = DarkTintaColors.onPrimary
+val MintSoft = DarkTintaColors.primarySoft
+val MintSubtle = DarkTintaColors.surfaceElevated
+
+val AmberApproval = DarkTintaColors.amber
+val AmberOnApproval = DarkTintaColors.onAmber
+val AmberSurface = DarkTintaColors.amberSurface
+val AmberBorder = DarkTintaColors.amberBorder
+
+val UserBubble = DarkTintaColors.userBubble
+
+val InkPrimary = DarkTintaColors.ink
+val InkSecondary = DarkTintaColors.inkSecondary
+val InkMuted = DarkTintaColors.inkMuted
+
+// Buddy profile tints — colorful animated characters pop against monochrome Tinta
 val BuddyPeach = Color(0xFFF2A88A)
 val BuddyMint = Color(0xFF7FE0B6)
 val BuddySky = Color(0xFF8EC3FF)
@@ -52,8 +155,8 @@ object MintColors {
     val Bubble = UserBubble
 }
 
-@Deprecated("Midnight Mint omits red/coral; use MidnightSurfaceElevated or AmberApproval")
-val CoralDanger = Color(0xFFF26B6B)
+@Deprecated("Tinta omits bright red; use Tinta.colors.surfaceElevated or Tinta.colors.amber")
+val CoralDanger = DarkTintaColors.danger
 
-@Deprecated("Midnight Mint omits red/coral; use MidnightSurfaceElevated or AmberSurface")
+@Deprecated("Tinta omits bright red; use Tinta.colors.surfaceElevated or Tinta.colors.amberSurface")
 val CoralSurface = Color(0xFF2B181B)

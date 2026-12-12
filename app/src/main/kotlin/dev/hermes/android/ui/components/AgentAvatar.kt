@@ -22,8 +22,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintPrimary
+import dev.hermes.android.ui.theme.Tinta
 
 val AgentAccentSwatches: List<Long> = listOf(
     0xFF46DCA8, // Midnight Mint
@@ -61,7 +61,7 @@ fun AgentAvatar(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(MidnightSurfaceElevated)
+                .background(Tinta.colors.surfaceElevated)
                 .border(1.5.dp, accentColor.copy(alpha = 0.72f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {

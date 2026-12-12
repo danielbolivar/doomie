@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
@@ -45,8 +44,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -77,19 +74,10 @@ import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.theme.HermesMonoStyle
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightHairlineStrong
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintOnPrimary
-import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
-import dev.hermes.android.ui.theme.MintSoft
 import dev.hermes.android.ui.theme.MintTouch
+import dev.hermes.android.ui.theme.Tinta
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +103,7 @@ fun AgentProfileSheet(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val colors = Tinta.colors
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -168,20 +157,20 @@ fun AgentProfileSheet(
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = MidnightSurfaceElevated,
-        unfocusedContainerColor = MidnightSurfaceElevated,
-        focusedBorderColor = MintPrimary,
-        unfocusedBorderColor = MidnightHairlineStrong,
-        focusedTextColor = InkPrimary,
-        unfocusedTextColor = InkPrimary,
-        cursorColor = MintPrimary,
+        focusedContainerColor = colors.surfaceElevated,
+        unfocusedContainerColor = colors.surfaceElevated,
+        focusedBorderColor = colors.hairlineStrong,
+        unfocusedBorderColor = Color.Transparent,
+        focusedTextColor = colors.ink,
+        unfocusedTextColor = colors.ink,
+        cursorColor = colors.primary,
     )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MidnightSurface,
-        contentColor = InkPrimary,
+        containerColor = colors.surface,
+        contentColor = colors.ink,
         shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
     ) {
         Column(
@@ -194,7 +183,6 @@ fun AgentProfileSheet(
                 .testTag("agent_profile_sheet"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Live Avatar preview + Animated buddy vs Profile photo switcher
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -202,7 +190,7 @@ fun AgentProfileSheet(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(96.dp)
+                        .size(92.dp)
                         .clip(CircleShape)
                         .clickable {
                             MintHaptics.tap(view)
@@ -219,38 +207,37 @@ fun AgentProfileSheet(
                     if (avatarMode == AvatarPickerMode.PHOTO && !localPhotoDataUrl.isNullOrBlank()) {
                         AgentAvatar(
                             mood = BuddyMood.IDLE,
-                            size = 92.dp,
+                            size = 88.dp,
                             accentColor = Color(selectedAccent),
                             avatarDataUrl = localPhotoDataUrl,
                             buddyShape = selectedShape,
                             animationSeed = "preview:${agent.id}",
-                            showDisc = true,
+                            showDisc = false,
                             contentDescription = agent.displayName,
                         )
                     } else if (avatarMode == AvatarPickerMode.PHOTO) {
                         Box(
                             modifier = Modifier
-                                .size(92.dp)
+                                .size(88.dp)
                                 .clip(CircleShape)
-                                .background(MidnightSurfaceElevated)
-                                .border(1.5.dp, Color(selectedAccent).copy(alpha = 0.72f), CircleShape),
+                                .background(colors.surfaceElevated),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoCamera,
                                 contentDescription = "Choose photo",
-                                tint = InkSecondary,
-                                modifier = Modifier.size(32.dp),
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(30.dp),
                             )
                         }
                     } else {
                         MidnightMintBuddy(
                             mood = BuddyMood.IDLE,
-                            size = 92.dp,
+                            size = 88.dp,
                             accentColor = Color(selectedAccent),
                             shape = selectedShape,
                             animationSeed = "preview:${agent.id}:${selectedShape.wireValue}",
-                            showDisc = true,
+                            showDisc = false,
                             contentDescription = "${agent.displayName} (${selectedShape.label})",
                         )
                     }
@@ -261,15 +248,15 @@ fun AgentProfileSheet(
                                 .align(Alignment.BottomEnd)
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .background(MintPrimary)
-                                .border(2.dp, MidnightSurface, CircleShape),
+                                .background(colors.primary)
+                                .border(2.dp, colors.surface, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoCamera,
                                 contentDescription = "Change photo",
-                                tint = MintOnPrimary,
-                                modifier = Modifier.size(15.dp),
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }
@@ -280,8 +267,7 @@ fun AgentProfileSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CircleShape)
-                        .background(MidnightSurfaceElevated)
-                        .border(1.dp, MidnightHairline, CircleShape)
+                        .background(colors.surfaceElevated)
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -309,7 +295,6 @@ fun AgentProfileSheet(
                     )
                 }
 
-                // Metadata badges (profile id, model, skills)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -329,13 +314,12 @@ fun AgentProfileSheet(
                 }
             }
 
-            // Mode-specific avatar controls
             if (avatarMode == AvatarPickerMode.BUDDY) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Buddy style",
                         style = MaterialTheme.typography.labelMedium,
-                        color = InkMuted,
+                        color = colors.inkMuted,
                     )
                     BuddyShapeGrid(
                         selectedShape = selectedShape,
@@ -349,10 +333,8 @@ fun AgentProfileSheet(
             } else {
                 Surface(
                     shape = RoundedCornerShape(MintShapes.md),
-                    color = MidnightSurfaceElevated,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md)),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier
@@ -367,7 +349,7 @@ fun AgentProfileSheet(
                                 "Using a custom profile photo. You can replace it or switch back to an animated buddy."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = InkSecondary,
+                            color = colors.inkSecondary,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -375,11 +357,10 @@ fun AgentProfileSheet(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = MintSoft,
+                                color = colors.primary,
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(CircleShape)
-                                    .border(1.dp, MintPrimary.copy(alpha = 0.5f), CircleShape)
                                     .clickable {
                                         MintHaptics.tap(view)
                                         avatarPicker.launch("image/*")
@@ -394,14 +375,14 @@ fun AgentProfileSheet(
                                     Icon(
                                         imageVector = Icons.Rounded.PhotoCamera,
                                         contentDescription = null,
-                                        tint = MintPrimary,
+                                        tint = colors.onPrimary,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = if (localPhotoDataUrl.isNullOrBlank()) "Choose photo" else "Replace photo",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MintPrimary,
+                                        color = colors.onPrimary,
                                     )
                                 }
                             }
@@ -409,10 +390,9 @@ fun AgentProfileSheet(
                             if (hasExistingPhoto || !localPhotoDataUrl.isNullOrBlank()) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = MidnightSurface,
+                                    color = colors.surface3,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .border(1.dp, MidnightHairline, CircleShape)
                                         .clickable {
                                             MintHaptics.tap(view)
                                             localPhotoDataUrl = null
@@ -429,13 +409,13 @@ fun AgentProfileSheet(
                                         Icon(
                                             imageVector = Icons.Rounded.DeleteOutline,
                                             contentDescription = null,
-                                            tint = InkSecondary,
+                                            tint = colors.inkSecondary,
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Text(
                                             text = "Remove",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = InkSecondary,
+                                            color = colors.inkSecondary,
                                         )
                                     }
                                 }
@@ -445,12 +425,11 @@ fun AgentProfileSheet(
                 }
             }
 
-            // Accent color picker
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = if (avatarMode == AvatarPickerMode.BUDDY) "Buddy color" else "Accent color",
                     style = MaterialTheme.typography.labelMedium,
-                    color = InkMuted,
+                    color = colors.inkMuted,
                 )
                 Row(
                     modifier = Modifier
@@ -462,12 +441,12 @@ fun AgentProfileSheet(
                         val isSelected = (swatchHex and 0xFFFFFFL) == (selectedAccent and 0xFFFFFFL)
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .background(Color(swatchHex))
                                 .border(
-                                    width = if (isSelected) 2.5.dp else 1.dp,
-                                    color = if (isSelected) InkPrimary else Color.Transparent,
+                                    width = if (isSelected) 2.dp else 0.dp,
+                                    color = if (isSelected) colors.ink else Color.Transparent,
                                     shape = CircleShape,
                                 )
                                 .clickable {
@@ -480,8 +459,8 @@ fun AgentProfileSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Selected color",
-                                    tint = MintOnPrimary,
-                                    modifier = Modifier.size(18.dp),
+                                    tint = Color(0xFF09090B),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
@@ -489,40 +468,37 @@ fun AgentProfileSheet(
                 }
             }
 
-            // Display name
             OutlinedTextField(
                 value = nameInput,
                 onValueChange = { nameInput = it },
-                label = { Text("Display name") },
-                placeholder = { Text("e.g. Chief of Staff", color = InkMuted) },
+                label = { Text("Display name", color = colors.inkMuted) },
+                placeholder = { Text("e.g. Chief of Staff", color = colors.inkMuted) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("profile_name_input"),
                 shape = RoundedCornerShape(MintShapes.md),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                 colors = fieldColors,
             )
 
-            // Role / description
             OutlinedTextField(
                 value = descriptionInput,
                 onValueChange = { descriptionInput = it },
-                label = { Text("Role & description") },
-                placeholder = { Text("What this bot handles", color = InkMuted) },
+                label = { Text("Role & description", color = colors.inkMuted) },
+                placeholder = { Text("What this bot handles", color = colors.inkMuted) },
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(MintShapes.md),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                 colors = fieldColors,
             )
 
-            // Expandable SOUL.md editor
             Surface(
                 shape = RoundedCornerShape(MintShapes.md),
-                color = MidnightSurfaceElevated,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md)),
+                color = colors.surfaceElevated,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -540,12 +516,12 @@ fun AgentProfileSheet(
                             Text(
                                 text = "Instructions (SOUL.md)",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = InkPrimary,
+                                color = colors.ink,
                             )
                             Text(
                                 text = if (soulInput.isBlank()) "No custom instructions" else soulInput.lineSequence().firstOrNull().orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = InkMuted,
+                                color = colors.inkMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -553,7 +529,7 @@ fun AgentProfileSheet(
                         Icon(
                             imageVector = if (showSoulEditor) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                             contentDescription = if (showSoulEditor) "Collapse instructions" else "Expand instructions",
-                            tint = InkMuted,
+                            tint = colors.inkMuted,
                         )
                     }
 
@@ -564,7 +540,7 @@ fun AgentProfileSheet(
                                 soulInput = it
                                 soulEdited = true
                             },
-                            placeholder = { Text("Write system instructions for this bot…", color = InkMuted) },
+                            placeholder = { Text("Write system instructions for this bot…", color = colors.inkMuted) },
                             minLines = 4,
                             maxLines = 10,
                             modifier = Modifier
@@ -572,13 +548,13 @@ fun AgentProfileSheet(
                                 .padding(horizontal = 12.dp)
                                 .padding(bottom = 12.dp),
                             shape = RoundedCornerShape(MintShapes.sm),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                             colors = fieldColors,
                         )
                     }
                 }
             }
 
-            // Save button
             Button(
                 onClick = {
                     MintHaptics.confirm(view)
@@ -601,22 +577,22 @@ fun AgentProfileSheet(
                     .testTag("profile_save_button"),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MintPrimary,
-                    contentColor = MintOnPrimary,
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
                 ),
             ) {
                 if (isSaving) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = MintOnPrimary,
+                        color = colors.onPrimary,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Saving", style = MaterialTheme.typography.labelLarge)
                 } else {
                     Text(
                         text = "Save profile",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
@@ -624,10 +600,6 @@ fun AgentProfileSheet(
     }
 }
 
-/**
- * 2-row visual grid of all 8 animated [BuddyShape] silhouettes, each blinking and glancing
- * independently so users can pick their favorite personality right in the sheet.
- */
 @Composable
 fun BuddyShapeGrid(
     selectedShape: BuddyShape,
@@ -635,6 +607,7 @@ fun BuddyShapeGrid(
     onSelectShape: (BuddyShape) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = Tinta.colors
     val rows = remember { BuddyShape.entries.chunked(4) }
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -652,10 +625,10 @@ fun BuddyShapeGrid(
                         modifier = Modifier
                             .weight(1f)
                             .clip(tileShape)
-                            .background(if (isSelected) MintSoft else MidnightSurfaceElevated)
+                            .background(if (isSelected) colors.surface3 else colors.surfaceElevated)
                             .border(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) MintPrimary else MidnightHairline,
+                                width = if (isSelected) 1.5.dp else 0.dp,
+                                color = if (isSelected) colors.primary else Color.Transparent,
                                 shape = tileShape,
                             )
                             .clickable { onSelectShape(shape) }
@@ -666,17 +639,17 @@ fun BuddyShapeGrid(
                     ) {
                         MidnightMintBuddy(
                             mood = BuddyMood.IDLE,
-                            size = 44.dp,
+                            size = 42.dp,
                             accentColor = accentColor,
                             shape = shape,
                             animationSeed = "picker:${shape.wireValue}",
-                            showDisc = true,
+                            showDisc = false,
                         )
                         Text(
                             text = shape.label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isSelected) MintPrimary else InkSecondary,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) colors.ink else colors.inkSecondary,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
@@ -697,10 +670,11 @@ private fun AvatarModeSegment(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(if (selected) MintPrimary else Color.Transparent)
+            .background(if (selected) colors.primary else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp)
             .testTag(tag),
@@ -710,16 +684,16 @@ private fun AvatarModeSegment(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (selected) MintOnPrimary else InkSecondary,
+            tint = if (selected) colors.onPrimary else colors.inkSecondary,
             modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
-            color = if (selected) MintOnPrimary else InkSecondary,
+            color = if (selected) colors.onPrimary else colors.inkSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -731,14 +705,15 @@ private fun ProfileMetaPill(
     text: String,
     mono: Boolean = false,
 ) {
+    val colors = Tinta.colors
     Surface(
         shape = CircleShape,
-        color = MintSoft,
+        color = colors.surfaceElevated,
     ) {
         Text(
             text = text,
             style = if (mono) HermesMonoStyle else MaterialTheme.typography.labelSmall,
-            color = MintPrimary,
+            color = colors.inkSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

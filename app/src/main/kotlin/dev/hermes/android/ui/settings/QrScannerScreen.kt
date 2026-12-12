@@ -75,14 +75,7 @@ import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.protocol.HermesPairingPayload
 import dev.hermes.android.core.protocol.HermesQrParser
 import dev.hermes.android.ui.components.MidnightMintBuddy
-import dev.hermes.android.ui.theme.AmberApproval
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MintOnPrimary
-import dev.hermes.android.ui.theme.MintPrimary
+import dev.hermes.android.ui.theme.Tinta
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -98,6 +91,7 @@ fun QrScannerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
+    val colors = Tinta.colors
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -128,7 +122,7 @@ fun QrScannerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MidnightBg)
+            .background(colors.bg)
             .testTag("qr_scanner_screen"),
     ) {
         if (!hasCameraPermission) {
@@ -219,8 +213,7 @@ fun QrScannerScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(MidnightSurface.copy(alpha = 0.92f))
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(999.dp))
+                        .background(colors.surface.copy(alpha = 0.92f))
                         .clickable(onClick = onCancel)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -229,10 +222,10 @@ fun QrScannerScreen(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Cancel",
-                        tint = InkPrimary,
+                        tint = colors.ink,
                         modifier = Modifier.size(18.dp),
                     )
-                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = InkPrimary)
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.ink)
                 }
 
                 if (hasFlash) {
@@ -240,8 +233,7 @@ fun QrScannerScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background(if (torchEnabled) MintPrimary else MidnightSurface.copy(alpha = 0.92f))
-                            .border(1.dp, MidnightHairline, CircleShape)
+                            .background(if (torchEnabled) colors.primary else colors.surface.copy(alpha = 0.92f))
                             .clickable {
                                 val next = !torchEnabled
                                 torchEnabled = next
@@ -252,7 +244,7 @@ fun QrScannerScreen(
                         Icon(
                             imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                             contentDescription = "Toggle flash",
-                            tint = if (torchEnabled) MintOnPrimary else InkPrimary,
+                            tint = if (torchEnabled) colors.onPrimary else colors.ink,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -268,8 +260,7 @@ fun QrScannerScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 20.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(MidnightSurface.copy(alpha = 0.95f))
-                    .border(1.dp, MidnightHairline, RoundedCornerShape(20.dp))
+                    .background(colors.surface.copy(alpha = 0.95f))
                     .padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -281,19 +272,19 @@ fun QrScannerScreen(
                     Icon(
                         imageVector = Icons.Rounded.QrCodeScanner,
                         contentDescription = null,
-                        tint = if (isWarningFeedback) AmberApproval else MintPrimary,
+                        tint = if (isWarningFeedback) colors.amber else colors.ink,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
                         text = feedbackMessage,
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (isWarningFeedback) AmberApproval else InkPrimary,
+                        color = if (isWarningFeedback) colors.amber else colors.ink,
                     )
                 }
                 Text(
                     text = "Supports Hermes JSON, hermes://pair links, or direct HTTPS URLs",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = InkMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -306,6 +297,7 @@ private fun CameraPermissionFallback(
     onRequestPermission: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val colors = Tinta.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -315,18 +307,18 @@ private fun CameraPermissionFallback(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        MidnightMintBuddy(mood = BuddyMood.IDLE, size = 96.dp)
+        MidnightMintBuddy(mood = BuddyMood.IDLE, size = 92.dp, showDisc = false)
         Spacer(modifier = Modifier.height(20.dp))
         Text(
             text = "Camera access needed",
-            style = MaterialTheme.typography.headlineSmall,
-            color = InkPrimary,
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.ink,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "Allow camera access to pair with your Hermes Gateway in one scan, or go back to type the address manually.",
             style = MaterialTheme.typography.bodyMedium,
-            color = InkMuted,
+            color = colors.inkMuted,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(24.dp))
@@ -334,11 +326,11 @@ private fun CameraPermissionFallback(
             onClick = onRequestPermission,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(52.dp),
+            shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
-                containerColor = MintPrimary,
-                contentColor = MintOnPrimary,
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
             ),
         ) {
             Text("Allow camera", style = MaterialTheme.typography.labelLarge)
@@ -348,23 +340,25 @@ private fun CameraPermissionFallback(
             onClick = onCancel,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(50.dp),
+            shape = CircleShape,
         ) {
-            Text("Enter URL manually", color = InkPrimary)
+            Text("Enter URL manually", color = colors.ink)
         }
     }
 }
 
 @Composable
 private fun ViewfinderOverlay(modifier: Modifier = Modifier) {
+    val bracketColor = Color(0xFFFAFAFA)
+    val hairlineColor = Color(0x33FFFFFF)
     Canvas(modifier = modifier) {
         val boxSize = size.minDimension * 0.66f
         val left = (size.width - boxSize) / 2f
         val top = (size.height - boxSize) / 2f - size.height * 0.04f
         val right = left + boxSize
         val bottom = top + boxSize
-        val scrim = Color(0x990E1117)
+        val scrim = Color(0x9909090B)
 
         // Matte scrim around the viewfinder window
         drawRect(color = scrim, topLeft = Offset.Zero, size = Size(size.width, top))
@@ -374,28 +368,24 @@ private fun ViewfinderOverlay(modifier: Modifier = Modifier) {
 
         // Subtle inner hairline frame
         drawRoundRect(
-            color = MidnightHairline,
+            color = hairlineColor,
             topLeft = Offset(left, top),
             size = Size(boxSize, boxSize),
             cornerRadius = CornerRadius(24f, 24f),
             style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f),
         )
 
-        // Crisp matte Midnight Mint corner brackets
+        // Crisp matte Tinta corner brackets
         val bracketLen = boxSize * 0.16f
         val stroke = 10f
-        // Top-left
-        drawLine(MintPrimary, Offset(left, top + bracketLen), Offset(left, top), stroke, StrokeCap.Round)
-        drawLine(MintPrimary, Offset(left, top), Offset(left + bracketLen, top), stroke, StrokeCap.Round)
-        // Top-right
-        drawLine(MintPrimary, Offset(right - bracketLen, top), Offset(right, top), stroke, StrokeCap.Round)
-        drawLine(MintPrimary, Offset(right, top), Offset(right, top + bracketLen), stroke, StrokeCap.Round)
-        // Bottom-left
-        drawLine(MintPrimary, Offset(left, bottom - bracketLen), Offset(left, bottom), stroke, StrokeCap.Round)
-        drawLine(MintPrimary, Offset(left, bottom), Offset(left + bracketLen, bottom), stroke, StrokeCap.Round)
-        // Bottom-right
-        drawLine(MintPrimary, Offset(right - bracketLen, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
-        drawLine(MintPrimary, Offset(right, bottom), Offset(right, bottom - bracketLen), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, top + bracketLen), Offset(left, top), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, top), Offset(left + bracketLen, top), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right - bracketLen, top), Offset(right, top), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right, top), Offset(right, top + bracketLen), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, bottom - bracketLen), Offset(left, bottom), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, bottom), Offset(left + bracketLen, bottom), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right - bracketLen, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right, bottom), Offset(right, bottom - bracketLen), stroke, StrokeCap.Round)
     }
 }
 

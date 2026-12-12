@@ -54,11 +54,10 @@ import dev.hermes.android.ui.home.HomeScreen
 import dev.hermes.android.ui.project.ProjectScreen
 import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
-import dev.hermes.android.ui.theme.InkPrimary
 import dev.hermes.android.ui.theme.LocalReducedMotion
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MintMotion
 import dev.hermes.android.ui.theme.MidnightMintTheme
+import dev.hermes.android.ui.theme.MintMotion
+import dev.hermes.android.ui.theme.Tinta
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -83,12 +82,13 @@ fun HermesApp(
     var showUpdateSheet by remember { mutableStateOf(false) }
     var pendingQrAuthUrl by remember { mutableStateOf<String?>(null) }
 
-    MidnightMintTheme {
+    MidnightMintTheme(themeMode = state.settings.themeMode) {
+        val colors = Tinta.colors
         if (!state.isHydrated) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MidnightBg)
+                    .background(colors.bg)
                     .testTag("hydration_gate"),
             )
             return@MidnightMintTheme
@@ -228,7 +228,7 @@ fun HermesApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MidnightBg),
+                .background(colors.bg),
         ) {
             AnimatedContent(
                 targetState = currentRoute,
@@ -471,6 +471,7 @@ fun HermesApp(
                             onDownloadParakeetModel = repository::downloadParakeetModel,
                             onCancelParakeetDownload = repository::cancelParakeetDownload,
                             onDeleteParakeetModel = repository::deleteParakeetModel,
+                            onSetThemeMode = repository::setThemeMode,
                             onCheckUpdates = { repository.checkForUpdates(force = true) },
                             onOpenUpdateSheet = { showUpdateSheet = true },
                         )
@@ -498,7 +499,7 @@ fun HermesApp(
                 }
             }
 
-            // Floating Midnight Mint Toast pill
+            // Floating Tinta Toast pill
             val toast = state.toastMessage
             if (!toast.isNullOrBlank()) {
                 LaunchedEffect(toast) {
@@ -507,8 +508,8 @@ fun HermesApp(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = InkPrimary,
-                    contentColor = MidnightBg,
+                    color = colors.primary,
+                    contentColor = colors.onPrimary,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
@@ -521,7 +522,7 @@ fun HermesApp(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = MidnightBg,
+                            tint = colors.onPrimary,
                             modifier = Modifier
                                 .size(18.dp)
                                 .padding(end = 4.dp),
@@ -529,7 +530,7 @@ fun HermesApp(
                         Text(
                             text = toast,
                             style = MaterialTheme.typography.labelLarge,
-                            color = MidnightBg,
+                            color = colors.onPrimary,
                         )
                     }
                 }

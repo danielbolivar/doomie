@@ -157,7 +157,7 @@ class GitHubReleaseUpdater(
 
     companion object {
         const val DEFAULT_REPO_OWNER = "danielbolivar"
-        const val DEFAULT_REPO_NAME = "hermes-android"
+        const val DEFAULT_REPO_NAME = "doomie"
 
         internal fun selectApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
             val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }

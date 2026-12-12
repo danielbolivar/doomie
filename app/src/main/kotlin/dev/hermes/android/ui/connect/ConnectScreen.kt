@@ -64,9 +64,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -79,24 +80,11 @@ import dev.hermes.android.data.ConnectProgressStep
 import dev.hermes.android.data.DiscoveredServer
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.ui.components.MidnightMintBuddy
-import dev.hermes.android.ui.theme.AmberApproval
-import dev.hermes.android.ui.theme.AmberBorder
-import dev.hermes.android.ui.theme.AmberSurface
 import dev.hermes.android.ui.theme.HermesMonoStyle
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightHairlineStrong
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintOnPrimary
-import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
-import dev.hermes.android.ui.theme.MintSoft
 import dev.hermes.android.ui.theme.MintTouch
+import dev.hermes.android.ui.theme.Tinta
 
 private enum class AuthSheetMode {
     CHOOSER,
@@ -131,6 +119,7 @@ fun ConnectScreen(
     onSeeChats: () -> Unit,
 ) {
     val view = LocalView.current
+    val colors = Tinta.colors
 
     var showManualSheet by remember { mutableStateOf(false) }
     var manualUrl by remember(settings.serverUrl) {
@@ -171,14 +160,24 @@ fun ConnectScreen(
         else -> BuddyMood.SLEEPING
     }
 
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = colors.surfaceElevated,
+        unfocusedContainerColor = colors.surfaceElevated,
+        focusedBorderColor = colors.hairlineStrong,
+        unfocusedBorderColor = Color.Transparent,
+        focusedTextColor = colors.ink,
+        unfocusedTextColor = colors.ink,
+        cursorColor = colors.primary,
+    )
+
     Scaffold(
-        containerColor = MidnightBg,
+        containerColor = colors.bg,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MidnightBg)
+                    .background(colors.bg)
                     .windowInsetsPadding(
                         WindowInsets.statusBars.union(
                             WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -186,7 +185,7 @@ fun ConnectScreen(
                     )
                     .testTag("top_app_bar")
                     .defaultMinSize(minHeight = 56.dp)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (canNavigateBack) {
@@ -200,7 +199,7 @@ fun ConnectScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
-                            tint = InkPrimary,
+                            tint = colors.ink,
                         )
                     }
                 } else {
@@ -218,12 +217,12 @@ fun ConnectScreen(
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             MidnightMintBuddy(
                 mood = heroMood,
-                size = 128.dp,
-                showDisc = true,
+                size = 112.dp,
+                showDisc = false,
                 contentDescription = "Buddy waiting for a Hermes server",
             )
 
@@ -231,17 +230,17 @@ fun ConnectScreen(
 
             Text(
                 text = "Connect your Hermes server",
-                style = MaterialTheme.typography.headlineLarge,
-                color = InkPrimary,
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.ink,
                 textAlign = TextAlign.Center,
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Text(
                 text = "Scan the QR code from your server. You only do this once.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = InkSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkMuted,
                 textAlign = TextAlign.Center,
             )
 
@@ -254,28 +253,28 @@ fun ConnectScreen(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(MintTouch.key)
+                    .height(MintTouch.std)
                     .testTag("scan_qr_button"),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MintPrimary,
-                    contentColor = MintOnPrimary,
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
                 ),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.QrCodeScanner,
                     contentDescription = null,
-                    tint = MintOnPrimary,
-                    modifier = Modifier.size(22.dp),
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(20.dp),
                 )
                 Spacer(modifier = Modifier.size(10.dp))
                 Text(
                     text = "Scan QR code",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelLarge,
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Button(
                 onClick = {
@@ -288,14 +287,14 @@ fun ConnectScreen(
                     .testTag("enter_address_button"),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MidnightSurfaceElevated,
-                    contentColor = InkPrimary,
+                    containerColor = colors.surface,
+                    contentColor = colors.ink,
                 ),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Edit,
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.size(10.dp))
                 Text(
@@ -310,27 +309,26 @@ fun ConnectScreen(
                 Text(
                     text = "On your network",
                     style = MaterialTheme.typography.labelMedium,
-                    color = InkMuted,
+                    color = colors.inkMuted,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp),
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     discoveredServers.forEach { server ->
                         val isTailscale = server.kindLabel.equals("Tailscale", ignoreCase = true)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 72.dp)
-                                .clip(RoundedCornerShape(MintShapes.lg))
-                                .background(MidnightSurface)
-                                .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.lg))
+                                .defaultMinSize(minHeight = 64.dp)
+                                .clip(RoundedCornerShape(MintShapes.md))
+                                .background(colors.surface)
                                 .clickable {
                                     MintHaptics.tap(view)
                                     onInspectServer(server.url)
@@ -339,34 +337,34 @@ fun ConnectScreen(
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MidnightSurfaceElevated),
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.surfaceElevated),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = if (isTailscale) Icons.Rounded.Dns else Icons.Rounded.Wifi,
                                     contentDescription = null,
-                                    tint = InkPrimary,
-                                    modifier = Modifier.size(22.dp),
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "${server.name} · ${server.kindLabel}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = InkPrimary,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "${server.host}:${server.port}",
                                     style = HermesMonoStyle,
-                                    color = InkMuted,
+                                    color = colors.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -374,7 +372,7 @@ fun ConnectScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                 contentDescription = null,
-                                tint = InkMuted,
+                                tint = colors.inkMuted,
                             )
                         }
                     }
@@ -382,54 +380,33 @@ fun ConnectScreen(
             }
 
             if (connectorAvailable || settings.serverUrl.isNotBlank()) {
-                Spacer(modifier = Modifier.height(26.dp))
-
-                Text(
-                    text = "Notifications",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = InkMuted,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 72.dp)
-                        .clip(RoundedCornerShape(MintShapes.lg))
-                        .background(MidnightSurface)
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.lg))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .clip(RoundedCornerShape(MintShapes.md))
+                        .background(colors.surface)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MidnightSurfaceElevated),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Notifications,
-                            contentDescription = null,
-                            tint = InkPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Notifications,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Private notifications",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.ink,
                         )
                         Text(
                             text = "Alerts with the app closed. End-to-end encrypted.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = InkMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
                         )
                     }
                     Switch(
@@ -439,11 +416,12 @@ fun ConnectScreen(
                             onTogglePrivateNotifications(enabled)
                         },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = MintOnPrimary,
-                            checkedTrackColor = MintPrimary,
-                            uncheckedThumbColor = InkPrimary,
-                            uncheckedTrackColor = MidnightSurfaceElevated,
-                            uncheckedBorderColor = MidnightHairlineStrong,
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primary,
+                            checkedBorderColor = Color.Transparent,
+                            uncheckedThumbColor = colors.inkSecondary,
+                            uncheckedTrackColor = colors.surfaceElevated,
+                            uncheckedBorderColor = colors.hairlineStrong,
                         ),
                     )
                 }
@@ -455,8 +433,8 @@ fun ConnectScreen(
     if (showManualSheet) {
         ModalBottomSheet(
             onDismissRequest = { showManualSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -465,27 +443,27 @@ fun ConnectScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
                     text = "Server address",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Address with port",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = InkSecondary,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkSecondary,
                     )
                     OutlinedTextField(
                         value = manualUrl,
                         onValueChange = { manualUrl = it },
                         placeholder = {
-                            Text("https://your-hermes-host:9120", style = HermesMonoStyle, color = InkMuted)
+                            Text("https://your-hermes-host:9120", style = HermesMonoStyle, color = colors.inkMuted)
                         },
                         singleLine = true,
-                        textStyle = HermesMonoStyle.copy(color = InkPrimary),
+                        textStyle = HermesMonoStyle.copy(color = colors.ink),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             autoCorrectEnabled = false,
@@ -494,21 +472,14 @@ fun ConnectScreen(
                             .fillMaxWidth()
                             .testTag("manual_server_url_field"),
                         shape = RoundedCornerShape(MintShapes.md),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MidnightBg,
-                            unfocusedContainerColor = MidnightBg,
-                            focusedBorderColor = MintPrimary,
-                            unfocusedBorderColor = MidnightHairlineStrong,
-                            focusedTextColor = InkPrimary,
-                            unfocusedTextColor = InkPrimary,
-                        ),
+                        colors = fieldColors,
                     )
                 }
                 if (!connectionTestStatus.isNullOrBlank()) {
                     Text(
                         text = connectionTestStatus,
                         style = MaterialTheme.typography.bodySmall,
-                        color = InkSecondary,
+                        color = colors.inkSecondary,
                     )
                 }
                 Button(
@@ -525,12 +496,12 @@ fun ConnectScreen(
                     enabled = manualUrl.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MintTouch.key)
+                        .height(MintTouch.std)
                         .testTag("manual_connect_button"),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MintPrimary,
-                        contentColor = MintOnPrimary,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                     ),
                 ) {
                     Text("Connect", style = MaterialTheme.typography.labelLarge)
@@ -546,8 +517,8 @@ fun ConnectScreen(
                 authTargetUrl = null
                 authSheetMode = AuthSheetMode.CHOOSER
             },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -557,25 +528,25 @@ fun ConnectScreen(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
                     .testTag("auth_providers_sheet"),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (authSheetMode) {
                     AuthSheetMode.CHOOSER -> {
                         Text(
                             text = "Choose how to sign in",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.ink,
                         )
                         Text(
                             text = "We only show the methods this server has turned on.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = InkSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
                         )
                         if (!connectionTestStatus.isNullOrBlank()) {
                             Text(
                                 text = connectionTestStatus,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = InkMuted,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
                             )
                         }
 
@@ -589,7 +560,7 @@ fun ConnectScreen(
                             p.name.lowercase() !in setOf("token", "session", "session_token", "bearer", "basic", "password")
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (authProviders.isEmpty() || tokenProvider != null) {
                                 AuthMethodButton(
                                     label = "Paste session token",
@@ -631,18 +602,18 @@ fun ConnectScreen(
                     AuthSheetMode.TOKEN -> {
                         Text(
                             text = "Session token",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.ink,
                         )
                         Text(
                             text = "Paste your gateway token or leave empty if authentication is disabled.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = InkSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
                         )
                         OutlinedTextField(
                             value = tokenInput,
                             onValueChange = { tokenInput = it },
-                            label = { Text("Session token", color = InkMuted) },
+                            label = { Text("Session token", color = colors.inkMuted) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(
@@ -653,14 +624,8 @@ fun ConnectScreen(
                                 .fillMaxWidth()
                                 .testTag("session_token_input"),
                             shape = RoundedCornerShape(MintShapes.md),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MidnightBg,
-                                unfocusedContainerColor = MidnightBg,
-                                focusedBorderColor = MintPrimary,
-                                unfocusedBorderColor = MidnightHairlineStrong,
-                                focusedTextColor = InkPrimary,
-                                unfocusedTextColor = InkPrimary,
-                            ),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                            colors = fieldColors,
                         )
                         Button(
                             onClick = {
@@ -674,11 +639,11 @@ fun ConnectScreen(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(MintTouch.key),
+                                .height(MintTouch.std),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MintPrimary,
-                                contentColor = MintOnPrimary,
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary,
                             ),
                         ) {
                             Text("Sign in", style = MaterialTheme.typography.labelLarge)
@@ -693,8 +658,8 @@ fun ConnectScreen(
                                 .height(MintTouch.std),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MidnightSurfaceElevated,
-                                contentColor = InkPrimary,
+                                containerColor = colors.surfaceElevated,
+                                contentColor = colors.ink,
                             ),
                         ) {
                             Text("Back", style = MaterialTheme.typography.labelLarge)
@@ -704,32 +669,26 @@ fun ConnectScreen(
                     AuthSheetMode.PASSWORD -> {
                         Text(
                             text = "Username and password",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.ink,
                         )
                         OutlinedTextField(
                             value = usernameInput,
                             onValueChange = { usernameInput = it },
-                            label = { Text("Username", color = InkMuted) },
+                            label = { Text("Username", color = colors.inkMuted) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("password_username_input"),
                             shape = RoundedCornerShape(MintShapes.md),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MidnightBg,
-                                unfocusedContainerColor = MidnightBg,
-                                focusedBorderColor = MintPrimary,
-                                unfocusedBorderColor = MidnightHairlineStrong,
-                                focusedTextColor = InkPrimary,
-                                unfocusedTextColor = InkPrimary,
-                            ),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                            colors = fieldColors,
                         )
                         OutlinedTextField(
                             value = passwordInput,
                             onValueChange = { passwordInput = it },
-                            label = { Text("Password", color = InkMuted) },
+                            label = { Text("Password", color = colors.inkMuted) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(
@@ -740,14 +699,8 @@ fun ConnectScreen(
                                 .fillMaxWidth()
                                 .testTag("password_secret_input"),
                             shape = RoundedCornerShape(MintShapes.md),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MidnightBg,
-                                unfocusedContainerColor = MidnightBg,
-                                focusedBorderColor = MintPrimary,
-                                unfocusedBorderColor = MidnightHairlineStrong,
-                                focusedTextColor = InkPrimary,
-                                unfocusedTextColor = InkPrimary,
-                            ),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                            colors = fieldColors,
                         )
                         Button(
                             onClick = {
@@ -763,11 +716,11 @@ fun ConnectScreen(
                             enabled = usernameInput.isNotBlank() && passwordInput.isNotBlank(),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(MintTouch.key),
+                                .height(MintTouch.std),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MintPrimary,
-                                contentColor = MintOnPrimary,
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary,
                             ),
                         ) {
                             Text("Sign in", style = MaterialTheme.typography.labelLarge)
@@ -782,8 +735,8 @@ fun ConnectScreen(
                                 .height(MintTouch.std),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MidnightSurfaceElevated,
-                                contentColor = InkPrimary,
+                                containerColor = colors.surfaceElevated,
+                                contentColor = colors.ink,
                             ),
                         ) {
                             Text("Back", style = MaterialTheme.typography.labelLarge)
@@ -805,8 +758,8 @@ fun ConnectScreen(
                     showConnectingSheet = false
                 }
             },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -816,7 +769,7 @@ fun ConnectScreen(
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 MidnightMintBuddy(
                     mood = when {
@@ -824,8 +777,8 @@ fun ConnectScreen(
                         hasError -> BuddyMood.WAITING_APPROVAL
                         else -> BuddyMood.THINKING
                     },
-                    size = 96.dp,
-                    showDisc = true,
+                    size = 88.dp,
+                    showDisc = false,
                 )
 
                 Text(
@@ -834,8 +787,8 @@ fun ConnectScreen(
                         hasError -> "Could not connect"
                         else -> "Connecting"
                     },
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
 
                 Column(
@@ -850,13 +803,13 @@ fun ConnectScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
                                     .background(
                                         when {
-                                            step.isDone -> MintSoft
-                                            !step.error.isNullOrBlank() -> AmberSurface
-                                            else -> MidnightSurfaceElevated
+                                            step.isDone -> colors.primary
+                                            !step.error.isNullOrBlank() -> colors.amberSurface
+                                            else -> colors.surfaceElevated
                                         },
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -865,13 +818,13 @@ fun ConnectScreen(
                                     step.isDone -> Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = MintPrimary,
-                                        modifier = Modifier.size(16.dp),
+                                        tint = colors.onPrimary,
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     step.isActive -> CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(13.dp),
                                         strokeWidth = 2.dp,
-                                        color = MintPrimary,
+                                        color = colors.ink,
                                     )
                                 }
                             }
@@ -879,13 +832,13 @@ fun ConnectScreen(
                                 Text(
                                     text = step.label,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = if (step.isDone) InkPrimary else InkMuted,
+                                    color = if (step.isDone) colors.ink else colors.inkMuted,
                                 )
                                 if (!step.error.isNullOrBlank()) {
                                     Text(
                                         text = step.error,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = AmberApproval,
+                                        color = colors.amber,
                                     )
                                 }
                             }
@@ -898,14 +851,14 @@ fun ConnectScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(MintShapes.md))
-                            .background(AmberSurface)
-                            .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.md))
+                            .background(colors.amberSurface)
+                            .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
                             .padding(14.dp),
                     ) {
                         Text(
                             text = connectionTestStatus,
                             style = MaterialTheme.typography.bodySmall,
-                            color = InkPrimary,
+                            color = colors.ink,
                         )
                     }
                 }
@@ -919,12 +872,12 @@ fun ConnectScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(MintTouch.key)
+                            .height(MintTouch.std)
                             .testTag("see_my_chats_button"),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MintPrimary,
-                            contentColor = MintOnPrimary,
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
                         ),
                     ) {
                         Text("See my chats", style = MaterialTheme.typography.labelLarge)
@@ -941,8 +894,8 @@ fun ConnectScreen(
                             .height(MintTouch.std),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
                         ),
                     ) {
                         Text(if (isConnectingFlow) "Cancel" else "Close", style = MaterialTheme.typography.labelLarge)
@@ -956,18 +909,19 @@ fun ConnectScreen(
 @Composable
 private fun AuthMethodButton(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
     Button(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(MintTouch.key),
+            .height(MintTouch.std),
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
-            containerColor = MidnightSurfaceElevated,
-            contentColor = InkPrimary,
+            containerColor = colors.surfaceElevated,
+            contentColor = colors.ink,
         ),
     ) {
         Row(
@@ -978,13 +932,13 @@ private fun AuthMethodButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MintPrimary,
-                modifier = Modifier.size(20.dp),
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(19.dp),
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = InkPrimary,
+                color = colors.ink,
             )
         }
     }

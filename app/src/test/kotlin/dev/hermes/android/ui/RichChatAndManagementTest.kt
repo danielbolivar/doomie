@@ -196,13 +196,18 @@ class RichChatAndManagementTest {
 
         composeRule.onNodeWithText("Demo Mode", substring = true, ignoreCase = true).assertDoesNotExist()
         composeRule.onNodeWithText("Doomie v", substring = true).assertExists()
+        composeRule.onNodeWithTag("theme_mode_system").assertExists()
+        composeRule.onNodeWithTag("theme_mode_dark").assertExists()
+        composeRule.onNodeWithTag("theme_mode_light").assertExists()
         composeRule.onAllNodesWithText("Private notifications").onFirst().assertExists()
         composeRule.onNodeWithTag("settings_private_notifications_switch").assertExists()
         composeRule.onNodeWithText("Phone capabilities").assertExists()
-        composeRule.onNodeWithTag("cap_alarms_switch").assertExists()
-        composeRule.onNodeWithTag("cap_timers_switch").assertExists()
-        composeRule.onNodeWithTag("cap_reminders_switch").assertExists()
-        composeRule.onNodeWithTag("cap_calendar_switch").assertExists()
+        composeRule.onNodeWithTag("settings_phone_capabilities_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cap_alarms_switch").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("cap_timers_switch").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("cap_reminders_switch").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("cap_calendar_switch").performScrollTo().assertExists()
     }
 
     @Test
@@ -245,7 +250,7 @@ class RichChatAndManagementTest {
         composeRule.onNodeWithText("Can't reach your server. Retrying…").assertExists()
         composeRule.onNodeWithTag("home_update_row").assertExists()
 
-        composeRule.onNodeWithText("Agents").performClick()
+        composeRule.onNodeWithTag("home_filter_agents").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home_update_row").assertDoesNotExist()
     }
@@ -383,17 +388,18 @@ class RichChatAndManagementTest {
         }
         composeRule.waitForIdle()
 
-        // Default collapsed: raw tool name is hidden, cute pill is visible
+        // Default collapsed: 1 quiet C1 summary line, details rail hidden
         composeRule.onNodeWithText("All set!").assertExists()
         composeRule.onNodeWithTag("agent_activity_toggle").assertExists()
-        composeRule.onNodeWithText("1 step").assertExists()
-        composeRule.onNodeWithText("terminal_exec").assertDoesNotExist()
+        composeRule.onNodeWithText("Used terminal_exec · 0.4 s").assertExists()
+        composeRule.onNodeWithTag("agent_activity_details").assertDoesNotExist()
 
-        // Tap dropdown pill -> reveals underlying tool call details
+        // Tap quiet line -> expands 1 single flat level showing reasoning & tool summary
         composeRule.onNodeWithTag("agent_activity_toggle").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("agent_activity_details").assertExists()
-        composeRule.onNodeWithText("terminal_exec").assertExists()
+        composeRule.onNodeWithText("git status").assertExists()
+        composeRule.onNodeWithText("Checking repository status first.").assertExists()
     }
 
     @Test

@@ -79,6 +79,13 @@ enum class SttEngineMode {
 }
 
 @Serializable
+enum class ThemeMode {
+    SYSTEM,
+    DARK,
+    LIGHT,
+}
+
+@Serializable
 enum class HomeItemKind {
     AGENT,
     GROUP,

@@ -40,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -50,19 +49,10 @@ import dev.hermes.android.core.updater.ApkInstallStatus
 import dev.hermes.android.core.updater.ApkInstaller
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateDownloadState
-import dev.hermes.android.ui.theme.AmberApproval
-import dev.hermes.android.ui.theme.AmberBorder
-import dev.hermes.android.ui.theme.AmberSurface
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintOnPrimary
-import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
+import dev.hermes.android.ui.theme.Tinta
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -76,6 +66,7 @@ fun UpdateBottomSheet(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val colors = Tinta.colors
     var canInstallPackages by remember {
         mutableStateOf(ApkInstaller.canRequestPackageInstalls(context))
     }
@@ -96,8 +87,8 @@ fun UpdateBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MidnightSurface,
-        contentColor = InkPrimary,
+        containerColor = colors.surface,
+        contentColor = colors.ink,
         shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
     ) {
         Column(
@@ -106,23 +97,23 @@ fun UpdateBottomSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             MidnightMintBuddy(
                 mood = BuddyMood.HAPPY,
-                size = 96.dp,
-                showDisc = true,
+                size = 88.dp,
+                showDisc = false,
             )
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = "Version ${release.versionTag} is ready",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                     textAlign = TextAlign.Center,
                 )
                 val sizePrefix = formatApkSize(release.apkSizeBytes)
@@ -132,8 +123,8 @@ fun UpdateBottomSheet(
                     } else {
                         "From GitHub Releases"
                     },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -141,26 +132,26 @@ fun UpdateBottomSheet(
             if (release.changelogNotes.isNotEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     release.changelogNotes.forEach { note ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = MintPrimary,
+                                tint = colors.inkSecondary,
                                 modifier = Modifier
                                     .padding(top = 2.dp)
-                                    .size(20.dp),
+                                    .size(18.dp),
                             )
                             Text(
                                 text = note,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = InkPrimary,
+                                color = colors.ink,
                             )
                         }
                     }
@@ -171,8 +162,8 @@ fun UpdateBottomSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(AmberSurface, RoundedCornerShape(MintShapes.md))
-                        .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.md))
+                        .background(colors.amberSurface, RoundedCornerShape(MintShapes.md))
+                        .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -180,26 +171,26 @@ fun UpdateBottomSheet(
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = AmberApproval,
-                        modifier = Modifier.size(22.dp),
+                        tint = colors.amber,
+                        modifier = Modifier.size(20.dp),
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Android needs one permission",
                             style = MaterialTheme.typography.titleSmall,
-                            color = InkPrimary,
+                            color = colors.ink,
                         )
                         Text(
                             text = "So the app can update itself. You only grant it once.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = InkSecondary,
+                            color = colors.inkSecondary,
                         )
                     }
                 }
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = {
@@ -208,11 +199,11 @@ fun UpdateBottomSheet(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(MintTouch.key),
+                            .height(MintTouch.std),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MintPrimary,
-                            contentColor = MintOnPrimary,
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
                         ),
                     ) {
                         Text("Open permission", style = MaterialTheme.typography.labelLarge)
@@ -231,7 +222,7 @@ fun UpdateBottomSheet(
                     UpdateDownloadState.Idle -> {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
                                 onClick = {
@@ -240,11 +231,11 @@ fun UpdateBottomSheet(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(MintTouch.key),
+                                    .height(MintTouch.std),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MintPrimary,
-                                    contentColor = MintOnPrimary,
+                                    containerColor = colors.primary,
+                                    contentColor = colors.onPrimary,
                                 ),
                             ) {
                                 Text("Update now", style = MaterialTheme.typography.labelLarge)
@@ -259,8 +250,8 @@ fun UpdateBottomSheet(
                         }
                         Text(
                             text = "We check the package signature before installing.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = InkMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -271,9 +262,9 @@ fun UpdateBottomSheet(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(MintTouch.key)
+                                .height(MintTouch.std)
                                 .clip(CircleShape)
-                                .background(MintPrimary),
+                                .background(colors.primary),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -286,13 +277,13 @@ fun UpdateBottomSheet(
                             Text(
                                 text = "Downloading · $percent%",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MintOnPrimary,
+                                color = colors.onPrimary,
                             )
                         }
                         Text(
                             text = "Downloading from GitHub Releases",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = InkMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -301,10 +292,10 @@ fun UpdateBottomSheet(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(MintTouch.key),
+                                .height(MintTouch.std),
                             shape = CircleShape,
-                            color = MintPrimary,
-                            contentColor = MintOnPrimary,
+                            color = colors.primary,
+                            contentColor = colors.onPrimary,
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -312,21 +303,21 @@ fun UpdateBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.2.dp,
-                                    color = MintOnPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.onPrimary,
                                 )
                                 Text(
                                     text = "Checking the package",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MintOnPrimary,
+                                    color = colors.onPrimary,
                                 )
                             }
                         }
                         Text(
                             text = "SHA-256 against the release's SHA256SUMS.txt",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = InkMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -343,21 +334,21 @@ fun UpdateBottomSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = MintPrimary,
-                                modifier = Modifier.size(18.dp),
+                                tint = colors.ink,
+                                modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = "Package verified · ${downloadState.verifiedSha256.take(12)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MintPrimary,
+                                color = colors.inkSecondary,
                             )
                         }
                         if (installFailure != null) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(AmberSurface, RoundedCornerShape(MintShapes.md))
-                                    .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.md))
+                                    .background(colors.amberSurface, RoundedCornerShape(MintShapes.md))
+                                    .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
                                     .padding(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -365,19 +356,19 @@ fun UpdateBottomSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
                                     contentDescription = null,
-                                    tint = AmberApproval,
+                                    tint = colors.amber,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
                                     text = installFailure,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = InkPrimary,
+                                    color = colors.ink,
                                 )
                             }
                         }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
                                 onClick = {
@@ -398,13 +389,13 @@ fun UpdateBottomSheet(
                                 enabled = !isBusyInstalling,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(MintTouch.key),
+                                    .height(MintTouch.std),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MintPrimary,
-                                    contentColor = MintOnPrimary,
-                                    disabledContainerColor = MintPrimary,
-                                    disabledContentColor = MintOnPrimary,
+                                    containerColor = colors.primary,
+                                    contentColor = colors.onPrimary,
+                                    disabledContainerColor = colors.primary,
+                                    disabledContentColor = colors.onPrimary,
                                 ),
                             ) {
                                 if (isBusyInstalling) {
@@ -413,9 +404,9 @@ fun UpdateBottomSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.2.dp,
-                                            color = MintOnPrimary,
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.onPrimary,
                                         )
                                         Text(
                                             text = if (installStatus is ApkInstallStatus.AwaitingUserConfirmation) {
@@ -452,8 +443,8 @@ fun UpdateBottomSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(AmberSurface, RoundedCornerShape(MintShapes.md))
-                                .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.md))
+                                .background(colors.amberSurface, RoundedCornerShape(MintShapes.md))
+                                .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
                                 .padding(14.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -461,18 +452,18 @@ fun UpdateBottomSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
                                 contentDescription = null,
-                                tint = AmberApproval,
-                                modifier = Modifier.size(20.dp),
+                                tint = colors.amber,
+                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = downloadState.reason,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = InkPrimary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.ink,
                             )
                         }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
                                 onClick = {
@@ -481,11 +472,11 @@ fun UpdateBottomSheet(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(MintTouch.key),
+                                    .height(MintTouch.std),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MintPrimary,
-                                    contentColor = MintOnPrimary,
+                                    containerColor = colors.primary,
+                                    contentColor = colors.onPrimary,
                                 ),
                             ) {
                                 Text("Try again", style = MaterialTheme.typography.labelLarge)
@@ -510,21 +501,22 @@ private fun SecondarySheetButton(
     label: String,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
     Button(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(MintTouch.key),
+            .height(MintTouch.std),
         shape = CircleShape,
         contentPadding = PaddingValues(horizontal = 22.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = MidnightSurfaceElevated,
-            contentColor = InkPrimary,
+            containerColor = colors.surfaceElevated,
+            contentColor = colors.ink,
         ),
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelLarge,
         )
     }
 }

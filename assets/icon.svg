@@ -1,21 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <clipPath id="doomieBodyClip">
-      <path d="M54,39 C68.8,39 76,46.6 76,60 C76,72.8 67.4,81.4 54,81.4 C40.6,81.4 32,72.8 32,60 C32,46.6 39.2,39 54,39 Z"/>
-    </clipPath>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="#0E1117"/>
+  <rect width="64" height="64" rx="16" fill="#F7F7F5"/>
   <g transform="translate(32,32) scale(0.8889) translate(-54,-54)">
-    <ellipse cx="31" cy="58.5" rx="4.9" ry="8" transform="rotate(-10 31 58.5)" fill="#298262"/>
-    <ellipse cx="77" cy="58.5" rx="4.9" ry="8" transform="rotate(10 77 58.5)" fill="#298262"/>
-    <line x1="54" y1="40.5" x2="54" y2="32.5" stroke="#298262" stroke-width="2.9" stroke-linecap="round"/>
-    <circle cx="54" cy="30.5" r="3.4" fill="#C9F7E7"/>
-    <path d="M54,39 C68.8,39 76,46.6 76,60 C76,72.8 67.4,81.4 54,81.4 C40.6,81.4 32,72.8 32,60 C32,46.6 39.2,39 54,39 Z" fill="#46DCA8"/>
-    <ellipse cx="54" cy="84" rx="27" ry="12" fill="#33AF84" clip-path="url(#doomieBodyClip)"/>
-    <rect x="35.4" y="48.4" width="37.2" height="23.6" rx="11.8" fill="#171B24"/>
-    <rect x="36.6" y="49.6" width="34.8" height="21.2" rx="10.6" fill="#0E1117"/>
-    <rect x="44.3" y="55" width="5" height="8.2" rx="2.5" fill="#F4FFFB"/>
-    <rect x="58.7" y="55" width="5" height="8.2" rx="2.5" fill="#F4FFFB"/>
-    <path d="M50.8,65.8 Q54,68.4 57.2,65.8" fill="none" stroke="#46DCA8" stroke-width="2" stroke-linecap="round"/>
+    <ellipse cx="31" cy="58.5" rx="4.9" ry="8" transform="rotate(-10 31 58.5)" fill="#3F3F46"/>
+    <ellipse cx="77" cy="58.5" rx="4.9" ry="8" transform="rotate(10 77 58.5)" fill="#3F3F46"/>
+    <line x1="54" y1="40.5" x2="54" y2="32" stroke="#3F3F46" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="54" cy="29.2" r="3.6" fill="#09090B"/>
+    <path d="M54,39 C68.8,39 76,46.6 76,60 C76,72.8 67.4,81.4 54,81.4 C40.6,81.4 32,72.8 32,60 C32,46.6 39.2,39 54,39 Z" fill="#09090B"/>
+    <rect x="36.4" y="49.4" width="35.2" height="21.6" rx="10.8" fill="#F7F7F5"/>
+    <rect x="44.2" y="55" width="5" height="8.2" rx="2.5" fill="#09090B"/>
+    <rect x="58.8" y="55" width="5" height="8.2" rx="2.5" fill="#09090B"/>
+    <path d="M50.6,65.5 Q54,68.4 57.4,65.5" fill="none" stroke="#09090B" stroke-width="2.1" stroke-linecap="round"/>
   </g>
 </svg>

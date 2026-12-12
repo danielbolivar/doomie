@@ -8,7 +8,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,9 +19,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,12 +31,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -51,24 +52,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
@@ -104,7 +102,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -120,6 +122,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import dev.hermes.android.audio.VoiceEngineState
 import dev.hermes.android.audio.VoicePhase
@@ -148,34 +152,20 @@ import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.rememberCoilImageModel
-import dev.hermes.android.ui.theme.AmberApproval
-import dev.hermes.android.ui.theme.AmberBorder
-import dev.hermes.android.ui.theme.AmberSurface
-import dev.hermes.android.ui.theme.HermesMonoFamily
 import dev.hermes.android.ui.theme.HermesMonoStyle
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
 import dev.hermes.android.ui.theme.LocalReducedMotion
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightHairlineStrong
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintOnPrimary
 import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
-import dev.hermes.android.ui.theme.MintSoft
 import dev.hermes.android.ui.theme.MintTouch
-import dev.hermes.android.ui.theme.UserBubble
+import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.tactilePress
 import kotlinx.coroutines.Dispatchers
-import kotlin.math.PI
-import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -216,6 +206,7 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val colors = Tinta.colors
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     val trackedMentions = remember(session.id) { mutableStateListOf<String>() }
@@ -324,13 +315,19 @@ fun ChatScreen(
             BuddyMood.WAITING_APPROVAL
         else -> session.activeMood
     }
+    val isHeaderWorking = effectiveMood == BuddyMood.THINKING ||
+        effectiveMood == BuddyMood.USING_TOOL ||
+        effectiveMood == BuddyMood.SPEAKING ||
+        session.isStreaming ||
+        !session.activeToolLabel.isNullOrBlank()
+
     val statusText = when {
         session.pendingApproval != null || session.pendingClarify != null || session.pendingSensitivePrompt != null ->
             "Needs your OK"
-        effectiveMood == BuddyMood.THINKING ||
-            effectiveMood == BuddyMood.USING_TOOL ||
-            !session.activeToolLabel.isNullOrBlank() -> "Thinking…"
-        effectiveMood == BuddyMood.SPEAKING -> "Replying…"
+        !session.activeToolLabel.isNullOrBlank() -> "Using ${session.activeToolLabel}…"
+        effectiveMood == BuddyMood.SPEAKING -> "Writing…"
+        effectiveMood == BuddyMood.THINKING || effectiveMood == BuddyMood.USING_TOOL || session.isStreaming ->
+            "Thinking…"
         session.kind == HomeItemKind.GROUP && session.groupMembers.isNotEmpty() ->
             session.groupMembers.joinToString(", ") { it.displayName }
         else -> session.subtitle.ifBlank { "Ready" }
@@ -366,13 +363,13 @@ fun ChatScreen(
     }
 
     Scaffold(
-        containerColor = MidnightBg,
+        containerColor = colors.bg,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MidnightBg)
+                    .background(colors.bg)
                     .windowInsetsPadding(
                         WindowInsets.statusBars.union(
                             WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -383,21 +380,26 @@ fun ChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 64.dp)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .defaultMinSize(minHeight = 56.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val backInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
                             onBack()
                         },
-                        modifier = Modifier.size(MintTouch.icon),
+                        interactionSource = backInteraction,
+                        modifier = Modifier
+                            .size(MintTouch.icon)
+                            .tactilePress(backInteraction, 0.90f),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
-                            tint = InkPrimary,
+                            tint = colors.ink,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
 
@@ -423,12 +425,12 @@ fun ChatScreen(
                         when (session.kind) {
                             HomeItemKind.AGENT -> AgentAvatar(
                                 mood = effectiveMood,
-                                size = 46.dp,
+                                size = 38.dp,
                                 accentColor = agentAccent,
                                 avatarDataUrl = activeAgent?.avatarDataUrl,
                                 buddyShape = activeAgentShape,
                                 animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                showDisc = true,
+                                showDisc = false,
                             )
                             HomeItemKind.GROUP -> {
                                 val firstMember = session.groupMembers.getOrNull(0)
@@ -438,7 +440,7 @@ fun ChatScreen(
                                 GroupDuoBuddy(
                                     primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
                                     secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
-                                    size = 46.dp,
+                                    size = 38.dp,
                                     primaryMood = firstMember?.mood ?: effectiveMood,
                                     secondaryMood = secondMember?.mood ?: BuddyMood.IDLE,
                                     primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
@@ -448,7 +450,7 @@ fun ChatScreen(
                             }
                             HomeItemKind.PROJECT -> ProjectBuddyBadge(
                                 accentColor = agentAccent,
-                                size = 46.dp,
+                                size = 38.dp,
                                 mood = effectiveMood,
                                 buddyShape = activeAgentShape,
                                 animationSeed = session.projectId ?: session.targetId,
@@ -461,80 +463,86 @@ fun ChatScreen(
                             Text(
                                 text = session.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = InkPrimary,
+                                color = colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
+                            AnimatedHeaderStatusText(
                                 text = statusText,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (effectiveMood == BuddyMood.WAITING_APPROVAL) AmberApproval else InkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.semantics {
-                                    liveRegion = LiveRegionMode.Polite
-                                },
+                                isAnimating = isHeaderWorking && effectiveMood != BuddyMood.WAITING_APPROVAL,
+                                isAmber = effectiveMood == BuddyMood.WAITING_APPROVAL,
                             )
                         }
                     }
 
                     if (session.kind == HomeItemKind.AGENT) {
+                        val historyInteraction = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = {
                                 MintHaptics.tap(view)
                                 onLoadAgentSessions()
                                 showSessionsSheet = true
                             },
+                            interactionSource = historyInteraction,
                             modifier = Modifier
                                 .size(MintTouch.icon)
+                                .tactilePress(historyInteraction, 0.90f)
                                 .testTag("session_history_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.History,
                                 contentDescription = "Conversation history",
-                                tint = InkPrimary,
+                                tint = colors.ink,
+                                modifier = Modifier.size(21.dp),
                             )
                         }
                     }
 
+                    val newChatInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
                             onNewSession()
                         },
+                        interactionSource = newChatInteraction,
                         modifier = Modifier
                             .size(MintTouch.icon)
+                            .tactilePress(newChatInteraction, 0.90f)
                             .testTag("new_session_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.EditNote,
                             contentDescription = "New conversation",
-                            tint = InkPrimary,
+                            tint = colors.ink,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
 
                     if (session.kind == HomeItemKind.GROUP) {
+                        val groupInteraction = remember { MutableInteractionSource() }
                         IconButton(
                             onClick = {
                                 MintHaptics.tap(view)
                                 showGroupManageSheet = true
                             },
+                            interactionSource = groupInteraction,
                             modifier = Modifier
                                 .size(MintTouch.icon)
+                                .tactilePress(groupInteraction, 0.90f)
                                 .testTag("group_manage_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Group,
                                 contentDescription = "Manage group",
-                                tint = InkPrimary,
+                                tint = colors.ink,
+                                modifier = Modifier.size(21.dp),
                             )
                         }
                     }
                 }
 
-                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
+                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
 
-                // Group participant roster strip
                 if (session.kind == HomeItemKind.GROUP && session.groupMembers.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -558,7 +566,7 @@ fun ChatScreen(
                             )
                         }
                     }
-                    HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
+                    HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
                 }
             }
         },
@@ -566,7 +574,7 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MidnightBg)
+                    .background(colors.bg)
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
@@ -576,14 +584,13 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(MintShapes.lg))
-                            .background(MidnightSurface)
-                            .border(1.dp, MidnightHairlineStrong, RoundedCornerShape(MintShapes.lg))
+                            .clip(RoundedCornerShape(MintShapes.md))
+                            .background(colors.surface)
                             .testTag("mention_picker"),
                     ) {
                         matchingMentionMembers.forEachIndexed { idx, member ->
                             if (idx > 0) {
-                                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
+                                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
                             }
                             val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
                             Row(
@@ -608,12 +615,12 @@ fun ChatScreen(
                                 Text(
                                     text = member.displayName,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = InkPrimary,
+                                    color = colors.ink,
                                 )
                                 Text(
                                     text = "@${member.agentId}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = InkMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
                                 )
                             }
                         }
@@ -641,109 +648,78 @@ fun ChatScreen(
                     }
                 }
 
-                // Tonal Stop control while streaming (ZERO red/coral)
-                if (session.isStreaming) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .height(44.dp)
-                                .clip(CircleShape)
-                                .background(MidnightSurfaceElevated)
-                                .border(1.dp, MidnightHairline, CircleShape)
-                                .clickable {
-                                    MintHaptics.reject(view)
-                                    onStop()
-                                }
-                                .padding(horizontal = 18.dp)
-                                .testTag("stop_streaming_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "Stop",
-                                tint = InkPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Stop",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = InkPrimary,
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
-
-                Row(
+                // Unified Single-Pill Composer (C1 — inline Stop replaces Mic/Send while streaming)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     if (isDictating) {
                         val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
-                        Box(
-                            modifier = Modifier
-                                .size(MintTouch.std)
-                                .clip(CircleShape)
-                                .background(MidnightSurfaceElevated)
-                                .clickable {
-                                    MintHaptics.reject(view)
-                                    isDictating = false
-                                    dictationSeconds = 0
-                                    onCancelDictation()
-                                }
-                                .testTag("dictation_cancel_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cancel dictation",
-                                tint = InkPrimary,
-                            )
-                        }
-
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = MintTouch.std)
-                                .clip(RoundedCornerShape(MintShapes.xl))
-                                .background(MidnightSurface)
-                                .border(1.dp, MintPrimary, RoundedCornerShape(MintShapes.xl))
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(colors.surface)
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
                                 .testTag("dictation_status_bar"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            val cancelInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .tactilePress(cancelInteraction, 0.90f)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceElevated)
+                                    .clickable(interactionSource = cancelInteraction, indication = null) {
+                                        MintHaptics.reject(view)
+                                        isDictating = false
+                                        dictationSeconds = 0
+                                        onCancelDictation()
+                                    }
+                                    .testTag("dictation_cancel_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cancel dictation",
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+
                             val mins = dictationSeconds / 60
                             val secs = dictationSeconds % 60
                             val timerLabel = String.format("%d:%02d", mins, secs)
                             if (isTranscribing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MintPrimary,
-                                )
-                                Text(
-                                    text = "Transcribing…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = InkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.ink,
+                                    )
+                                    Text(
+                                        text = "Transcribing…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             } else {
                                 AudioWaveformBar(
                                     amplitudes = voiceState.amplitudeBars,
-                                    barCount = 24,
-                                    height = 26.dp,
+                                    barCount = 26,
+                                    barColor = colors.ink,
+                                    inactiveColor = colors.inkMuted.copy(alpha = 0.34f),
+                                    height = 32.dp,
                                     isActive = true,
                                     modifier = Modifier
                                         .weight(1f)
@@ -751,161 +727,225 @@ fun ChatScreen(
                                 )
                                 Text(
                                     text = timerLabel,
-                                    style = HermesMonoStyle,
-                                    color = InkSecondary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
                                     maxLines = 1,
                                 )
                             }
-                        }
 
-                        Box(
-                            modifier = Modifier
-                                .size(MintTouch.std)
-                                .clip(CircleShape)
-                                .background(MintPrimary)
-                                .clickable(enabled = !isTranscribing) {
-                                    MintHaptics.confirm(view)
-                                    onFinishDictation { transcript ->
-                                        val cleanTranscript = transcript.trim()
-                                        if (cleanTranscript.isNotEmpty()) {
-                                            draft = if (draft.isBlank()) {
-                                                cleanTranscript
-                                            } else {
-                                                "${draft.trimEnd()} $cleanTranscript"
+                            val doneInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .tactilePress(doneInteraction, 0.90f)
+                                    .clip(CircleShape)
+                                    .background(colors.primary)
+                                    .clickable(
+                                        enabled = !isTranscribing,
+                                        interactionSource = doneInteraction,
+                                        indication = null,
+                                    ) {
+                                        MintHaptics.confirm(view)
+                                        onFinishDictation { transcript ->
+                                            val cleanTranscript = transcript.trim()
+                                            if (cleanTranscript.isNotEmpty()) {
+                                                draft = if (draft.isBlank()) {
+                                                    cleanTranscript
+                                                } else {
+                                                    "${draft.trimEnd()} $cleanTranscript"
+                                                }
                                             }
+                                            isDictating = false
+                                            dictationSeconds = 0
                                         }
-                                        isDictating = false
-                                        dictationSeconds = 0
                                     }
-                                }
-                                .testTag("dictation_done_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Finish dictation",
-                                tint = MintOnPrimary,
-                            )
+                                    .testTag("dictation_done_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Finish dictation",
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     } else {
-                        // Attach (+) button (56.dp)
-                        Box(
-                            modifier = Modifier
-                                .size(MintTouch.std)
-                                .clip(CircleShape)
-                                .background(MidnightSurfaceElevated)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    showAttachSheet = true
-                                }
-                                .testTag("attach_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Attach a photo or file",
-                                tint = InkPrimary,
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            placeholder = {
-                                Text(
-                                    text = "Message ${session.title}",
-                                    color = InkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            maxLines = 4,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = MintTouch.std)
-                                .testTag("chat_composer_input"),
-                            shape = RoundedCornerShape(MintShapes.xl),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MidnightSurface,
-                                unfocusedContainerColor = MidnightSurface,
-                                focusedBorderColor = MidnightHairlineStrong,
-                                unfocusedBorderColor = MidnightHairline,
-                                focusedTextColor = InkPrimary,
-                                unfocusedTextColor = InkPrimary,
-                            ),
-                        )
-
                         val hasText = draft.isNotBlank()
                         val hasContent = hasText || session.stagedAttachments.isNotEmpty()
-                        if (session.isStreaming && hasText) {
-                            Button(
-                                onClick = {
-                                    MintHaptics.tick(view)
-                                    onSteer(draft)
-                                    draft = ""
-                                    trackedMentions.clear()
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MintPrimary,
-                                    contentColor = MintOnPrimary,
-                                ),
-                                modifier = Modifier
-                                    .height(MintTouch.std)
-                                    .testTag("steer_button"),
-                            ) {
-                                Text("Steer", style = MaterialTheme.typography.labelLarge)
-                            }
-                        } else if (hasContent) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(colors.surface)
+                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val attachInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
-                                    .size(MintTouch.std)
+                                    .size(40.dp)
+                                    .tactilePress(attachInteraction, 0.90f)
                                     .clip(CircleShape)
-                                    .background(MintPrimary)
-                                    .clickable {
+                                    .clickable(interactionSource = attachInteraction, indication = null) {
                                         MintHaptics.tap(view)
-                                        val resolvedMentions = resolveGroupMentions(draft, session.groupMembers)
-                                        onSendMessage(draft, resolvedMentions)
-                                        draft = ""
-                                        trackedMentions.clear()
+                                        showAttachSheet = true
                                     }
-                                    .testTag("send_button"),
+                                    .testTag("attach_button"),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send",
-                                    tint = MintOnPrimary,
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Attach a photo or file",
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
-                        } else {
+
                             Box(
                                 modifier = Modifier
-                                    .size(MintTouch.std)
-                                    .clip(CircleShape)
-                                    .background(MidnightSurfaceElevated)
-                                    .clickable {
-                                        MintHaptics.tap(view)
-                                        val hasMic = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasMic) {
-                                            isDictating = true
-                                            dictationSeconds = 0
-                                            onStartDictation()
-                                        } else {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                    }
-                                    .testTag("composer_mic_button"),
-                                contentAlignment = Alignment.Center,
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                                contentAlignment = Alignment.CenterStart,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Mic,
-                                    contentDescription = "Dictate message",
-                                    tint = InkPrimary,
+                                if (draft.isEmpty()) {
+                                    Text(
+                                        text = if (session.isStreaming) "Steer or wait…" else "Message ${session.title}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = draft,
+                                    onValueChange = { draft = it },
+                                    maxLines = 4,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = colors.ink,
+                                        fontSize = 15.sp,
+                                        lineHeight = 21.sp,
+                                    ),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("chat_composer_input"),
                                 )
+                            }
+
+                            when {
+                                session.isStreaming && hasText -> {
+                                    val steerInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .tactilePress(steerInteraction, 0.92f)
+                                            .clip(CircleShape)
+                                            .background(colors.primary)
+                                            .clickable(interactionSource = steerInteraction, indication = null) {
+                                                MintHaptics.tick(view)
+                                                onSteer(draft)
+                                                draft = ""
+                                                trackedMentions.clear()
+                                            }
+                                            .padding(horizontal = 14.dp)
+                                            .testTag("steer_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Steer",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.onPrimary,
+                                        )
+                                    }
+                                }
+
+                                session.isStreaming -> {
+                                    val stopInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .tactilePress(stopInteraction, 0.90f)
+                                            .clip(CircleShape)
+                                            .background(colors.primary)
+                                            .clickable(interactionSource = stopInteraction, indication = null) {
+                                                MintHaptics.reject(view)
+                                                onStop()
+                                            }
+                                            .testTag("stop_streaming_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Stop,
+                                            contentDescription = "Stop",
+                                            tint = colors.onPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+
+                                hasContent -> {
+                                    val sendInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .tactilePress(sendInteraction, 0.90f)
+                                            .clip(CircleShape)
+                                            .background(colors.primary)
+                                            .clickable(interactionSource = sendInteraction, indication = null) {
+                                                MintHaptics.tap(view)
+                                                val resolvedMentions = resolveGroupMentions(draft, session.groupMembers)
+                                                onSendMessage(draft, resolvedMentions)
+                                                draft = ""
+                                                trackedMentions.clear()
+                                            }
+                                            .testTag("send_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                                            contentDescription = "Send",
+                                            tint = colors.onPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+
+                                else -> {
+                                    val micInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .tactilePress(micInteraction, 0.90f)
+                                            .clip(CircleShape)
+                                            .clickable(interactionSource = micInteraction, indication = null) {
+                                                MintHaptics.tap(view)
+                                                val hasMic = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO,
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (hasMic) {
+                                                    isDictating = true
+                                                    dictationSeconds = 0
+                                                    onStartDictation()
+                                                } else {
+                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            }
+                                            .testTag("composer_mic_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Mic,
+                                            contentDescription = "Dictate message",
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -933,12 +973,12 @@ fun ChatScreen(
                         when (session.kind) {
                             HomeItemKind.AGENT -> AgentAvatar(
                                 mood = BuddyMood.IDLE,
-                                size = 128.dp,
+                                size = 112.dp,
                                 accentColor = agentAccent,
                                 avatarDataUrl = activeAgent?.avatarDataUrl,
                                 buddyShape = activeAgentShape,
                                 animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                showDisc = true,
+                                showDisc = false,
                             )
                             HomeItemKind.GROUP -> {
                                 val firstMember = session.groupMembers.getOrNull(0)
@@ -948,7 +988,7 @@ fun ChatScreen(
                                 GroupDuoBuddy(
                                     primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF46DCA8),
                                     secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
-                                    size = 112.dp,
+                                    size = 104.dp,
                                     primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
                                     secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
                                     animationSeed = session.groupId ?: session.targetId,
@@ -956,21 +996,21 @@ fun ChatScreen(
                             }
                             HomeItemKind.PROJECT -> ProjectBuddyBadge(
                                 accentColor = agentAccent,
-                                size = 104.dp,
+                                size = 88.dp,
                                 buddyShape = activeAgentShape,
                                 animationSeed = session.projectId ?: session.targetId,
                             )
                         }
                         Text(
                             text = session.title,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = colors.ink,
                             textAlign = TextAlign.Center,
                         )
                         Text(
                             text = "Write a message, or tap the mic to record a voice note.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = InkSecondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkMuted,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -1024,6 +1064,7 @@ fun ChatScreen(
                     speakerShape = speakerShape,
                     speakerAvatarDataUrl = speakerAvatarDataUrl,
                     speakerAnimationSeed = speakerSeed,
+                    activeToolLabel = if (msg.isStreaming) session.activeToolLabel else null,
                 )
             }
 
@@ -1046,25 +1087,21 @@ fun ChatScreen(
                         ) {
                             AgentAvatar(
                                 mood = BuddyMood.THINKING,
-                                size = 28.dp,
+                                size = 24.dp,
                                 accentColor = agentAccent,
                                 avatarDataUrl = activeAgent?.avatarDataUrl,
                                 buddyShape = activeAgentShape,
                                 animationSeed = activeAgent?.id ?: session.agentProfileId,
+                                showDisc = false,
                             )
                             Text(
                                 text = session.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = InkSecondary,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.inkSecondary,
                             )
                         }
-                        CuteThinkingPill(
-                            label = "Thinking",
-                            accentColor = agentAccent,
-                            isAnimating = true,
-                            hasDetails = false,
-                            expanded = false,
-                            onClick = null,
+                        C1ThinkingInline(
+                            label = session.activeToolLabel?.let { "Using $it…" } ?: "Thinking…",
                         )
                     }
                 }
@@ -1138,8 +1175,8 @@ fun ChatScreen(
     if (showAttachSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAttachSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Row(
@@ -1206,8 +1243,9 @@ fun ChatScreen(
     if (showSessionsSheet && session.kind == HomeItemKind.AGENT) {
         ModalBottomSheet(
             onDismissRequest = { showSessionsSheet = false },
-            containerColor = MidnightSurfaceElevated,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
+            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
                 modifier = Modifier
@@ -1219,13 +1257,13 @@ fun ChatScreen(
                 Text(
                     text = "${session.title} · Conversations",
                     style = MaterialTheme.typography.titleMedium,
-                    color = InkPrimary,
+                    color = colors.ink,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Switch between the main Bot Chat and past threads from Telegram, routines, or Desktop.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = InkMuted,
+                    color = colors.inkMuted,
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -1237,16 +1275,16 @@ fun ChatScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            color = MintPrimary,
-                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp),
+                            color = colors.ink,
+                            strokeWidth = 2.dp,
                         )
                     }
                 } else if (agentSessions.isEmpty()) {
                     Text(
                         text = "No saved sessions yet.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = InkMuted,
+                        color = colors.inkMuted,
                         modifier = Modifier.padding(vertical = 20.dp),
                     )
                 } else {
@@ -1265,14 +1303,9 @@ fun ChatScreen(
                             }
                             Surface(
                                 shape = RoundedCornerShape(MintShapes.md),
-                                color = if (isSelected) MintSoft else MidnightSurface,
+                                color = if (isSelected) colors.surface3 else colors.surfaceElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isSelected) MintPrimary else MidnightHairline,
-                                        shape = RoundedCornerShape(MintShapes.md),
-                                    )
                                     .clip(RoundedCornerShape(MintShapes.md))
                                     .clickable {
                                         MintHaptics.tap(view)
@@ -1292,9 +1325,10 @@ fun ChatScreen(
                                     ) {
                                         Text(
                                             text = summary.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = InkPrimary,
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = colors.ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
@@ -1304,25 +1338,25 @@ fun ChatScreen(
                                             Text(
                                                 text = summary.lastActiveLabel,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = InkMuted,
+                                                color = colors.inkMuted,
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(3.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Text(
                                             text = sourceBadge,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (summary.isCanonical) MintPrimary else InkSecondary,
+                                            color = if (summary.isCanonical) colors.ink else colors.inkMuted,
                                         )
                                         if (summary.messageCount > 0) {
                                             Text(
                                                 text = "· ${summary.messageCount} msgs",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = InkMuted,
+                                                color = colors.inkMuted,
                                             )
                                         }
                                     }
@@ -1331,7 +1365,7 @@ fun ChatScreen(
                                         Text(
                                             text = summary.preview,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = InkSecondary,
+                                            color = colors.inkSecondary,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -1357,8 +1391,8 @@ fun ChatScreen(
 
         ModalBottomSheet(
             onDismissRequest = { showGroupManageSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -1368,12 +1402,12 @@ fun ChatScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = "Manage group",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
 
                 Row(
@@ -1384,17 +1418,19 @@ fun ChatScreen(
                     OutlinedTextField(
                         value = renameDraft,
                         onValueChange = { renameDraft = it },
-                        label = { Text("Group name", color = InkMuted) },
+                        label = { Text("Group name", color = colors.inkMuted) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(MintShapes.md),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MidnightBg,
-                            unfocusedContainerColor = MidnightBg,
-                            focusedBorderColor = MintPrimary,
-                            unfocusedBorderColor = MidnightHairlineStrong,
-                            focusedTextColor = InkPrimary,
-                            unfocusedTextColor = InkPrimary,
+                            focusedContainerColor = colors.surfaceElevated,
+                            unfocusedContainerColor = colors.surfaceElevated,
+                            focusedBorderColor = colors.hairlineStrong,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedTextColor = colors.ink,
+                            unfocusedTextColor = colors.ink,
+                            cursorColor = colors.primary,
                         ),
                     )
                     Button(
@@ -1406,8 +1442,8 @@ fun ChatScreen(
                         modifier = Modifier.height(MintTouch.std),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MintPrimary,
-                            contentColor = MintOnPrimary,
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
                         ),
                     ) {
                         Text("Save", style = MaterialTheme.typography.labelLarge)
@@ -1417,8 +1453,8 @@ fun ChatScreen(
                 if (allAgents.isNotEmpty()) {
                     Text(
                         text = "Members",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = InkSecondary,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkSecondary,
                     )
                     Row(
                         modifier = Modifier
@@ -1430,28 +1466,23 @@ fun ChatScreen(
                             val picked = ag.id in selectedMemberIds
                             Surface(
                                 shape = CircleShape,
-                                color = if (picked) MintSoft else MidnightSurfaceElevated,
+                                color = if (picked) colors.primary else colors.surfaceElevated,
                                 modifier = Modifier
-                                    .height(MintTouch.chip)
+                                    .height(40.dp)
                                     .clip(CircleShape)
-                                    .border(
-                                        1.dp,
-                                        if (picked) MintPrimary else MidnightHairline,
-                                        CircleShape,
-                                    )
                                     .clickable {
                                         MintHaptics.tap(view)
                                         if (picked) selectedMemberIds.remove(ag.id) else selectedMemberIds.add(ag.id)
                                     },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     AgentAvatar(
                                         mood = ag.mood,
-                                        size = 24.dp,
+                                        size = 22.dp,
                                         accentColor = Color(ag.accentHex),
                                         avatarDataUrl = ag.avatarDataUrl,
                                         buddyShape = ag.buddyShape,
@@ -1459,8 +1490,8 @@ fun ChatScreen(
                                     )
                                     Text(
                                         text = ag.displayName,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (picked) MintPrimary else InkPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (picked) colors.onPrimary else colors.ink,
                                     )
                                 }
                             }
@@ -1478,20 +1509,20 @@ fun ChatScreen(
                             .height(MintTouch.std),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
                         ),
                     ) {
                         Text("Update members", style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
-                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
+                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
 
                 Text(
                     text = "Turn controls",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = InkSecondary,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.inkSecondary,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1504,14 +1535,14 @@ fun ChatScreen(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(44.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
                         ),
                     ) {
-                        Text("Stop", style = MaterialTheme.typography.labelLarge)
+                        Text("Stop", style = MaterialTheme.typography.labelMedium)
                     }
                     Button(
                         onClick = {
@@ -1520,14 +1551,14 @@ fun ChatScreen(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(44.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
                         ),
                     ) {
-                        Text("Continue", style = MaterialTheme.typography.labelLarge)
+                        Text("Continue", style = MaterialTheme.typography.labelMedium)
                     }
                     Button(
                         onClick = {
@@ -1536,17 +1567,154 @@ fun ChatScreen(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(44.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
                         ),
                     ) {
-                        Text("Retry", style = MaterialTheme.typography.labelLarge)
+                        Text("Retry", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Animated shimmering top-bar status line under the agent's name so Thinking/Writing feels alive.
+ */
+@Composable
+private fun AnimatedHeaderStatusText(
+    text: String,
+    isAnimating: Boolean,
+    isAmber: Boolean,
+) {
+    val colors = Tinta.colors
+    val reducedMotion = LocalReducedMotion.current
+    if (!isAnimating || reducedMotion) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+            color = when {
+                isAmber -> colors.amber
+                isAnimating -> colors.inkSecondary
+                else -> colors.inkMuted
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        return
+    }
+
+    val transition = rememberInfiniteTransition(label = "header-status-shimmer")
+    val shimmerX by transition.animateFloat(
+        initialValue = -120f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1700, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "header-shimmer-x",
+    )
+    val brush = Brush.linearGradient(
+        colors = listOf(colors.inkMuted, colors.ink, colors.inkMuted),
+        start = Offset(shimmerX - 90f, 0f),
+        end = Offset(shimmerX + 90f, 0f),
+    )
+
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontSize = 12.5.sp,
+            brush = brush,
+        ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
+/**
+ * C1 Inline Thinking — directly on canvas (zero bordered pill box):
+ * 3 subtle monochrome fading dots + shimmering "Thinking…" text.
+ */
+@Composable
+private fun C1ThinkingInline(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    val reducedMotion = LocalReducedMotion.current
+    val dotPhase = if (reducedMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "c1-thinking-dots")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "c1-dot-phase",
+        )
+        value
+    }
+    val shimmerX = if (reducedMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "c1-thinking-shimmer")
+        val value by transition.animateFloat(
+            initialValue = -100f,
+            targetValue = 340f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1650, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "c1-shimmer-x",
+        )
+        value
+    }
+
+    Row(
+        modifier = modifier.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            repeat(3) { idx ->
+                val dist = abs(dotPhase - idx)
+                val alpha = if (reducedMotion) 0.55f else (1f - (dist.coerceAtMost(1.25f) / 1.25f) * 0.72f)
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(colors.inkSecondary.copy(alpha = alpha)),
+                )
+            }
+        }
+        if (reducedMotion) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkMuted,
+            )
+        } else {
+            val brush = Brush.linearGradient(
+                colors = listOf(colors.inkMuted, colors.ink, colors.inkMuted),
+                start = Offset(shimmerX - 80f, 0f),
+                end = Offset(shimmerX + 80f, 0f),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(brush = brush),
+            )
         }
     }
 }
@@ -1558,28 +1726,28 @@ private fun GroupRosterChip(
     buddyShape: BuddyShape = member.buddyShape,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
     val dotColor = when (member.mood) {
-        BuddyMood.WAITING_APPROVAL -> AmberApproval
-        BuddyMood.THINKING, BuddyMood.USING_TOOL, BuddyMood.SPEAKING, BuddyMood.LISTENING -> MintPrimary
-        else -> InkMuted
+        BuddyMood.WAITING_APPROVAL -> colors.amber
+        BuddyMood.THINKING, BuddyMood.USING_TOOL, BuddyMood.SPEAKING, BuddyMood.LISTENING -> colors.ink
+        else -> colors.inkMuted
     }
     Surface(
         shape = CircleShape,
-        color = MidnightSurfaceElevated,
+        color = colors.surface,
         modifier = Modifier
-            .height(36.dp)
+            .height(34.dp)
             .clip(CircleShape)
-            .border(1.dp, MidnightHairline, CircleShape)
             .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(start = 6.dp, end = 12.dp),
+            modifier = Modifier.padding(start = 6.dp, end = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             AgentAvatar(
                 mood = member.mood,
-                size = 24.dp,
+                size = 22.dp,
                 accentColor = Color(member.accentHex),
                 avatarDataUrl = avatarDataUrl,
                 buddyShape = buddyShape,
@@ -1587,12 +1755,12 @@ private fun GroupRosterChip(
             )
             Text(
                 text = member.displayName,
-                style = MaterialTheme.typography.labelMedium,
-                color = InkPrimary,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.ink,
             )
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(dotColor),
             )
@@ -1605,12 +1773,12 @@ private fun StagedAttachmentChip(
     attachment: ChatAttachment,
     onRemove: () -> Unit,
 ) {
+    val colors = Tinta.colors
     val shape = RoundedCornerShape(MintShapes.md)
     Row(
         modifier = Modifier
             .clip(shape)
-            .background(MidnightSurfaceElevated)
-            .border(1.dp, MidnightHairline, shape)
+            .background(colors.surface)
             .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1621,34 +1789,34 @@ private fun StagedAttachmentChip(
                 contentDescription = attachment.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .clip(RoundedCornerShape(8.dp)),
             )
         } else {
             Icon(
                 imageVector = Icons.Rounded.Description,
                 contentDescription = null,
-                tint = MintPrimary,
-                modifier = Modifier.size(20.dp),
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(18.dp),
             )
         }
         Text(
             text = attachment.name,
-            style = MaterialTheme.typography.labelMedium,
-            color = InkPrimary,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 140.dp),
         )
         IconButton(
             onClick = onRemove,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(22.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Remove ${attachment.name}",
-                tint = InkMuted,
-                modifier = Modifier.size(16.dp),
+                tint = colors.inkMuted,
+                modifier = Modifier.size(15.dp),
             )
         }
     }
@@ -1656,37 +1824,39 @@ private fun StagedAttachmentChip(
 
 @Composable
 private fun AttachIconButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
+    val interaction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
+            .tactilePress(interaction, 0.92f)
             .clip(RoundedCornerShape(MintShapes.md))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(58.dp)
+                .size(54.dp)
                 .clip(CircleShape)
-                .background(MidnightSurfaceElevated)
-                .border(1.dp, MidnightHairline, CircleShape),
+                .background(colors.surfaceElevated),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = MintPrimary,
-                modifier = Modifier.size(26.dp),
+                tint = colors.ink,
+                modifier = Modifier.size(24.dp),
             )
         }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = InkSecondary,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.inkSecondary,
             maxLines = 1,
         )
     }
@@ -1702,7 +1872,9 @@ private fun ChatMessageRow(
     speakerShape: BuddyShape = BuddyShape.CLASSIC,
     speakerAvatarDataUrl: String? = null,
     speakerAnimationSeed: String = "",
+    activeToolLabel: String? = null,
 ) {
+    val colors = Tinta.colors
     if (message.author == MessageAuthor.USER) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1711,16 +1883,16 @@ private fun ChatMessageRow(
             Column(
                 modifier = Modifier
                     .widthIn(max = 310.dp)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 24.dp, bottomEnd = 8.dp))
-                    .background(UserBubble)
-                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
+                    .background(colors.userBubble)
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (message.isSteer) {
                     Text(
                         text = "Steer",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = InkSecondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onUserBubble.copy(alpha = 0.72f),
                     )
                 }
                 if (message.attachments.isNotEmpty()) {
@@ -1730,7 +1902,7 @@ private fun ChatMessageRow(
                     Text(
                         text = message.text,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = InkPrimary,
+                        color = colors.onUserBubble,
                     )
                 }
             }
@@ -1751,17 +1923,18 @@ private fun ChatMessageRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AgentAvatar(
-                        mood = BuddyMood.IDLE,
-                        size = 28.dp,
+                        mood = if (message.isStreaming) BuddyMood.SPEAKING else BuddyMood.IDLE,
+                        size = 24.dp,
                         accentColor = speakerColor,
                         avatarDataUrl = speakerAvatarDataUrl,
                         buddyShape = speakerShape,
                         animationSeed = speakerAnimationSeed,
+                        showDisc = false,
                     )
                     Text(
                         text = speakerName,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = InkSecondary,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkSecondary,
                     )
                 }
             }
@@ -1770,28 +1943,28 @@ private fun ChatMessageRow(
                 val isDenied = message.resolvedApprovalSummary!!.startsWith("Denied", ignoreCase = true) ||
                     message.resolvedApprovalSummary!!.contains("said no", ignoreCase = true)
                 Row(
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
-                            .background(if (isDenied) MidnightSurfaceElevated else MintSoft),
+                            .background(colors.surfaceElevated),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = if (isDenied) Icons.Rounded.Close else Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = if (isDenied) InkSecondary else MintPrimary,
-                            modifier = Modifier.size(18.dp),
+                            tint = if (isDenied) colors.inkMuted else colors.ink,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                     Text(
                         text = message.resolvedApprovalSummary!!,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = InkSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
                     )
                 }
             }
@@ -1799,13 +1972,19 @@ private fun ChatMessageRow(
             val hasThinking = !message.thinkingText.isNullOrBlank()
             val hasTools = message.toolSteps.isNotEmpty()
             val isActivelyWorking = message.isStreaming || message.toolSteps.any { it.isRunning }
-            if (hasThinking || hasTools || (message.isStreaming && message.text.isBlank())) {
-                AgentActivityDropdown(
+
+            if (message.isStreaming && message.text.isBlank() && !hasTools && !hasThinking) {
+                // C1 Before first token: clean inline dots + shimmering text directly on canvas
+                val liveLabel = activeToolLabel?.let { "Using $it…" } ?: "Thinking…"
+                C1ThinkingInline(label = liveLabel)
+            } else if (hasThinking || hasTools) {
+                // C1 Quiet 1-line tool & reasoning summary expanding 1 single flat level (thin left rail)
+                C1QuietActivityRow(
                     messageId = message.id,
                     thinkingText = message.thinkingText,
                     toolSteps = message.toolSteps,
                     isActive = isActivelyWorking,
-                    accentColor = speakerColor,
+                    activeToolLabel = activeToolLabel,
                 )
             }
 
@@ -1817,6 +1996,7 @@ private fun ChatMessageRow(
                 RichMarkdown(
                     markdown = message.text,
                     modifier = Modifier.fillMaxWidth(),
+                    textColor = colors.ink,
                 )
             }
         }
@@ -1825,6 +2005,7 @@ private fun ChatMessageRow(
 
 @Composable
 private fun MessageAttachmentsView(attachments: List<ChatAttachment>) {
+    val colors = Tinta.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         attachments.forEach { att ->
             val modelSource = att.previewUri ?: att.stagedServerPath
@@ -1836,15 +2017,13 @@ private fun MessageAttachmentsView(attachments: List<ChatAttachment>) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(180.dp)
-                        .clip(RoundedCornerShape(MintShapes.md))
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md)),
+                        .clip(RoundedCornerShape(MintShapes.md)),
                 )
             } else {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(MintShapes.sm))
-                        .background(MidnightSurface)
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.sm))
+                        .background(colors.surface)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1852,13 +2031,13 @@ private fun MessageAttachmentsView(attachments: List<ChatAttachment>) {
                     Icon(
                         imageVector = Icons.Rounded.Description,
                         contentDescription = null,
-                        tint = MintPrimary,
-                        modifier = Modifier.size(18.dp),
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = att.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = InkPrimary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1868,326 +2047,165 @@ private fun MessageAttachmentsView(attachments: List<ChatAttachment>) {
     }
 }
 
+/**
+ * C1 Quiet Activity Summary — eliminates the 3-level nested dropdown!
+ * Shows 1 quiet summary line directly on canvas (`Used read_file, run_tests · 2.1 s ›`),
+ * expanding 1 single flat level with a thin left rail listing tool name + duration + real preview only.
+ */
 @Composable
-private fun AgentActivityDropdown(
+private fun C1QuietActivityRow(
     messageId: String,
     thinkingText: String?,
     toolSteps: List<ToolStep>,
     isActive: Boolean,
-    accentColor: Color,
+    activeToolLabel: String? = null,
 ) {
-    val hasThinking = !thinkingText.isNullOrBlank()
-    val hasDetails = hasThinking || toolSteps.isNotEmpty()
+    val colors = Tinta.colors
     var expanded by rememberSaveable(messageId) { mutableStateOf(false) }
 
-    val label = when {
-        isActive -> "Thinking"
-        toolSteps.isNotEmpty() -> {
-            val count = toolSteps.size
-            if (count == 1) "1 step" else "$count steps"
+    val runningStep = toolSteps.lastOrNull { it.isRunning }
+    val totalDuration = toolSteps.mapNotNull { it.durationSeconds }.sum()
+
+    val summaryLabel = remember(toolSteps, thinkingText, isActive, activeToolLabel) {
+        when {
+            runningStep != null -> "Using ${runningStep.name}…"
+            isActive && !activeToolLabel.isNullOrBlank() -> "Using $activeToolLabel…"
+            isActive -> "Thinking…"
+            toolSteps.isNotEmpty() -> {
+                val names = toolSteps.map { it.name }.distinct()
+                val shown = if (names.size <= 2) {
+                    names.joinToString(", ")
+                } else {
+                    "${names.take(2).joinToString(", ")} +${names.size - 2}"
+                }
+                val dur = if (totalDuration > 0.05) String.format(" · %.1f s", totalDuration) else ""
+                "Used $shown$dur"
+            }
+            !thinkingText.isNullOrBlank() -> "Thought"
+            else -> "Activity"
         }
-        hasThinking -> "Thought"
-        else -> "Thinking"
     }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        CuteThinkingPill(
-            label = label,
-            accentColor = accentColor,
-            isAnimating = isActive,
-            hasDetails = hasDetails,
-            expanded = expanded,
-            onClick = if (hasDetails) {
-                { expanded = !expanded }
-            } else {
-                null
-            },
-        )
+        if (isActive && !expanded) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 2.dp)
+                    .testTag("agent_activity_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                C1ThinkingInline(label = summaryLabel)
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Show details",
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 3.dp)
+                    .testTag("agent_activity_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = summaryLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = if (expanded) "Hide details" else "Show details",
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
 
-        if (hasDetails) {
-            AnimatedVisibility(visible = expanded) {
-                Column(
+        // Single flat level with thin left rail (never nested sub-dropdowns or empty name-repeating boxes!)
+        AnimatedVisibility(visible = expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 4.dp, top = 2.dp, bottom = 4.dp)
+                    .testTag("agent_activity_details"),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(MintShapes.md))
-                        .background(MidnightSurface)
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("agent_activity_details"),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .width(1.5.dp)
+                        .fillMaxHeight()
+                        .background(colors.hairlineStrong),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (!thinkingText.isNullOrBlank()) {
-                        CollapsibleStepRow(
-                            title = "Thought",
-                            subtitle = "Tap to inspect",
-                            body = thinkingText,
+                        Text(
+                            text = thinkingText.trim(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
                         )
                     }
                     toolSteps.forEach { step ->
-                        ToolStepCollapsible(step = step)
+                        val detail = step.summary.trim()
+                            .ifBlank { step.preview.trim() }
+                            .takeIf { it.isNotBlank() && !it.equals(step.name.trim(), ignoreCase = true) }
+                        val durationText = step.durationSeconds?.let { String.format("%.1f s", it) }
+                            ?: if (step.isRunning) "running" else ""
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = step.name,
+                                    style = HermesMonoStyle.copy(fontSize = 12.5.sp),
+                                    color = if (step.riskFlagged) colors.amber else colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (durationText.isNotBlank()) {
+                                    Text(
+                                        text = durationText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                                if (step.riskFlagged) {
+                                    Text(
+                                        text = "Check output",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.amber,
+                                    )
+                                }
+                            }
+                            if (detail != null) {
+                                Text(
+                                    text = detail,
+                                    style = HermesMonoStyle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                    color = colors.inkMuted,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CuteThinkingPill(
-    label: String,
-    accentColor: Color,
-    isAnimating: Boolean,
-    hasDetails: Boolean,
-    expanded: Boolean,
-    onClick: (() -> Unit)?,
-) {
-    val pillModifier = Modifier
-        .clip(CircleShape)
-        .background(MidnightSurface)
-        .border(1.dp, MidnightHairline, CircleShape)
-        .let { base ->
-            if (onClick != null) {
-                base
-                    .clickable(onClick = onClick)
-                    .testTag("agent_activity_toggle")
-            } else {
-                base
-            }
-        }
-        .padding(horizontal = 12.dp, vertical = 7.dp)
-
-    Row(
-        modifier = pillModifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (isAnimating) {
-            BouncingThinkingDots(dotColor = accentColor)
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.7f)),
-            )
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = InkSecondary,
-        )
-        if (hasDetails) {
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = if (expanded) "Hide details" else "Show details",
-                tint = InkMuted,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun BouncingThinkingDots(
-    dotColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    val reducedMotion = LocalReducedMotion.current
-    val phase = if (reducedMotion) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "thinking-dots")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1050, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "thinking-dots-phase",
-        )
-        value
-    }
-
-    Row(
-        modifier = modifier.height(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        repeat(3) { index ->
-            val wave = if (reducedMotion) {
-                0.5f
-            } else {
-                ((sin(phase - index * 0.85f) + 1f) * 0.5f)
-            }
-            val liftDp = (-3.2f * wave).dp
-            val alpha = 0.45f + 0.55f * wave
-            Box(
-                modifier = Modifier
-                    .offset(y = liftDp)
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor.copy(alpha = alpha)),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CollapsibleStepRow(
-    title: String,
-    subtitle: String,
-    body: String,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 44.dp)
-                .clip(RoundedCornerShape(MintShapes.sm))
-                .clickable { expanded = !expanded }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(MidnightSurfaceElevated),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lightbulb,
-                    contentDescription = null,
-                    tint = InkSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = InkSecondary,
-            )
-            Text(
-                text = "· $subtitle",
-                style = MaterialTheme.typography.bodyMedium,
-                color = InkMuted,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = InkMuted,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 42.dp, top = 4.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MidnightSurface)
-                    .border(1.dp, MidnightHairline, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-            ) {
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolStepCollapsible(step: ToolStep) {
-    var expanded by remember { mutableStateOf(false) }
-    val durationText = step.durationSeconds?.let { String.format("%.1f\u00A0s", it) }
-        ?: if (step.isRunning) "running" else ""
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 44.dp)
-                .clip(RoundedCornerShape(MintShapes.sm))
-                .clickable { expanded = !expanded }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(MidnightSurfaceElevated),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (step.isRunning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MintPrimary,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Build,
-                        contentDescription = null,
-                        tint = if (step.riskFlagged) AmberApproval else InkSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            Text(
-                text = step.name,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = InkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (durationText.isNotBlank()) {
-                Text(
-                    text = "· $durationText",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkMuted,
-                )
-            }
-            if (step.riskFlagged) {
-                Text(
-                    text = "Check the output",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AmberApproval,
-                )
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = InkMuted,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 42.dp, top = 4.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MidnightSurface)
-                    .border(1.dp, MidnightHairline, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-            ) {
-                Text(
-                    text = step.summary.ifBlank { step.preview.ifBlank { step.name } },
-                    style = HermesMonoStyle,
-                    color = InkPrimary,
-                )
             }
         }
     }
@@ -2203,6 +2221,7 @@ fun ApprovalCard(
     agentShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
 ) {
+    val colors = Tinta.colors
     var detailsExpanded by remember(approval.requestId) { mutableStateOf(false) }
     val isHighRisk = approval.risk == RiskLevel.HIGH
     val secondaryChoices = approval.effectiveSecondaryChoices()
@@ -2211,12 +2230,12 @@ fun ApprovalCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.xl))
-            .background(AmberSurface)
-            .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.xl))
-            .padding(20.dp)
+            .clip(RoundedCornerShape(MintShapes.lg))
+            .background(colors.amberSurface)
+            .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.lg))
+            .padding(18.dp)
             .testTag("approval_card"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2225,40 +2244,38 @@ fun ApprovalCard(
         ) {
             MidnightMintBuddy(
                 mood = BuddyMood.WAITING_APPROVAL,
-                size = 50.dp,
+                size = 44.dp,
                 accentColor = agentAccent,
                 shape = agentShape,
                 animationSeed = animationSeed,
-                showDisc = true,
+                showDisc = false,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "$agentName wants to ${approval.toolName}",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
                 )
                 if (approval.description.isNotBlank()) {
                     Text(
                         text = approval.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = InkSecondary,
-                        modifier = Modifier.padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
             }
         }
 
-        // Collapsible mono command bar
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 52.dp)
+                    .defaultMinSize(minHeight = 46.dp)
                     .clip(RoundedCornerShape(MintShapes.md))
-                    .background(Color.Black.copy(alpha = 0.25f))
-                    .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md))
+                    .background(colors.surface)
                     .clickable { detailsExpanded = !detailsExpanded }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .testTag("approval_details_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2266,21 +2283,21 @@ fun ApprovalCard(
                 Icon(
                     imageVector = Icons.Rounded.Terminal,
                     contentDescription = null,
-                    tint = InkSecondary,
-                    modifier = Modifier.size(18.dp),
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = approval.command,
                     style = HermesMonoStyle,
-                    color = InkPrimary,
+                    color = colors.ink,
                     modifier = Modifier.weight(1f),
                     maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = if (detailsExpanded) "Hide" else "Details",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = InkMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
                 )
             }
 
@@ -2289,9 +2306,8 @@ fun ApprovalCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(MintShapes.md))
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .background(colors.surface)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!approval.path.isNullOrBlank()) {
@@ -2317,51 +2333,50 @@ fun ApprovalCard(
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
-                    tint = AmberApproval,
-                    modifier = Modifier.size(18.dp),
+                    tint = colors.amber,
+                    modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = "High risk${approval.riskReason?.let { ": $it" } ?: ""}. Can only be approved this once.",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = AmberApproval,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.amber,
                 )
             }
         }
 
-        // Primary actions: 64.dp Mint ("Yes, this once") + 64.dp tonal Surface2 ("No")
         if (fontScale >= 1.4f) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = { onChoose(ApprovalChoice.ONCE) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MintTouch.key),
+                        .height(MintTouch.std),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MintPrimary,
-                        contentColor = MintOnPrimary,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                     ),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MintTouch.key),
+                        .height(MintTouch.std),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MidnightSurfaceElevated,
-                        contentColor = InkPrimary,
+                        containerColor = colors.surfaceElevated,
+                        contentColor = colors.ink,
                     ),
                 ) {
                     Text("No", style = MaterialTheme.typography.labelLarge)
@@ -2370,36 +2385,36 @@ fun ApprovalCard(
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = { onChoose(ApprovalChoice.ONCE) },
                     modifier = Modifier
                         .weight(1.35f)
-                        .height(MintTouch.key),
+                        .height(MintTouch.std),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MintPrimary,
-                        contentColor = MintOnPrimary,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                     ),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
                     modifier = Modifier
                         .weight(1f)
-                        .height(MintTouch.key),
+                        .height(MintTouch.std),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MidnightSurfaceElevated,
-                        contentColor = InkPrimary,
+                        containerColor = colors.surfaceElevated,
+                        contentColor = colors.ink,
                     ),
                 ) {
                     Text("No", style = MaterialTheme.typography.labelLarge)
@@ -2407,11 +2422,10 @@ fun ApprovalCard(
             }
         }
 
-        // Secondary scope choices ONLY when risk != HIGH
         if (!isHighRisk && secondaryChoices.isNotEmpty()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 secondaryChoices.forEach { choice ->
                     val label = when (choice) {
@@ -2423,14 +2437,14 @@ fun ApprovalCard(
                         onClick = { onChoose(choice) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(44.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
                         ),
                     ) {
-                        Text(label, style = MaterialTheme.typography.labelLarge)
+                        Text(label, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -2440,16 +2454,17 @@ fun ApprovalCard(
 
 @Composable
 private fun DetailRow(label: String, value: String) {
+    val colors = Tinta.colors
     Column {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = InkMuted,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.inkMuted,
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = InkSecondary,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.inkSecondary,
         )
     }
 }
@@ -2464,6 +2479,7 @@ private fun ClarifyCard(
     agentShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
 ) {
+    val colors = Tinta.colors
     val answersMap = remember(clarify.requestId) {
         mutableStateMapOf<String, String>().apply {
             clarify.questions.forEach { q ->
@@ -2477,12 +2493,12 @@ private fun ClarifyCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.xl))
-            .background(AmberSurface)
-            .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.xl))
-            .padding(20.dp)
+            .clip(RoundedCornerShape(MintShapes.lg))
+            .background(colors.amberSurface)
+            .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.lg))
+            .padding(18.dp)
             .testTag("clarify_card"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2490,22 +2506,22 @@ private fun ClarifyCard(
         ) {
             MidnightMintBuddy(
                 mood = BuddyMood.WAITING_APPROVAL,
-                size = 50.dp,
+                size = 44.dp,
                 accentColor = agentAccent,
                 shape = agentShape,
                 animationSeed = animationSeed,
-                showDisc = true,
+                showDisc = false,
             )
             Column {
                 Text(
                     text = "$agentName has a question",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
                 )
                 Text(
                     text = "Pick an option or write your own answer.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
                 )
             }
         }
@@ -2519,7 +2535,7 @@ private fun ClarifyCard(
                 Text(
                     text = question.prompt,
                     style = MaterialTheme.typography.titleSmall,
-                    color = InkPrimary,
+                    color = colors.ink,
                 )
                 question.options.forEach { option ->
                     val selected = if (question.kind == ClarifyQuestionKind.MULTI_CHOICE) {
@@ -2551,11 +2567,11 @@ private fun ClarifyCard(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = MintTouch.std),
+                            .defaultMinSize(minHeight = 46.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selected) MintPrimary else MidnightSurfaceElevated,
-                            contentColor = if (selected) MintOnPrimary else InkPrimary,
+                            containerColor = if (selected) colors.primary else colors.surfaceElevated,
+                            contentColor = if (selected) colors.onPrimary else colors.ink,
                         ),
                     ) {
                         Text(
@@ -2575,19 +2591,21 @@ private fun ClarifyCard(
                             answersMap[question.id] = text
                         }
                     },
-                    placeholder = { Text("Write another answer", color = InkMuted) },
+                    placeholder = { Text("Write another answer", color = colors.inkMuted) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("clarify_custom_input_${question.id}"),
                     shape = RoundedCornerShape(MintShapes.md),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
+                        focusedContainerColor = colors.surface,
+                        unfocusedContainerColor = colors.surface,
+                        focusedBorderColor = colors.hairlineStrong,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = colors.ink,
+                        unfocusedTextColor = colors.ink,
+                        cursorColor = colors.primary,
                     ),
                 )
             }
@@ -2598,12 +2616,12 @@ private fun ClarifyCard(
             enabled = clarify.questions.all { !answersMap[it.id].isNullOrBlank() || !it.lockedAnswer.isNullOrBlank() },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(MintTouch.key)
+                .height(MintTouch.std)
                 .testTag("clarify_submit_button"),
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
-                containerColor = MintPrimary,
-                contentColor = MintOnPrimary,
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
             ),
         ) {
             Text("Send answers", style = MaterialTheme.typography.labelLarge)
@@ -2618,6 +2636,7 @@ private fun SudoSecretSheet(
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
+    val colors = Tinta.colors
     var secretInput by remember(prompt.requestId) { mutableStateOf("") }
 
     ModalBottomSheet(
@@ -2625,8 +2644,8 @@ private fun SudoSecretSheet(
             secretInput = ""
             onCancel()
         },
-        containerColor = MidnightSurface,
-        contentColor = InkPrimary,
+        containerColor = colors.surface,
+        contentColor = colors.ink,
         shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
     ) {
         Column(
@@ -2636,7 +2655,7 @@ private fun SudoSecretSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
                 .testTag("sensitive_prompt_sheet"),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -2644,29 +2663,28 @@ private fun SudoSecretSheet(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(AmberSurface)
-                        .border(1.dp, AmberBorder, CircleShape),
+                        .background(colors.amberSurface),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = AmberApproval,
-                        modifier = Modifier.size(22.dp),
+                        tint = colors.amber,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
                 Column {
                     Text(
                         text = prompt.title.ifBlank { "Sensitive input needed" },
-                        style = MaterialTheme.typography.titleLarge,
-                        color = InkPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
                     )
                     Text(
                         text = "Never saved or stored on device.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = InkMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
                     )
                 }
             }
@@ -2675,14 +2693,14 @@ private fun SudoSecretSheet(
                 Text(
                     text = prompt.prompt,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary,
+                    color = colors.inkSecondary,
                 )
             }
 
             OutlinedTextField(
                 value = secretInput,
                 onValueChange = { secretInput = it },
-                label = { Text(prompt.fieldLabel, color = InkMuted) },
+                label = { Text(prompt.fieldLabel, color = colors.inkMuted) },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
@@ -2694,13 +2712,15 @@ private fun SudoSecretSheet(
                     .semantics { password() }
                     .testTag("sensitive_prompt_input"),
                 shape = RoundedCornerShape(MintShapes.md),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MidnightBg,
-                    unfocusedContainerColor = MidnightBg,
-                    focusedBorderColor = MintPrimary,
-                    unfocusedBorderColor = MidnightHairlineStrong,
-                    focusedTextColor = InkPrimary,
-                    unfocusedTextColor = InkPrimary,
+                    focusedContainerColor = colors.surfaceElevated,
+                    unfocusedContainerColor = colors.surfaceElevated,
+                    focusedBorderColor = colors.hairlineStrong,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedTextColor = colors.ink,
+                    unfocusedTextColor = colors.ink,
+                    cursorColor = colors.primary,
                 ),
             )
 
@@ -2713,12 +2733,12 @@ private fun SudoSecretSheet(
                 enabled = secretInput.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(MintTouch.key)
+                    .height(MintTouch.std)
                     .testTag("sensitive_prompt_send"),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MintPrimary,
-                    contentColor = MintOnPrimary,
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
                 ),
             ) {
                 Text("Send", style = MaterialTheme.typography.labelLarge)
@@ -2731,11 +2751,11 @@ private fun SudoSecretSheet(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(MintTouch.key),
+                    .height(MintTouch.std),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MidnightSurfaceElevated,
-                    contentColor = InkPrimary,
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.ink,
                 ),
             ) {
                 Text("Cancel", style = MaterialTheme.typography.labelLarge)

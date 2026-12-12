@@ -5,12 +5,17 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -20,7 +25,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -35,28 +39,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarToday
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -65,47 +62,45 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.hermes.android.BuildConfig
 import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.audio.ParakeetOnDeviceStt
-import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SttEngineMode
+import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.StoredSettings
-import dev.hermes.android.ui.components.AgentAvatar
-import dev.hermes.android.ui.components.MidnightMintBuddy
-import dev.hermes.android.ui.theme.AmberApproval
 import dev.hermes.android.ui.theme.HermesMonoStyle
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightHairlineStrong
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintOnPrimary
-import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
-import dev.hermes.android.ui.theme.MintSoft
 import dev.hermes.android.ui.theme.MintTouch
+import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.tactilePress
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsConnectScreen(
     settings: StoredSettings,
@@ -125,12 +120,15 @@ fun SettingsConnectScreen(
     onDownloadParakeetModel: () -> Unit = {},
     onCancelParakeetDownload: () -> Unit = {},
     onDeleteParakeetModel: () -> Unit = {},
+    onSetThemeMode: (ThemeMode) -> Unit = {},
     onCheckUpdates: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val colors = Tinta.colors
     var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var capabilitiesExpanded by rememberSaveable { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -189,13 +187,13 @@ fun SettingsConnectScreen(
     }
 
     Scaffold(
-        containerColor = MidnightBg,
+        containerColor = colors.bg,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MidnightBg)
+                    .background(colors.bg)
                     .windowInsetsPadding(
                         WindowInsets.statusBars.union(
                             WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -206,30 +204,34 @@ fun SettingsConnectScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 64.dp)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .defaultMinSize(minHeight = 56.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val backInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
                             onBack()
                         },
-                        modifier = Modifier.size(MintTouch.icon),
+                        interactionSource = backInteraction,
+                        modifier = Modifier
+                            .size(MintTouch.icon)
+                            .tactilePress(backInteraction, 0.90f),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
-                            tint = InkPrimary,
+                            tint = colors.ink,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                     Text(
                         text = "Settings",
                         style = MaterialTheme.typography.titleLarge,
-                        color = InkPrimary,
+                        color = colors.ink,
                     )
                 }
-                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
             }
         },
     ) { innerPadding ->
@@ -238,325 +240,151 @@ fun SettingsConnectScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Server
-            SettingsCard(title = "Server") {
+            // 1. Direct Connection block (no accordion, single "Manage" button)
+            TintaSettingsBlock {
                 val statusLabel = when (connectionState) {
                     is ConnectionState.Connected -> "Connected · Hermes ${connectionState.serverVersion}"
                     ConnectionState.Connecting -> "Connecting…"
                     ConnectionState.Disconnected -> "Disconnected"
-                    is ConnectionState.Error -> "Can't reach server: ${connectionState.message}"
+                    is ConnectionState.Error -> "Can't reach server"
                 }
+                val isConnected = connectionState is ConnectionState.Connected
+                val isError = connectionState is ConnectionState.Error
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(MintShapes.sm))
-                            .background(MidnightSurfaceElevated),
-                        contentAlignment = Alignment.Center,
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Dns,
-                            contentDescription = null,
-                            tint = if (connectionState is ConnectionState.Connected) MintPrimary else InkSecondary,
+                        Text(
+                            text = "Connection",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.ink,
                         )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = settings.serverUrl.ifBlank { "No server paired" },
-                            style = if (settings.serverUrl.isNotBlank()) HermesMonoStyle else MaterialTheme.typography.titleSmall,
-                            color = InkPrimary,
+                            style = if (settings.serverUrl.isNotBlank()) {
+                                HermesMonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp)
+                            } else {
+                                MaterialTheme.typography.bodySmall
+                            },
+                            color = colors.inkSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isError -> colors.amber
+                                            isConnected -> colors.ink
+                                            else -> colors.inkMuted
+                                        },
+                                    ),
+                            )
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isError) colors.amber else colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    val manageInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .tactilePress(manageInteraction, 0.94f)
+                            .clip(CircleShape)
+                            .background(colors.surfaceElevated)
+                            .clickable(interactionSource = manageInteraction, indication = null) {
+                                MintHaptics.tap(view)
+                                onOpenConnect()
+                            }
+                            .padding(horizontal = 16.dp)
+                            .testTag("settings_manage_connection_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
-                            text = statusLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = when (connectionState) {
-                                is ConnectionState.Connected -> MintPrimary
-                                is ConnectionState.Error -> AmberApproval
-                                else -> InkMuted
-                            },
+                            text = "Manage",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
                         )
                     }
                 }
+            }
 
+            // 2. Unified Preferences block (flat borderless tonal block, sentence case everywhere)
+            TintaSettingsBlock {
+                // Appearance: Auto | Dark | Light
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onOpenConnect()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(MintTouch.std),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
+                    Text(
+                        text = "Appearance",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.ink,
+                    )
+                    TintaSegmentedControl(
+                        options = listOf(
+                            Triple(ThemeMode.SYSTEM, "Auto", "theme_mode_system"),
+                            Triple(ThemeMode.DARK, "Dark", "theme_mode_dark"),
+                            Triple(ThemeMode.LIGHT, "Light", "theme_mode_light"),
                         ),
-                    ) {
-                        Text(
-                            text = "Manage connection",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    Button(
-                        onClick = {
+                        selected = settings.themeMode,
+                        onSelect = { mode ->
                             MintHaptics.tap(view)
-                            onOpenQrScanner()
+                            onSetThemeMode(mode)
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(MintTouch.std),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MintPrimary,
-                            contentColor = MintOnPrimary,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCodeScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Scan QR code",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                    )
                 }
 
-                if (settings.serverUrl.isNotBlank()) {
-                    Button(
-                        onClick = {
-                            MintHaptics.reject(view)
-                            onDisconnect()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_disconnect_button"),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
-                        ),
-                    ) {
-                        Text("Disconnect", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
-
-            // 3. Speech to text (On-device Parakeet vs Hermes Server)
-            SettingsCard(title = "Speech to text") {
-                Text(
-                    text = "Choose where your voice messages are transcribed.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = InkMuted,
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.75.dp,
+                    color = colors.hairline,
                 )
+
+                // Private notifications (direct switch)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SttModePill(
-                        label = "Hermes server",
-                        icon = Icons.Rounded.Dns,
-                        selected = settings.sttEngineMode == SttEngineMode.SERVER_HERMES,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("stt_mode_server"),
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onSetSttEngineMode(SttEngineMode.SERVER_HERMES)
-                        },
-                    )
-                    SttModePill(
-                        label = "This phone",
-                        icon = Icons.Rounded.PhoneAndroid,
-                        selected = settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("stt_mode_phone"),
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onSetSttEngineMode(SttEngineMode.ON_DEVICE_PARAKEET)
-                        },
-                    )
-                }
-
-                if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET ||
-                    parakeetModelState !is ParakeetModelState.NotDownloaded
-                ) {
-                    HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = MintPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Parakeet v3 (on-device)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = InkPrimary,
-                                )
-                                val subtitle = when (parakeetModelState) {
-                                    ParakeetModelState.NotDownloaded ->
-                                        "Spanish & English · ~${ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB} MB offline download"
-                                    is ParakeetModelState.Downloading -> {
-                                        val pct = (parakeetModelState.progress * 100).toInt().coerceIn(0, 100)
-                                        "Downloading… $pct% (${parakeetModelState.downloadedMb} / ${parakeetModelState.totalMb} MB)"
-                                    }
-                                    ParakeetModelState.Ready ->
-                                        "Ready · Transcribes privately on your phone"
-                                    is ParakeetModelState.Error ->
-                                        parakeetModelState.message
-                                }
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (parakeetModelState is ParakeetModelState.Error) AmberApproval else InkMuted,
-                                )
-                            }
-                        }
-
-                        when (parakeetModelState) {
-                            ParakeetModelState.NotDownloaded,
-                            is ParakeetModelState.Error,
-                            -> {
-                                Button(
-                                    onClick = {
-                                        MintHaptics.tap(view)
-                                        onDownloadParakeetModel()
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("parakeet_download_button"),
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MintPrimary,
-                                        contentColor = MintOnPrimary,
-                                    ),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Download,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (parakeetModelState is ParakeetModelState.Error) {
-                                            "Retry download"
-                                        } else {
-                                            "Download Parakeet model"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
-                            }
-
-                            is ParakeetModelState.Downloading -> {
-                                LinearProgressIndicator(
-                                    progress = { parakeetModelState.progress.coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(CircleShape),
-                                    color = MintPrimary,
-                                    trackColor = MidnightSurfaceElevated,
-                                )
-                                Button(
-                                    onClick = {
-                                        MintHaptics.reject(view)
-                                        onCancelParakeetDownload()
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp),
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MidnightSurfaceElevated,
-                                        contentColor = InkPrimary,
-                                    ),
-                                ) {
-                                    Text("Cancel download", style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
-
-                            ParakeetModelState.Ready -> {
-                                Button(
-                                    onClick = {
-                                        MintHaptics.reject(view)
-                                        onDeleteParakeetModel()
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .testTag("parakeet_delete_button"),
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MidnightSurfaceElevated,
-                                        contentColor = InkSecondary,
-                                    ),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Remove downloaded model", style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. Private notifications
-            SettingsCard(title = "Private notifications") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Notifications,
-                        contentDescription = null,
-                        tint = MintPrimary,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
                             text = "Private notifications",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.ink,
                         )
                         Text(
-                            text = "Direct alerts over your Hermes connection in the background. No extra apps needed.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = InkMuted,
+                            text = "Direct alerts over your Hermes connection",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
                         )
                     }
                     Switch(
@@ -571,137 +399,493 @@ fun SettingsConnectScreen(
                                 onTogglePrivateNotifications(false)
                             }
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MintOnPrimary,
-                            checkedTrackColor = MintPrimary,
-                            uncheckedThumbColor = InkPrimary,
-                            uncheckedTrackColor = MidnightSurfaceElevated,
-                            uncheckedBorderColor = MidnightHairlineStrong,
-                        ),
+                        colors = tintaSwitchColors(),
                         modifier = Modifier.testTag("settings_private_notifications_switch"),
                     )
                 }
-            }
 
-            // 4. Phone capabilities (opt-in with runtime permissions)
-            SettingsCard(title = "Phone capabilities") {
-                CapabilityRow(
-                    icon = Icons.Rounded.Alarm,
-                    title = "Alarms",
-                    subtitle = "Allow agents to set clock alarms.",
-                    checked = PhoneCapabilityKind.ALARMS in settings.enabledCapabilities,
-                    testTag = "cap_alarms_switch",
-                    onCheckedChange = { enabled ->
-                        MintHaptics.tap(view)
-                        requestCapabilityEnable(PhoneCapabilityKind.ALARMS, enabled)
-                    },
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.75.dp,
+                    color = colors.hairline,
                 )
-                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
-                CapabilityRow(
-                    icon = Icons.Rounded.Timer,
-                    title = "Timers",
-                    subtitle = "Allow agents to start countdown timers.",
-                    checked = PhoneCapabilityKind.TIMERS in settings.enabledCapabilities,
-                    testTag = "cap_timers_switch",
-                    onCheckedChange = { enabled ->
-                        MintHaptics.tap(view)
-                        requestCapabilityEnable(PhoneCapabilityKind.TIMERS, enabled)
-                    },
-                )
-                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
-                CapabilityRow(
-                    icon = Icons.Rounded.Notifications,
-                    title = "Reminders",
-                    subtitle = "Schedule local notification reminders.",
-                    checked = PhoneCapabilityKind.REMINDERS in settings.enabledCapabilities,
-                    testTag = "cap_reminders_switch",
-                    onCheckedChange = { enabled ->
-                        MintHaptics.tap(view)
-                        requestCapabilityEnable(PhoneCapabilityKind.REMINDERS, enabled)
-                    },
-                )
-                HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
-                CapabilityRow(
-                    icon = Icons.Rounded.CalendarToday,
-                    title = "Calendar",
-                    subtitle = "Read upcoming calendar events when asked.",
-                    checked = PhoneCapabilityKind.CALENDAR_QUERY in settings.enabledCapabilities,
-                    testTag = "cap_calendar_switch",
-                    onCheckedChange = { enabled ->
-                        MintHaptics.tap(view)
-                        requestCapabilityEnable(PhoneCapabilityKind.CALENDAR_QUERY, enabled)
-                    },
-                )
-            }
 
-            // 5. App version & updates
-            SettingsCard(title = "App version") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Doomie v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = InkPrimary,
-                    )
-                    Text(
-                        text = updateStatusMessage ?: "Updates from GitHub Releases.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = InkMuted,
-                    )
+                // Speech to text (direct inline Server | Phone + compact Parakeet v3 status)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Speech to text",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET) {
+                                    "On-device Parakeet v3"
+                                } else {
+                                    "Transcribed on your Hermes server"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        TintaSegmentedControl(
+                            options = listOf(
+                                Triple(SttEngineMode.SERVER_HERMES, "Server", "stt_mode_server"),
+                                Triple(SttEngineMode.ON_DEVICE_PARAKEET, "Phone", "stt_mode_phone"),
+                            ),
+                            selected = settings.sttEngineMode,
+                            onSelect = { mode ->
+                                MintHaptics.tap(view)
+                                onSetSttEngineMode(mode)
+                            },
+                            modifier = Modifier.width(152.dp),
+                        )
+                    }
+
+                    if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET ||
+                        parakeetModelState !is ParakeetModelState.NotDownloaded
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(MintShapes.sm))
+                                .background(colors.surfaceElevated)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val subtitle = when (parakeetModelState) {
+                                ParakeetModelState.NotDownloaded ->
+                                    "Spanish & English · ~${ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB} MB offline download"
+                                is ParakeetModelState.Downloading -> {
+                                    val pct = (parakeetModelState.progress * 100).toInt().coerceIn(0, 100)
+                                    "Downloading… $pct% (${parakeetModelState.downloadedMb} / ${parakeetModelState.totalMb} MB)"
+                                }
+                                ParakeetModelState.Ready ->
+                                    "Model ready · Private offline transcription"
+                                is ParakeetModelState.Error ->
+                                    parakeetModelState.message
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Parakeet v3",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.ink,
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (parakeetModelState is ParakeetModelState.Error) colors.amber else colors.inkMuted,
+                                    )
+                                }
+
+                                when (parakeetModelState) {
+                                    ParakeetModelState.NotDownloaded,
+                                    is ParakeetModelState.Error,
+                                    -> {
+                                        Button(
+                                            onClick = {
+                                                MintHaptics.tap(view)
+                                                onDownloadParakeetModel()
+                                            },
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("parakeet_download_button"),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = colors.primary,
+                                                contentColor = colors.onPrimary,
+                                            ),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = if (parakeetModelState is ParakeetModelState.Error) "Retry" else "Download",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            )
+                                        }
+                                    }
+
+                                    is ParakeetModelState.Downloading -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(32.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.surface3)
+                                                .clickable {
+                                                    MintHaptics.reject(view)
+                                                    onCancelParakeetDownload()
+                                                }
+                                                .padding(horizontal = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "Cancel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.ink,
+                                            )
+                                        }
+                                    }
+
+                                    ParakeetModelState.Ready -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(32.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.surface3)
+                                                .clickable {
+                                                    MintHaptics.reject(view)
+                                                    onDeleteParakeetModel()
+                                                }
+                                                .padding(horizontal = 12.dp)
+                                                .testTag("parakeet_delete_button"),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Text(
+                                                    text = "Remove",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.inkSecondary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (parakeetModelState is ParakeetModelState.Downloading) {
+                                LinearProgressIndicator(
+                                    progress = { parakeetModelState.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = colors.primary,
+                                    trackColor = colors.surface3,
+                                )
+                            }
+                        }
+                    }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onCheckUpdates()
-                        },
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.75.dp,
+                    color = colors.hairline,
+                )
+
+                // Phone capabilities (normal collapsible dropdown with switches)
+                val enabledCount = settings.enabledCapabilities.size
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(MintTouch.std),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MidnightSurfaceElevated,
-                            contentColor = InkPrimary,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            tint = MintPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Check for updates", style = MaterialTheme.typography.labelLarge)
-                    }
-                    if (availableUpdate != null) {
-                        Button(
-                            onClick = {
+                            .fillMaxWidth()
+                            .clickable {
                                 MintHaptics.tap(view)
-                                onOpenUpdateSheet()
-                            },
-                            modifier = Modifier.height(MintTouch.std),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MintPrimary,
-                                contentColor = MintOnPrimary,
-                            ),
+                                capabilitiesExpanded = !capabilitiesExpanded
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("settings_phone_capabilities_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text("Install ${availableUpdate.versionTag}", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = "Phone capabilities",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = if (enabledCount == 0) {
+                                    "Alarms, timers, reminders, calendar"
+                                } else {
+                                    "$enabledCount of 4 active"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (capabilitiesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (capabilitiesExpanded) "Collapse phone capabilities" else "Expand phone capabilities",
+                            tint = colors.inkMuted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    AnimatedVisibility(visible = capabilitiesExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                        ) {
+                            CapabilitySwitchRow(
+                                icon = Icons.Rounded.Alarm,
+                                title = "Alarms",
+                                subtitle = "Allow agents to set clock alarms",
+                                checked = PhoneCapabilityKind.ALARMS in settings.enabledCapabilities,
+                                testTag = "cap_alarms_switch",
+                                onCheckedChange = { enabled ->
+                                    MintHaptics.tap(view)
+                                    requestCapabilityEnable(PhoneCapabilityKind.ALARMS, enabled)
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                            CapabilitySwitchRow(
+                                icon = Icons.Rounded.Timer,
+                                title = "Timers",
+                                subtitle = "Allow agents to start countdown timers",
+                                checked = PhoneCapabilityKind.TIMERS in settings.enabledCapabilities,
+                                testTag = "cap_timers_switch",
+                                onCheckedChange = { enabled ->
+                                    MintHaptics.tap(view)
+                                    requestCapabilityEnable(PhoneCapabilityKind.TIMERS, enabled)
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                            CapabilitySwitchRow(
+                                icon = Icons.Rounded.Notifications,
+                                title = "Reminders",
+                                subtitle = "Schedule local notification reminders",
+                                checked = PhoneCapabilityKind.REMINDERS in settings.enabledCapabilities,
+                                testTag = "cap_reminders_switch",
+                                onCheckedChange = { enabled ->
+                                    MintHaptics.tap(view)
+                                    requestCapabilityEnable(PhoneCapabilityKind.REMINDERS, enabled)
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                            CapabilitySwitchRow(
+                                icon = Icons.Rounded.CalendarToday,
+                                title = "Calendar",
+                                subtitle = "Read upcoming calendar events when asked",
+                                checked = PhoneCapabilityKind.CALENDAR_QUERY in settings.enabledCapabilities,
+                                testTag = "cap_calendar_switch",
+                                onCheckedChange = { enabled ->
+                                    MintHaptics.tap(view)
+                                    requestCapabilityEnable(PhoneCapabilityKind.CALENDAR_QUERY, enabled)
+                                },
+                            )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            // 3. Compact App version block with B1 Papel & Tinta Doomie icon
+            TintaSettingsBlock {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    DoomieB1Badge(size = 38.dp)
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Doomie v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = updateStatusMessage ?: "Updates from GitHub Releases",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (availableUpdate != null) {
+                        val installInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .tactilePress(installInteraction, 0.94f)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                                .clickable(interactionSource = installInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    onOpenUpdateSheet()
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Install",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onPrimary,
+                            )
+                        }
+                    } else {
+                        val checkInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .tactilePress(checkInteraction, 0.94f)
+                                .clip(CircleShape)
+                                .background(colors.surfaceElevated)
+                                .clickable(interactionSource = checkInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    onCheckUpdates()
+                                }
+                                .padding(horizontal = 14.dp)
+                                .testTag("settings_check_updates_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Check",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (settings.serverUrl.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Disconnect server",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkMuted,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                MintHaptics.reject(view)
+                                onDisconnect()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("settings_disconnect_button"),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }
 
 @Composable
-private fun CapabilityRow(
+private fun TintaSettingsBlock(
+    content: @Composable () -> Unit,
+) {
+    val colors = Tinta.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(MintShapes.md))
+            .background(colors.surface),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun <T> TintaSegmentedControl(
+    options: List<Triple<T, String, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(colors.surfaceElevated)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEach { (value, label, tag) ->
+            val isSelected = value == selected
+            val bg by animateColorAsState(
+                targetValue = if (isSelected) colors.primary else Color.Transparent,
+                animationSpec = tween(160),
+                label = "seg-bg",
+            )
+            val fg by animateColorAsState(
+                targetValue = if (isSelected) colors.onPrimary else colors.inkSecondary,
+                animationSpec = tween(160),
+                label = "seg-fg",
+            )
+            val interaction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+                    .tactilePress(interaction, 0.95f)
+                    .clip(CircleShape)
+                    .background(bg)
+                    .clickable(interactionSource = interaction, indication = null) {
+                        onSelect(value)
+                    }
+                    .testTag(tag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = fg,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapabilitySwitchRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -709,105 +893,135 @@ private fun CapabilityRow(
     testTag: String,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val colors = Tinta.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp),
+            .defaultMinSize(minHeight = 52.dp)
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = InkSecondary,
-            modifier = Modifier.size(20.dp),
+            tint = colors.inkMuted,
+            modifier = Modifier.size(18.dp),
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = InkPrimary,
+                color = colors.ink,
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = InkMuted,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkMuted,
             )
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MintOnPrimary,
-                checkedTrackColor = MintPrimary,
-                uncheckedThumbColor = InkPrimary,
-                uncheckedTrackColor = MidnightSurfaceElevated,
-                uncheckedBorderColor = MidnightHairlineStrong,
-            ),
+            colors = tintaSwitchColors(),
             modifier = Modifier.testTag(testTag),
         )
     }
 }
 
 @Composable
-private fun SttModePill(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(MintShapes.md))
-            .background(if (selected) MintSoft else MidnightSurfaceElevated)
-            .border(
-                width = 1.dp,
-                color = if (selected) MintPrimary else MidnightHairline,
-                shape = RoundedCornerShape(MintShapes.md),
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) MintPrimary else InkSecondary,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) MintPrimary else InkPrimary,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
+private fun tintaSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = Tinta.colors.onPrimary,
+    checkedTrackColor = Tinta.colors.primary,
+    checkedBorderColor = Color.Transparent,
+    uncheckedThumbColor = Tinta.colors.inkSecondary,
+    uncheckedTrackColor = Tinta.colors.surfaceElevated,
+    uncheckedBorderColor = Tinta.colors.hairlineStrong,
+)
 
+/**
+ * Miniature vector rendering of the B1 · Papel & Tinta Doomie app icon.
+ */
 @Composable
-private fun SettingsCard(
-    title: String,
-    content: @Composable () -> Unit,
+fun DoomieB1Badge(
+    size: Dp = 38.dp,
+    modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.lg))
-            .background(MidnightSurface)
-            .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.lg))
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    val paper = Color(0xFFF7F7F5)
+    val ink = Color(0xFF09090B)
+    val zinc = Color(0xFF3F3F46)
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.27f)),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MintPrimary,
+        val w = this.size.width
+        val h = this.size.height
+        val s = minOf(w, h) / 108f
+
+        // Warm paper background
+        drawRect(color = paper, topLeft = Offset.Zero, size = this.size)
+
+        // Zinc ears
+        rotate(degrees = -10f, pivot = Offset(31f * s, 58.5f * s)) {
+            drawOval(color = zinc, topLeft = Offset(26.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+        }
+        rotate(degrees = 10f, pivot = Offset(77f * s, 58.5f * s)) {
+            drawOval(color = zinc, topLeft = Offset(72.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+        }
+
+        // Antenna
+        drawLine(
+            color = zinc,
+            start = Offset(54f * s, 40.5f * s),
+            end = Offset(54f * s, 31.5f * s),
+            strokeWidth = 3.1f * s,
+            cap = StrokeCap.Round,
         )
-        content()
+        drawCircle(color = ink, radius = 3.8f * s, center = Offset(54f * s, 28.5f * s))
+
+        // Ink body silhouette
+        val body = Path().apply {
+            moveTo(54f * s, 39f * s)
+            cubicTo(68.8f * s, 39f * s, 76f * s, 46.6f * s, 76f * s, 60f * s)
+            cubicTo(76f * s, 72.8f * s, 67.4f * s, 81.4f * s, 54f * s, 81.4f * s)
+            cubicTo(40.6f * s, 81.4f * s, 32f * s, 72.8f * s, 32f * s, 60f * s)
+            cubicTo(32f * s, 46.6f * s, 39.2f * s, 39f * s, 54f * s, 39f * s)
+            close()
+        }
+        drawPath(body, color = ink)
+
+        // Paper visor
+        drawRoundRect(
+            color = paper,
+            topLeft = Offset(36.2f * s, 49.4f * s),
+            size = Size(35.6f * s, 21.6f * s),
+            cornerRadius = CornerRadius(10.8f * s, 10.8f * s),
+        )
+
+        // Ink pill eyes
+        drawRoundRect(
+            color = ink,
+            topLeft = Offset(44.2f * s, 55f * s),
+            size = Size(5.0f * s, 8.0f * s),
+            cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
+        )
+        drawRoundRect(
+            color = ink,
+            topLeft = Offset(58.8f * s, 55f * s),
+            size = Size(5.0f * s, 8.0f * s),
+            cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
+        )
+
+        // Ink smile
+        val smile = Path().apply {
+            moveTo(50.6f * s, 65.4f * s)
+            quadraticTo(54f * s, 68.4f * s, 57.4f * s, 65.4f * s)
+        }
+        drawPath(
+            path = smile,
+            color = ink,
+            style = Stroke(width = 2.1f * s, cap = StrokeCap.Round),
+        )
     }
 }

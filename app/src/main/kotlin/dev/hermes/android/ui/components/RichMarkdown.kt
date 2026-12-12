@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,24 +60,18 @@ import dev.hermes.android.data.MarkdownBlock
 import dev.hermes.android.data.MarkdownParser
 import dev.hermes.android.ui.theme.HermesMonoFamily
 import dev.hermes.android.ui.theme.HermesMonoStyle
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
+import dev.hermes.android.ui.theme.Tinta
 import kotlinx.coroutines.delay
 
 @Composable
 fun RichMarkdown(
     markdown: String,
     modifier: Modifier = Modifier,
-    textColor: Color = InkPrimary,
+    textColor: Color = Tinta.colors.ink,
 ) {
+    val colors = Tinta.colors
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
     if (blocks.isEmpty()) return
 
@@ -92,7 +85,7 @@ fun RichMarkdown(
                     val style = when (block.level) {
                         1 -> MaterialTheme.typography.titleLarge
                         2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
+                        else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                     }
                     Text(
                         text = buildInlineAnnotatedString(block.spans),
@@ -120,8 +113,8 @@ fun RichMarkdown(
                                 Text(
                                     text = "•",
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MintPrimary,
-                                    fontWeight = FontWeight.Bold,
+                                    color = colors.inkMuted,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
                                     text = buildInlineAnnotatedString(itemSpans),
@@ -145,8 +138,8 @@ fun RichMarkdown(
                                 Text(
                                     text = "$number.",
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MintPrimary,
-                                    fontWeight = FontWeight.Bold,
+                                    color = colors.inkMuted,
+                                    fontWeight = FontWeight.Medium,
                                 )
                                 Text(
                                     text = buildInlineAnnotatedString(itemSpans),
@@ -165,19 +158,18 @@ fun RichMarkdown(
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min)
                             .clip(RoundedCornerShape(MintShapes.sm))
-                            .background(MidnightSurface)
-                            .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.sm)),
+                            .background(colors.surface),
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(3.dp)
+                                .width(2.5.dp)
                                 .fillMaxHeight()
-                                .background(MintPrimary),
+                                .background(colors.hairlineStrong),
                         )
                         Text(
                             text = buildInlineAnnotatedString(block.spans),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = InkSecondary,
+                            color = colors.inkSecondary,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     }
@@ -213,6 +205,7 @@ private fun MarkdownCodeBlock(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val view = LocalView.current
+    val colors = Tinta.colors
     var copied by remember(code) { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -227,21 +220,20 @@ private fun MarkdownCodeBlock(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(MidnightBg)
-            .border(1.dp, MidnightHairline, shape),
+            .background(colors.surface),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MidnightSurfaceElevated)
+                .background(colors.surfaceElevated)
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 text = language.ifBlank { "code" },
-                style = MaterialTheme.typography.labelSmall,
-                color = InkMuted,
+                style = HermesMonoStyle.copy(fontSize = 12.sp),
+                color = colors.inkMuted,
             )
             Row(
                 modifier = Modifier
@@ -259,28 +251,27 @@ private fun MarkdownCodeBlock(
                 Icon(
                     imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                     contentDescription = if (copied) "Copied code" else "Copy code",
-                    tint = if (copied) MintPrimary else InkSecondary,
-                    modifier = Modifier.size(15.dp),
+                    tint = if (copied) colors.ink else colors.inkSecondary,
+                    modifier = Modifier.size(14.dp),
                 )
                 Text(
                     text = if (copied) "Copied" else "Copy",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (copied) MintPrimary else InkSecondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (copied) colors.ink else colors.inkSecondary,
                 )
             }
         }
-        HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MidnightSurface)
+                .background(colors.surface)
                 .horizontalScroll(rememberScrollState())
                 .padding(14.dp),
         ) {
             Text(
                 text = code,
                 style = HermesMonoStyle,
-                color = InkPrimary,
+                color = colors.ink,
             )
         }
     }
@@ -288,34 +279,34 @@ private fun MarkdownCodeBlock(
 
 @Composable
 private fun MarkdownTable(block: MarkdownBlock.Table) {
+    val colors = Tinta.colors
     val shape = RoundedCornerShape(MintShapes.md)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(MidnightSurface)
-            .border(1.dp, MidnightHairline, shape)
+            .background(colors.surface)
             .horizontalScroll(rememberScrollState()),
     ) {
         Row(
-            modifier = Modifier.background(MidnightSurfaceElevated),
+            modifier = Modifier.background(colors.surfaceElevated),
         ) {
             block.headers.forEach { cell ->
                 TableCell(
                     spans = cell,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.ink,
                 )
             }
         }
         block.rows.forEach { row ->
-            HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
+            HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
             Row {
                 row.forEach { cell ->
                     TableCell(
                         spans = cell,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = InkSecondary,
+                        color = colors.inkSecondary,
                     )
                 }
             }
@@ -344,14 +335,15 @@ private fun MarkdownImage(
     url: String,
     alt: String,
 ) {
+    val colors = Tinta.colors
     val model = rememberCoilImageModel(url)
     val shape = RoundedCornerShape(MintShapes.md)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(MidnightSurface)
-            .border(1.dp, MidnightHairline, shape),
+            .background(colors.surface)
+            .border(0.75.dp, colors.hairline, shape),
     ) {
         AsyncImage(
             model = model,
@@ -364,8 +356,8 @@ private fun MarkdownImage(
         if (alt.isNotBlank()) {
             Text(
                 text = alt,
-                style = MaterialTheme.typography.labelMedium,
-                color = InkMuted,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkMuted,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
@@ -386,12 +378,13 @@ fun rememberCoilImageModel(source: String): Any {
 
 @Composable
 fun buildInlineAnnotatedString(spans: List<InlineSpan>): AnnotatedString {
-    return remember(spans) {
+    val colors = Tinta.colors
+    return remember(spans, colors) {
         buildAnnotatedString {
             spans.forEach { span ->
                 when (span) {
                     is InlineSpan.Text -> append(span.text)
-                    is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                         append(span.text)
                     }
                     is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
@@ -400,9 +393,9 @@ fun buildInlineAnnotatedString(spans: List<InlineSpan>): AnnotatedString {
                     is InlineSpan.Code -> withStyle(
                         SpanStyle(
                             fontFamily = HermesMonoFamily,
-                            fontSize = 14.sp,
-                            background = MidnightSurfaceElevated,
-                            color = MintPrimary,
+                            fontSize = 13.5.sp,
+                            background = colors.surfaceElevated,
+                            color = colors.ink,
                         ),
                     ) {
                         append(" ${span.text} ")
@@ -413,7 +406,7 @@ fun buildInlineAnnotatedString(spans: List<InlineSpan>): AnnotatedString {
                                 url = span.url,
                                 styles = TextLinkStyles(
                                     style = SpanStyle(
-                                        color = MintPrimary,
+                                        color = colors.ink,
                                         textDecoration = TextDecoration.Underline,
                                     ),
                                 ),

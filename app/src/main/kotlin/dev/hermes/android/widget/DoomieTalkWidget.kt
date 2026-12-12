@@ -55,13 +55,13 @@ class DoomieTalkWidget : GlanceAppWidget() {
     }
 
     companion object {
-        private val BgColor = Color(0xFF0E1117)
-        private val SurfaceColor = Color(0xFF171B24)
-        private val Surface2Color = Color(0xFF222835)
-        private val AccentColor = Color(0xFF46DCA8)
-        private val OnAccentColor = Color(0xFF06180F)
-        private val InkColor = Color(0xFFE8EAEE)
-        private val MutedColor = Color(0xFF8E97A6)
+        private val BgColor = Color(0xFF09090B)
+        private val SurfaceColor = Color(0xFF141418)
+        private val Surface2Color = Color(0xFF202026)
+        private val AccentColor = Color(0xFFFAFAFA)
+        private val OnAccentColor = Color(0xFF09090B)
+        private val InkColor = Color(0xFFFAFAFA)
+        private val MutedColor = Color(0xFF76767E)
 
         suspend fun loadWidgetState(
             context: Context,

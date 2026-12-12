@@ -1,12 +1,28 @@
 package dev.hermes.android.ui.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,11 +54,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -73,6 +91,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -82,6 +101,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
@@ -96,24 +116,13 @@ import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
-import dev.hermes.android.ui.theme.AmberApproval
-import dev.hermes.android.ui.theme.AmberBorder
-import dev.hermes.android.ui.theme.AmberOnApproval
-import dev.hermes.android.ui.theme.AmberSurface
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightHairlineStrong
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
+import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintOnPrimary
-import dev.hermes.android.ui.theme.MintPrimary
+import dev.hermes.android.ui.theme.MintMotion
 import dev.hermes.android.ui.theme.MintShapes
-import dev.hermes.android.ui.theme.MintSoft
 import dev.hermes.android.ui.theme.MintTouch
+import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.tactilePress
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -134,6 +143,7 @@ fun HomeScreen(
     onOpenUpdateSheet: () -> Unit,
 ) {
     val view = LocalView.current
+    val colors = Tinta.colors
     var activeFilter by remember { mutableStateOf(HomeFilter.ALL) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -152,315 +162,289 @@ fun HomeScreen(
         sortHomeItems(items = items, filter = activeFilter, query = searchQuery)
     }
 
-    Scaffold(
-        containerColor = MidnightBg,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MidnightBg)
-                    .windowInsetsPadding(
-                        WindowInsets.statusBars.union(
-                            WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                        ),
-                    )
-                    .testTag("top_app_bar"),
-            ) {
-                Row(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg),
+    ) {
+        Scaffold(
+            containerColor = colors.bg,
+            contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+            topBar = {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 64.dp)
-                        .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .background(colors.bg)
+                        .windowInsetsPadding(
+                            WindowInsets.statusBars.union(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                            ),
+                        )
+                        .testTag("top_app_bar"),
                 ) {
-                    Text(
-                        text = "Doomie",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = InkPrimary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(
-                            onClick = {
-                                MintHaptics.tap(view)
-                                searchOpen = !searchOpen
-                                if (!searchOpen) searchQuery = ""
-                            },
-                            modifier = Modifier
-                                .size(MintTouch.icon)
-                                .testTag("home_search_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = if (searchOpen) "Close search" else "Search",
-                                tint = InkPrimary,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                MintHaptics.tap(view)
-                                onOpenSettings()
-                            },
-                            modifier = Modifier
-                                .size(MintTouch.icon)
-                                .testTag("home_settings_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Settings",
-                                tint = InkPrimary,
-                            )
-                        }
-                    }
-                }
-
-                if (searchOpen) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search", color = InkMuted) },
-                        singleLine = true,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = InkMuted,
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("home_search_field"),
-                        shape = RoundedCornerShape(24.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MidnightSurfaceElevated,
-                            unfocusedContainerColor = MidnightSurfaceElevated,
-                            focusedBorderColor = MintPrimary,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedTextColor = InkPrimary,
-                            unfocusedTextColor = InkPrimary,
-                        ),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilterPill("All", activeFilter == HomeFilter.ALL) {
-                        MintHaptics.tap(view)
-                        activeFilter = HomeFilter.ALL
-                    }
-                    FilterPill("Agents", activeFilter == HomeFilter.AGENTS) {
-                        MintHaptics.tap(view)
-                        activeFilter = HomeFilter.AGENTS
-                    }
-                    FilterPill("Groups", activeFilter == HomeFilter.GROUPS) {
-                        MintHaptics.tap(view)
-                        activeFilter = HomeFilter.GROUPS
-                    }
-                    FilterPill("Projects", activeFilter == HomeFilter.PROJECTS) {
-                        MintHaptics.tap(view)
-                        activeFilter = HomeFilter.PROJECTS
-                    }
-                }
-            }
-        },
-        floatingActionButton = {
-            // Circular Mint "+" FAB to create an agent, group, or project
-            Surface(
-                shape = CircleShape,
-                color = MintPrimary,
-                contentColor = MintOnPrimary,
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        MintHaptics.tap(view)
-                        showAddSheet = true
-                    }
-                    .semantics {
-                        contentDescription = "Add new agent, group, or project"
-                    }
-                    .testTag("home_add_fab"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Add",
-                        tint = MintOnPrimary,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 104.dp),
-        ) {
-            if (isOfflineBannerVisible) {
-                item(key = "offline-banner") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(MintShapes.md))
-                            .background(AmberSurface)
-                            .border(1.dp, AmberBorder, RoundedCornerShape(MintShapes.md))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("offline_banner"),
+                            .defaultMinSize(minHeight = 56.dp)
+                            .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WifiOff,
-                            contentDescription = null,
-                            tint = AmberApproval,
-                            modifier = Modifier.size(20.dp),
-                        )
                         Text(
-                            text = "Can't reach your server. Retrying…",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = AmberApproval,
+                            text = "Doomie",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.ink,
                         )
-                    }
-                }
-            }
-
-            if (activeFilter == HomeFilter.ALL && availableUpdate != null) {
-                item(key = "update-row") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
-                            .clickable {
-                                MintHaptics.tap(view)
-                                onOpenUpdateSheet()
-                            }
-                            .padding(horizontal = 20.dp, vertical = 6.dp)
-                            .testTag("home_update_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier.width(58.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val searchInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    searchOpen = !searchOpen
+                                    if (!searchOpen) searchQuery = ""
+                                },
+                                interactionSource = searchInteraction,
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(MintShapes.sm))
-                                    .background(MintSoft),
-                                contentAlignment = Alignment.Center,
+                                    .size(MintTouch.icon)
+                                    .tactilePress(searchInteraction, 0.90f)
+                                    .testTag("home_search_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SystemUpdate,
-                                    contentDescription = null,
-                                    tint = MintPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                                    contentDescription = if (searchOpen) "Close search" else "Search",
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                            val settingsInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    onOpenSettings()
+                                },
+                                interactionSource = settingsInteraction,
+                                modifier = Modifier
+                                    .size(MintTouch.icon)
+                                    .tactilePress(settingsInteraction, 0.90f)
+                                    .testTag("home_settings_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Settings",
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(21.dp),
                                 )
                             }
                         }
-                        Text(
-                            text = "Version ${availableUpdate.versionTag} is ready",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = InkSecondary,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Update",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MintPrimary,
+                    }
+
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = {
+                                Text(
+                                    "Search",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkMuted,
+                                )
+                            },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .defaultMinSize(minHeight = 46.dp)
+                                .testTag("home_search_field"),
+                            shape = CircleShape,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = colors.surface,
+                                unfocusedContainerColor = colors.surface,
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedTextColor = colors.ink,
+                                unfocusedTextColor = colors.ink,
+                                cursorColor = colors.primary,
+                            ),
                         )
                     }
                 }
-            }
-
-            if (visibleItems.isEmpty()) {
-                item(key = "empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 72.dp, horizontal = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        MidnightMintBuddy(
-                            mood = BuddyMood.SLEEPING,
-                            size = 84.dp,
-                            showDisc = true,
-                        )
-                        Text(
-                            text = if (searchQuery.isNotBlank()) {
-                                "Nothing matches \"$searchQuery\"."
-                            } else {
-                                "Nothing here yet."
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
-                        )
-                        Text(
-                            text = if (searchQuery.isNotBlank()) {
-                                "Try clearing your search or switching tabs."
-                            } else {
-                                "Your agents, groups, and projects will appear here."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = InkMuted,
-                        )
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
+            ) {
+                if (isOfflineBannerVisible) {
+                    item(key = "offline-banner") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clip(RoundedCornerShape(MintShapes.md))
+                                .background(colors.amberSurface)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("offline_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WifiOff,
+                                contentDescription = null,
+                                tint = colors.amber,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Can't reach your server. Retrying…",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.amber,
+                            )
+                        }
                     }
                 }
-            }
 
-            itemsIndexed(visibleItems, key = { _, item -> item.key }) { index, item ->
-                if (index > 0 || (activeFilter == HomeFilter.ALL && availableUpdate != null)) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 92.dp, end = 0.dp),
-                        thickness = 1.dp,
-                        color = MidnightHairline,
+                if (activeFilter == HomeFilter.ALL && availableUpdate != null) {
+                    item(key = "update-row") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(MintShapes.md))
+                                .background(colors.surface)
+                                .clickable {
+                                    MintHaptics.tap(view)
+                                    onOpenUpdateSheet()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                .testTag("home_update_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Version ${availableUpdate.versionTag} is ready",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Update",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                            )
+                        }
+                    }
+                }
+
+                if (visibleItems.isEmpty()) {
+                    item(key = "empty") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 80.dp, horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            MidnightMintBuddy(
+                                mood = BuddyMood.SLEEPING,
+                                size = 76.dp,
+                                showDisc = false,
+                            )
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Nothing matches \"$searchQuery\"."
+                                } else {
+                                    "Nothing here yet."
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Try clearing your search or switching tabs."
+                                } else {
+                                    "Your agents, groups, and projects will appear here."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkMuted,
+                            )
+                        }
+                    }
+                }
+
+                itemsIndexed(visibleItems, key = { _, item -> item.key }) { index, item ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 82.dp, end = 20.dp),
+                            thickness = 0.75.dp,
+                            color = colors.hairline,
+                        )
+                    }
+                    HomeChatRow(
+                        item = item,
+                        avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
+                            agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                        } else {
+                            null
+                        },
+                        offline = isOfflineBannerVisible,
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onOpenItem(item)
+                        },
+                        onLongClick = {
+                            MintHaptics.longPress(view)
+                            contextRowItem = item
+                        },
+                        onTogglePin = { onTogglePin(item.key) },
+                        onMarkAsRead = { onMarkAsRead(item.key) },
                     )
                 }
-                HomeChatRow(
-                    item = item,
-                    avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
-                        agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
-                    } else {
-                        null
-                    },
-                    offline = isOfflineBannerVisible,
-                    onClick = {
-                        MintHaptics.tap(view)
-                        onOpenItem(item)
-                    },
-                    onLongClick = {
-                        MintHaptics.longPress(view)
-                        contextRowItem = item
-                    },
-                    onTogglePin = { onTogglePin(item.key) },
-                    onMarkAsRead = { onMarkAsRead(item.key) },
-                )
             }
         }
+
+        // D5-D Plano Tinta centered floating morph dock (0 borders, flat matte surface, no heavy shadow)
+        TintaMorphDock(
+            activeFilter = activeFilter,
+            onSelectFilter = { next ->
+                MintHaptics.tap(view)
+                activeFilter = next
+            },
+            onAddClick = {
+                MintHaptics.tap(view)
+                showAddSheet = true
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        )
     }
 
     // "+" Add menu bottom sheet
     if (showAddSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAddSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -470,13 +454,14 @@ fun HomeScreen(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
                     .testTag("home_add_sheet"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = "New",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
+                Spacer(modifier = Modifier.height(2.dp))
                 HomeAddActionRow(
                     icon = Icons.Rounded.SmartToy,
                     title = "New agent",
@@ -523,8 +508,8 @@ fun HomeScreen(
         var selectedAccent by remember { mutableLongStateOf(AgentAccentSwatches.first()) }
         ModalBottomSheet(
             onDismissRequest = { showCreateAgentSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -539,8 +524,8 @@ fun HomeScreen(
             ) {
                 Text(
                     text = "New agent",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -548,17 +533,17 @@ fun HomeScreen(
                 ) {
                     MidnightMintBuddy(
                         mood = BuddyMood.IDLE,
-                        size = 76.dp,
+                        size = 72.dp,
                         accentColor = Color(selectedAccent),
                         shape = selectedShape,
                         animationSeed = "create:${selectedShape.wireValue}",
-                        showDisc = true,
+                        showDisc = false,
                     )
                 }
                 Text(
                     text = "Buddy style",
                     style = MaterialTheme.typography.labelMedium,
-                    color = InkMuted,
+                    color = colors.inkMuted,
                 )
                 BuddyShapeGrid(
                     selectedShape = selectedShape,
@@ -582,8 +567,8 @@ fun HomeScreen(
                                 .clip(CircleShape)
                                 .background(Color(swatchHex))
                                 .border(
-                                    width = if (isSelected) 2.5.dp else 1.dp,
-                                    color = if (isSelected) InkPrimary else Color.Transparent,
+                                    width = if (isSelected) 2.dp else 0.dp,
+                                    color = if (isSelected) colors.ink else Color.Transparent,
                                     shape = CircleShape,
                                 )
                                 .clickable {
@@ -596,64 +581,33 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Selected color",
-                                    tint = MintOnPrimary,
+                                    tint = Color(0xFF09090B),
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
                     }
                 }
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = agentName,
                     onValueChange = { agentName = it },
-                    label = { Text("Agent name") },
-                    placeholder = { Text("e.g. Research Lead", color = InkMuted) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightSurfaceElevated,
-                        unfocusedContainerColor = MidnightSurfaceElevated,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
+                    label = "Agent name",
+                    placeholder = "e.g. Research Lead",
                 )
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = agentRole,
                     onValueChange = { agentRole = it },
-                    label = { Text("Role / description (optional)") },
-                    placeholder = { Text("What this agent owns", color = InkMuted) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightSurfaceElevated,
-                        unfocusedContainerColor = MidnightSurfaceElevated,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
+                    label = "Role / description (optional)",
+                    placeholder = "What this agent owns",
                 )
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = agentSoul,
                     onValueChange = { agentSoul = it },
-                    label = { Text("Instructions (optional)") },
-                    placeholder = { Text("Initial SOUL.md instructions", color = InkMuted) },
+                    label = "Instructions (optional)",
+                    placeholder = "Initial SOUL.md instructions",
+                    singleLine = false,
                     minLines = 2,
                     maxLines = 5,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightSurfaceElevated,
-                        unfocusedContainerColor = MidnightSurfaceElevated,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
                 )
                 Button(
                     onClick = {
@@ -673,8 +627,8 @@ fun HomeScreen(
                         .height(MintTouch.std),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MintPrimary,
-                        contentColor = MintOnPrimary,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                     ),
                 ) {
                     Text("Create agent", style = MaterialTheme.typography.labelLarge)
@@ -683,12 +637,12 @@ fun HomeScreen(
         }
     }
 
-    // Long-press Pin/Unpin / Talk / Read sheet
+    // Long-press Pin/Unpin / Read sheet
     contextRowItem?.let { selected ->
         ModalBottomSheet(
             onDismissRequest = { contextRowItem = null },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -712,13 +666,13 @@ fun HomeScreen(
                             null
                         },
                         offline = isOfflineBannerVisible,
-                        size = 56.dp,
+                        size = 48.dp,
                     )
                     Column {
                         Text(
                             text = selected.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = InkPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
                         )
                         Text(
                             text = when (selected.kind) {
@@ -726,8 +680,8 @@ fun HomeScreen(
                                 HomeItemKind.GROUP -> "Group"
                                 HomeItemKind.PROJECT -> "Project"
                             },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = InkMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
                         )
                     }
                 }
@@ -783,8 +737,8 @@ fun HomeScreen(
         }
         ModalBottomSheet(
             onDismissRequest = { showCreateGroupSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -794,35 +748,23 @@ fun HomeScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = "New group",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = groupName,
                     onValueChange = { groupName = it },
-                    label = { Text("Group name", color = InkMuted) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("create_group_name_field"),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
+                    label = "Group name",
+                    modifier = Modifier.testTag("create_group_name_field"),
                 )
                 Text(
                     text = "Agents",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = InkSecondary,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.inkSecondary,
                 )
                 Row(
                     modifier = Modifier
@@ -834,28 +776,23 @@ fun HomeScreen(
                         val picked = agent.id in selectedMembers
                         Surface(
                             shape = CircleShape,
-                            color = if (picked) MintSoft else MidnightSurfaceElevated,
+                            color = if (picked) colors.primary else colors.surfaceElevated,
                             modifier = Modifier
-                                .height(MintTouch.chip)
+                                .height(40.dp)
                                 .clip(CircleShape)
-                                .border(
-                                    1.dp,
-                                    if (picked) MintPrimary else MidnightHairline,
-                                    CircleShape,
-                                )
                                 .clickable {
                                     MintHaptics.tap(view)
                                     if (picked) selectedMembers.remove(agent.id) else selectedMembers.add(agent.id)
                                 },
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 AgentAvatar(
                                     mood = BuddyMood.IDLE,
-                                    size = 24.dp,
+                                    size = 22.dp,
                                     accentColor = Color(agent.accentHex),
                                     avatarDataUrl = agent.avatarDataUrl,
                                     buddyShape = agent.buddyShape,
@@ -863,28 +800,20 @@ fun HomeScreen(
                                 )
                                 Text(
                                     text = agent.displayName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (picked) MintPrimary else InkPrimary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (picked) colors.onPrimary else colors.ink,
                                 )
                             }
                         }
                     }
                 }
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = groupContext,
                     onValueChange = { groupContext = it },
-                    label = { Text("Context (optional)", color = InkMuted) },
+                    label = "Context (optional)",
+                    singleLine = false,
+                    minLines = 2,
                     maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
                 )
                 Button(
                     onClick = {
@@ -895,12 +824,12 @@ fun HomeScreen(
                     enabled = groupName.isNotBlank() && selectedMembers.isNotEmpty(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MintTouch.key)
+                        .height(MintTouch.std)
                         .testTag("confirm_create_group_button"),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MintPrimary,
-                        contentColor = MintOnPrimary,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                     ),
                 ) {
                     Text("Create group", style = MaterialTheme.typography.labelLarge)
@@ -918,8 +847,8 @@ fun HomeScreen(
 
         ModalBottomSheet(
             onDismissRequest = { showCreateProjectSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -929,52 +858,29 @@ fun HomeScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = "New project",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = projectName,
                     onValueChange = { projectName = it },
-                    label = { Text("Project name", color = InkMuted) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("create_project_name_field"),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
+                    label = "Project name",
+                    modifier = Modifier.testTag("create_project_name_field"),
                 )
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = projectPath,
                     onValueChange = { projectPath = it },
-                    label = { Text("Workspace path (optional)", color = InkMuted) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
+                    label = "Workspace path (optional)",
                 )
                 if (agents.isNotEmpty()) {
                     Text(
                         text = "Default agent",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = InkSecondary,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkSecondary,
                     )
                     Row(
                         modifier = Modifier
@@ -984,7 +890,7 @@ fun HomeScreen(
                     ) {
                         agents.forEach { agent ->
                             val picked = agent.id == selectedAgentId
-                            FilterPill(
+                            SelectableChip(
                                 label = agent.displayName,
                                 selected = picked,
                                 onClick = {
@@ -995,21 +901,13 @@ fun HomeScreen(
                         }
                     }
                 }
-                OutlinedTextField(
+                TintaSheetTextField(
                     value = projectDesc,
                     onValueChange = { projectDesc = it },
-                    label = { Text("Description (optional)", color = InkMuted) },
+                    label = "Description (optional)",
+                    singleLine = false,
+                    minLines = 2,
                     maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
-                    ),
                 )
                 Button(
                     onClick = {
@@ -1025,12 +923,12 @@ fun HomeScreen(
                     enabled = projectName.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MintTouch.key)
+                        .height(MintTouch.std)
                         .testTag("confirm_create_project_button"),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MintPrimary,
-                        contentColor = MintOnPrimary,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                     ),
                 ) {
                     Text("Create project", style = MaterialTheme.typography.labelLarge)
@@ -1040,28 +938,186 @@ fun HomeScreen(
     }
 }
 
+/**
+ * D5-D Plano Tinta — centered floating morph dock (0 borders, flat matte fill,
+ * active filter morphs to show label, inverted circular "+" button on right).
+ */
 @Composable
-private fun FilterPill(
+private fun TintaMorphDock(
+    activeFilter: HomeFilter,
+    onSelectFilter: (HomeFilter) -> Unit,
+    onAddClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    val tabs = remember {
+        listOf(
+            Triple(HomeFilter.ALL, "All", Icons.Rounded.ChatBubbleOutline),
+            Triple(HomeFilter.AGENTS, "Agents", Icons.Rounded.SmartToy),
+            Triple(HomeFilter.GROUPS, "Groups", Icons.Rounded.Groups),
+            Triple(HomeFilter.PROJECTS, "Projects", Icons.Rounded.FolderOpen),
+        )
+    }
+
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(colors.surface)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+            .testTag("home_morph_dock"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        tabs.forEach { (filter, label, icon) ->
+            val selected = activeFilter == filter
+            val interaction = remember { MutableInteractionSource() }
+            val pillBg by animateColorAsState(
+                targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
+                animationSpec = tween(180),
+                label = "dock-tab-bg",
+            )
+            val contentTint by animateColorAsState(
+                targetValue = if (selected) colors.ink else colors.inkMuted,
+                animationSpec = tween(180),
+                label = "dock-tab-tint",
+            )
+            Row(
+                modifier = Modifier
+                    .height(40.dp)
+                    .defaultMinSize(minWidth = 40.dp)
+                    .tactilePress(interaction, 0.93f)
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = { onSelectFilter(filter) },
+                    )
+                    .padding(horizontal = if (selected) 13.dp else 10.dp)
+                    .semantics { contentDescription = label }
+                    .testTag("home_filter_${filter.name.lowercase()}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentTint,
+                    modifier = Modifier.size(19.dp),
+                )
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = fadeIn(tween(140)) + expandHorizontally(tween(180)),
+                    exit = fadeOut(tween(100)) + shrinkHorizontally(tween(140)),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(2.dp))
+
+        // Inverted circular "+" button inside the dock
+        val addInteraction = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .tactilePress(addInteraction, 0.90f)
+                .clip(CircleShape)
+                .background(colors.primary)
+                .clickable(
+                    interactionSource = addInteraction,
+                    indication = null,
+                    onClick = onAddClick,
+                )
+                .semantics {
+                    contentDescription = "Add new agent, group, or project"
+                }
+                .testTag("home_add_fab"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Add",
+                tint = colors.onPrimary,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TintaSheetTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = 1,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted) },
+        placeholder = placeholder?.let {
+            { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.inkMuted) }
+        },
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(MintShapes.md),
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = colors.surfaceElevated,
+            unfocusedContainerColor = colors.surfaceElevated,
+            focusedBorderColor = colors.hairlineStrong,
+            unfocusedBorderColor = Color.Transparent,
+            focusedTextColor = colors.ink,
+            unfocusedTextColor = colors.ink,
+            cursorColor = colors.primary,
+        ),
+    )
+}
+
+@Composable
+private fun SelectableChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
     Surface(
         shape = CircleShape,
-        color = if (selected) MintSoft else MidnightSurfaceElevated,
+        color = if (selected) colors.primary else colors.surfaceElevated,
         modifier = Modifier
-            .height(MintTouch.chip)
+            .height(38.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 18.dp),
+            modifier = Modifier.padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) MintPrimary else InkSecondary,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) colors.onPrimary else colors.inkSecondary,
             )
         }
     }
@@ -1069,20 +1125,22 @@ private fun FilterPill(
 
 @Composable
 private fun HomeAddActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     title: String,
     subtitle: String,
     tag: String,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
+            .defaultMinSize(minHeight = 58.dp)
+            .tactilePress(interaction, 0.97f)
             .clip(RoundedCornerShape(MintShapes.md))
-            .background(MidnightSurfaceElevated)
-            .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md))
-            .clickable(onClick = onClick)
+            .background(colors.surfaceElevated)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
@@ -1090,30 +1148,30 @@ private fun HomeAddActionRow(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(38.dp)
                 .clip(CircleShape)
-                .background(MintSoft),
+                .background(colors.surface3),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MintPrimary,
-                modifier = Modifier.size(20.dp),
+                tint = colors.ink,
+                modifier = Modifier.size(19.dp),
             )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = InkPrimary,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = InkMuted,
+                color = colors.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1137,7 +1195,7 @@ private fun HomeItemAvatar(
             avatarDataUrl = avatarDataUrl,
             buddyShape = item.buddyShape,
             animationSeed = item.targetId,
-            showDisc = true,
+            showDisc = false,
         )
 
         HomeItemKind.GROUP -> GroupDuoBuddy(
@@ -1161,6 +1219,53 @@ private fun HomeItemAvatar(
     }
 }
 
+@Composable
+private fun QuietTypingPreview(
+    label: String,
+    tint: Color,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    val pulse = if (reducedMotion) {
+        0.7f
+    } else {
+        val transition = rememberInfiniteTransition(label = "home-typing-pulse")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "home-typing-phase",
+        )
+        value
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        for (dot in 0..2) {
+            val dist = kotlin.math.abs(pulse - dot)
+            val alpha = if (reducedMotion) 0.7f else (1f - (dist.coerceAtMost(1.2f) / 1.2f) * 0.65f)
+            Box(
+                modifier = Modifier
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(tint.copy(alpha = alpha)),
+            )
+        }
+        Spacer(modifier = Modifier.width(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeChatRow(
@@ -1172,19 +1277,37 @@ private fun HomeChatRow(
     onTogglePin: () -> Unit,
     onMarkAsRead: () -> Unit,
 ) {
+    val colors = Tinta.colors
+    val interaction = remember { MutableInteractionSource() }
+    val isWorking = item.mood == BuddyMood.THINKING ||
+        item.mood == BuddyMood.USING_TOOL ||
+        item.mood == BuddyMood.SPEAKING
+    val isHighlighted = item.unreadCount > 0 || item.hasPendingApproval
+    val isUntouched = item.timestampLabel.isBlank() && !isHighlighted && !isWorking
+
+    val titleWeight = when {
+        isHighlighted -> FontWeight.SemiBold
+        isUntouched -> FontWeight.Normal
+        else -> FontWeight.Medium
+    }
+    val titleColor = if (isUntouched) colors.inkSecondary else colors.ink
+
     val accessibleSummary = buildString {
         if (item.isPinned) append("Pinned. ")
         append(item.title).append(". ")
         if (item.hasPendingApproval) append("Needs your OK: ")
         append(item.preview).append(". ")
-        append(item.timestampLabel)
+        if (item.timestampLabel.isNotBlank()) append(item.timestampLabel)
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = MintTouch.row)
+            .tactilePress(interaction, 0.985f)
             .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
@@ -1204,13 +1327,13 @@ private fun HomeChatRow(
                 }
                 customActions = actions
             }
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HomeItemAvatar(
             item = item,
             offline = offline,
-            size = 58.dp,
+            size = 48.dp,
             avatarDataUrl = avatarDataUrl,
         )
 
@@ -1220,82 +1343,103 @@ private fun HomeChatRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = InkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = item.preview,
-                style = MaterialTheme.typography.bodyMedium,
-                color = when {
-                    item.hasPendingApproval -> AmberApproval
-                    item.mood == BuddyMood.THINKING || item.mood == BuddyMood.USING_TOOL || item.mood == BuddyMood.SPEAKING -> MintPrimary
-                    else -> InkMuted
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (item.isPinned) {
-                    Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = "Pinned",
-                        tint = InkMuted,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
                 Text(
-                    text = item.timestampLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (item.unreadCount > 0 && !item.hasPendingApproval) MintPrimary else InkMuted,
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = titleWeight,
+                    ),
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (item.isPinned || item.timestampLabel.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (item.isPinned) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "Pinned",
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        if (item.timestampLabel.isNotBlank()) {
+                            Text(
+                                text = item.timestampLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                    }
+                }
             }
 
-            when {
-                item.hasPendingApproval -> {
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
-                            .clip(CircleShape)
-                            .background(AmberApproval)
-                            .padding(horizontal = 7.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "OK",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = AmberOnApproval,
-                        )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    when {
+                        item.hasPendingApproval -> {
+                            // Soft amber font ONLY — zero OK container badge, zero extra dots
+                            Text(
+                                text = item.preview.ifBlank { "Waiting for your approval" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.amber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        isWorking -> {
+                            val label = when (item.mood) {
+                                BuddyMood.SPEAKING -> "Writing…"
+                                BuddyMood.USING_TOOL -> "Working…"
+                                else -> "Thinking…"
+                            }
+                            QuietTypingPreview(label = label, tint = colors.inkSecondary)
+                        }
+
+                        else -> {
+                            Text(
+                                text = item.preview,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (item.unreadCount > 0) colors.inkSecondary else colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
-                item.unreadCount > 0 -> {
+                if (item.unreadCount > 0 && !item.hasPendingApproval) {
+                    Spacer(modifier = Modifier.width(10.dp))
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
+                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
                             .clip(CircleShape)
-                            .background(MintPrimary)
-                            .padding(horizontal = 7.dp),
+                            .background(colors.primary)
+                            .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = item.unreadCount.toString(),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MintOnPrimary,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.onPrimary,
                         )
                     }
                 }
@@ -1306,32 +1450,33 @@ private fun HomeChatRow(
 
 @Composable
 private fun ContextActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val colors = Tinta.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = MintTouch.std)
             .clip(RoundedCornerShape(MintShapes.md))
-            .background(MidnightSurfaceElevated)
+            .background(colors.surfaceElevated)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (enabled) InkSecondary else InkMuted,
-            modifier = Modifier.size(22.dp),
+            tint = if (enabled) colors.inkSecondary else colors.inkMuted,
+            modifier = Modifier.size(20.dp),
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = if (enabled) InkPrimary else InkMuted,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+            color = if (enabled) colors.ink else colors.inkMuted,
         )
     }
 }

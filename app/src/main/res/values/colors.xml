@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="midnight_bg">#0E1117</color>
-    <color name="midnight_surface">#171B24</color>
-    <color name="midnight_surface_2">#222835</color>
-    <color name="midnight_accent">#46DCA8</color>
-    <color name="midnight_on_accent">#06180F</color>
-    <color name="midnight_ink">#E8EAEE</color>
-    <color name="midnight_muted">#8E97A6</color>
-    <color name="midnight_warn">#F0B45A</color>
+    <color name="launcher_paper_bg">#F7F7F5</color>
+    <color name="midnight_bg">#09090B</color>
+    <color name="midnight_surface">#141418</color>
+    <color name="midnight_surface_2">#202026</color>
+    <color name="midnight_accent">#FAFAFA</color>
+    <color name="midnight_on_accent">#09090B</color>
+    <color name="midnight_ink">#FAFAFA</color>
+    <color name="midnight_muted">#76767E</color>
+    <color name="midnight_warn">#E5AE58</color>
 </resources>

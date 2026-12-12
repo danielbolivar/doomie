@@ -530,7 +530,7 @@ data class ProfileDto(
             mood = BuddyMood.IDLE,
             lastSessionId = canonicalId ?: lastSession?.effectiveId,
             lastPreview = resolvedPreview,
-            lastUpdatedLabel = resolvedUpdatedAt?.take(10) ?: "Now",
+            lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(resolvedUpdatedAt),
             hasAvatar = hasAvatar,
             avatarDataUrl = avatarDataUrl,
             buddyShape = resolvedShape,
@@ -580,7 +580,7 @@ data class GroupSummaryDto(
             memberNames = members.map { it.displayName },
             lastPreview = lastMessage?.takeIf { it.isNotBlank() }
                 ?: "${members.size} agents in room",
-            lastUpdatedLabel = updatedAt?.take(10) ?: "Now",
+            lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(updatedAt),
             latestSeq = latestSeq,
             authorityEpoch = authorityEpoch,
             driverStatus = driverStatus,
@@ -645,7 +645,7 @@ data class ProjectSessionPreviewDto(
             title = title?.takeIf { it.isNotBlank() } ?: id,
             preview = preview ?: "",
             agentProfileId = agentProfileId ?: profile ?: fallbackProfile,
-            lastActiveLabel = lastActive?.take(10) ?: "Recent",
+            lastActiveLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(lastActive),
             branch = branch,
             unreadCount = unread,
             isPinned = pinned,
@@ -690,7 +690,7 @@ data class ProjectTreeNodeDto(
             lastPreview = firstSession?.preview
                 ?: firstSession?.title
                 ?: "$sessionCount sessions",
-            lastUpdatedLabel = lastActive?.take(10) ?: "Recent",
+            lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(lastActive),
             accentHex = accents[index % accents.size],
             path = path,
             isAuto = isAuto,
@@ -742,7 +742,7 @@ data class SessionListRowDto(
         val resolvedPreview = lastReply?.takeIf { it.isNotBlank() }
             ?: preview?.takeIf { it.isNotBlank() }
             ?: ""
-        val timeLabel = (lastActive ?: startedAt)?.take(10) ?: ""
+        val timeLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(lastActive ?: startedAt)
         return AgentSessionSummary(
             id = rawId,
             resolvedId = targetId,

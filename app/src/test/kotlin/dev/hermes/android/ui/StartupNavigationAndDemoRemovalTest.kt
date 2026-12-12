@@ -255,10 +255,10 @@ class StartupNavigationAndDemoRemovalTest {
         // 3. Home -> Settings -> Connect -> QrScanner -> Back pops cleanly
         composeRule.onNodeWithTag("home_settings_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Manage connection").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("settings_manage_connection_button").fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.onNodeWithText("Manage connection").performClick()
+        composeRule.onNodeWithTag("settings_manage_connection_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Connect your Hermes server").fetchSemanticsNodes().isNotEmpty()
         }
@@ -276,7 +276,7 @@ class StartupNavigationAndDemoRemovalTest {
 
         pressBack()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Manage connection").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("settings_manage_connection_button").fetchSemanticsNodes().isNotEmpty()
         }
 
         pressBack()

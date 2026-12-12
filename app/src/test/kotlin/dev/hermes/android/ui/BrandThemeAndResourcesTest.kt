@@ -3,13 +3,16 @@ package dev.hermes.android.ui
 import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import dev.hermes.android.R
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
 import dev.hermes.android.ui.theme.AmberApproval
+import dev.hermes.android.ui.theme.DarkTintaColors
 import dev.hermes.android.ui.theme.HermesMonoStyle
+import dev.hermes.android.ui.theme.LightTintaColors
 import dev.hermes.android.ui.theme.MidnightBg
 import dev.hermes.android.ui.theme.MidnightMintTypography
 import dev.hermes.android.ui.theme.MidnightSurface
@@ -45,26 +48,33 @@ class BrandThemeAndResourcesTest {
     }
 
     @Test
-    fun `Midnight Mint color constants match specification`() {
-        assertEquals(0xFF0E1117.toInt(), MidnightBg.toArgb())
-        assertEquals(0xFF171B24.toInt(), MidnightSurface.toArgb())
-        assertEquals(0xFF222835.toInt(), MidnightSurfaceElevated.toArgb())
-        assertEquals(0xFF46DCA8.toInt(), MintPrimary.toArgb())
-        assertEquals(0xFF06180F.toInt(), MintOnPrimary.toArgb())
-        assertEquals(0xFFF0B45A.toInt(), AmberApproval.toArgb())
-        assertEquals(0xFF253041.toInt(), UserBubble.toArgb())
+    fun `Tinta Dark and Light color palettes match specification`() {
+        assertEquals(0xFF09090B.toInt(), MidnightBg.toArgb())
+        assertEquals(0xFF141418.toInt(), MidnightSurface.toArgb())
+        assertEquals(0xFF202026.toInt(), MidnightSurfaceElevated.toArgb())
+        assertEquals(0xFFFAFAFA.toInt(), MintPrimary.toArgb())
+        assertEquals(0xFF09090B.toInt(), MintOnPrimary.toArgb())
+        assertEquals(0xFFE5AE58.toInt(), AmberApproval.toArgb())
+        assertEquals(0xFF1E1E24.toInt(), UserBubble.toArgb())
 
-        assertEquals(Color(0xFF0E1117), MintColors.Bg)
-        assertEquals(Color(0xFF171B24), MintColors.Surface)
-        assertEquals(Color(0xFF222835), MintColors.Surface2)
-        assertEquals(Color(0xFF46DCA8), MintColors.Accent)
-        assertEquals(Color(0xFF06180F), MintColors.OnAccent)
-        assertEquals(Color(0xFFF0B45A), MintColors.Warn)
-        assertEquals(Color(0xFF253041), MintColors.Bubble)
+        assertEquals(Color(0xFF09090B), MintColors.Bg)
+        assertEquals(Color(0xFF141418), MintColors.Surface)
+        assertEquals(Color(0xFF202026), MintColors.Surface2)
+        assertEquals(Color(0xFFFAFAFA), MintColors.Accent)
+        assertEquals(Color(0xFF09090B), MintColors.OnAccent)
+        assertEquals(Color(0xFFE5AE58), MintColors.Warn)
+        assertEquals(Color(0xFF1E1E24), MintColors.Bubble)
+
+        assertTrue(DarkTintaColors.isDark)
+        assertFalse(LightTintaColors.isDark)
+        assertEquals(Color(0xFFFFFFFF), LightTintaColors.bg)
+        assertEquals(Color(0xFFF3F3F6), LightTintaColors.surface)
+        assertEquals(Color(0xFF09090B), LightTintaColors.ink)
+        assertEquals(Color(0xFFB86E0E), LightTintaColors.amber)
     }
 
     @Test
-    fun `all typography styles are at least 13sp and bundled fonts load non-null`() {
+    fun `Tinta typography uses calm weight ladder and bundled fonts load non-null`() {
         val styles = listOf(
             "displayLarge" to MidnightMintTypography.displayLarge,
             "displayMedium" to MidnightMintTypography.displayMedium,
@@ -85,10 +95,16 @@ class BrandThemeAndResourcesTest {
         )
         styles.forEach { (name, style) ->
             assertTrue(
-                "Expected $name fontSize (${style.fontSize}) >= 13.sp",
-                style.fontSize >= 13.sp,
+                "Expected $name fontSize (${style.fontSize}) >= 12.sp",
+                style.fontSize >= 12.sp,
+            )
+            assertTrue(
+                "Expected $name to avoid ExtraBold soup (got ${style.fontWeight})",
+                style.fontWeight != FontWeight.ExtraBold,
             )
         }
+        assertEquals(20.sp, MidnightMintTypography.titleLarge.fontSize)
+        assertEquals(FontWeight.SemiBold, MidnightMintTypography.titleLarge.fontWeight)
 
         val fontIds = listOf(
             R.font.plus_jakarta_sans_regular,
@@ -105,9 +121,10 @@ class BrandThemeAndResourcesTest {
     }
 
     @Test
-    fun `launcher drawables and widget xml inflate cleanly and foreground uses flat Midnight Mint palette without glow`() {
+    fun `launcher and notification drawables inflate cleanly and use flat B1 Papel y Tinta palette without glow`() {
         assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground))
         assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_launcher_monochrome))
+        assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_tile_talk))
         assertNotNull(ContextCompat.getDrawable(context, R.mipmap.ic_launcher))
 
         context.resources.getXml(R.xml.doomie_talk_widget_info).use { parser ->
@@ -153,12 +170,12 @@ class BrandThemeAndResourcesTest {
         }
 
         assertTrue(
-            "Expected #46DCA8 in ic_launcher_foreground",
-            0xFF46DCA8.toInt() in foundColors,
+            "Expected #09090B ink body in B1 ic_launcher_foreground",
+            0xFF09090B.toInt() in foundColors,
         )
         assertTrue(
-            "Expected #171B24 in ic_launcher_foreground",
-            0xFF171B24.toInt() in foundColors,
+            "Expected #F7F7F5 paper visor in B1 ic_launcher_foreground",
+            0xFFF7F7F5.toInt() in foundColors,
         )
         assertTrue(
             "Expected zero gradient/blur/shadow tags in ic_launcher_foreground",
@@ -169,7 +186,6 @@ class BrandThemeAndResourcesTest {
         assertFalse("Unexpected blur in ic_launcher_foreground", rawAttrsLower.contains("blur"))
         assertFalse("Unexpected shadow in ic_launcher_foreground", rawAttrsLower.contains("shadow"))
 
-        // Also check raw source XML / SVG if accessible from working directory
         val candidateFiles = listOf(
             File("src/main/res/drawable/ic_launcher_foreground.xml"),
             File("app/src/main/res/drawable/ic_launcher_foreground.xml"),
@@ -178,8 +194,8 @@ class BrandThemeAndResourcesTest {
         ).filter { it.exists() }
         candidateFiles.forEach { file ->
             val content = file.readText()
-            assertTrue("Expected #46DCA8 in ${file.path}", content.contains("#46DCA8", ignoreCase = true))
-            assertTrue("Expected #171B24 in ${file.path}", content.contains("#171B24", ignoreCase = true))
+            assertTrue("Expected #09090B in ${file.path}", content.contains("#09090B", ignoreCase = true))
+            assertTrue("Expected #F7F7F5 in ${file.path}", content.contains("#F7F7F5", ignoreCase = true))
             assertFalse("Unexpected gradient in ${file.path}", content.contains("gradient", ignoreCase = true))
             assertFalse("Unexpected blur in ${file.path}", content.contains("blur", ignoreCase = true))
             assertFalse("Unexpected shadow in ${file.path}", content.contains("shadow", ignoreCase = true))
@@ -189,6 +205,6 @@ class BrandThemeAndResourcesTest {
     @Test
     fun `GitHubReleaseUpdater preserves repository owner and name`() {
         assertEquals("danielbolivar", GitHubReleaseUpdater.DEFAULT_REPO_OWNER)
-        assertEquals("hermes-android", GitHubReleaseUpdater.DEFAULT_REPO_NAME)
+        assertEquals("doomie", GitHubReleaseUpdater.DEFAULT_REPO_NAME)
     }
 }

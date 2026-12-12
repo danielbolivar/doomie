@@ -2,11 +2,9 @@ package dev.hermes.android.ui.project
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,7 +44,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,32 +56,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.ProjectSessionSummary
-import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.ui.components.AgentAvatar
-import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
-import dev.hermes.android.ui.theme.InkMuted
-import dev.hermes.android.ui.theme.InkPrimary
-import dev.hermes.android.ui.theme.InkSecondary
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
-import dev.hermes.android.ui.theme.MidnightHairlineStrong
-import dev.hermes.android.ui.theme.MidnightSurface
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
+import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintOnPrimary
-import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
+import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.tactilePress
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -98,24 +86,25 @@ fun ProjectScreen(
     onOpenSettings: () -> Unit,
 ) {
     val view = LocalView.current
+    val colors = Tinta.colors
     var showEditSheet by remember { mutableStateOf(false) }
 
     Scaffold(
-        containerColor = MidnightBg,
+        containerColor = colors.bg,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MidnightBg)
+                    .background(colors.bg)
                     .windowInsetsPadding(
                         WindowInsets.statusBars.union(
                             WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                         ),
                     )
                     .testTag("top_app_bar")
-                    .defaultMinSize(minHeight = 64.dp)
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .defaultMinSize(minHeight = 56.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
@@ -128,7 +117,7 @@ fun ProjectScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back to chats",
-                        tint = InkPrimary,
+                        tint = colors.ink,
                     )
                 }
 
@@ -140,14 +129,14 @@ fun ProjectScreen(
                     Text(
                         text = project.label,
                         style = MaterialTheme.typography.titleLarge,
-                        color = InkPrimary,
+                        color = colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${sessions.size} chats · Hermes project",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = InkMuted,
+                        text = "${sessions.size} chats · Project",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -165,7 +154,8 @@ fun ProjectScreen(
                     Icon(
                         imageVector = Icons.Rounded.Edit,
                         contentDescription = "Edit project",
-                        tint = InkPrimary,
+                        tint = colors.ink,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
 
@@ -179,7 +169,8 @@ fun ProjectScreen(
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "Settings",
-                        tint = InkPrimary,
+                        tint = colors.ink,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -189,34 +180,31 @@ fun ProjectScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 104.dp),
+            contentPadding = PaddingValues(bottom = 84.dp),
         ) {
             if (sessions.isEmpty()) {
                 item(key = "empty") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 72.dp, horizontal = 32.dp),
+                            .padding(vertical = 76.dp, horizontal = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val projAgentShape = agents.firstOrNull { it.id == project.agentProfileId }?.buddyShape
-                            ?: BuddyShape.defaultFor(project.agentProfileId)
                         ProjectBuddyBadge(
                             accentColor = Color(project.accentHex),
-                            size = 76.dp,
-                            buddyShape = projAgentShape,
+                            size = 68.dp,
                             animationSeed = project.id,
                         )
                         Text(
                             text = "No chats in this project yet.",
                             style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
+                            color = colors.ink,
                         )
                         Text(
                             text = "Sessions started in ${project.label} will appear here.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = InkMuted,
+                            color = colors.inkMuted,
                         )
                     }
                 }
@@ -225,35 +213,37 @@ fun ProjectScreen(
             itemsIndexed(sessions, key = { _, s -> s.id }) { index, summary ->
                 if (index > 0) {
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 92.dp),
-                        thickness = 1.dp,
-                        color = MidnightHairline,
+                        modifier = Modifier.padding(start = 82.dp, end = 20.dp),
+                        thickness = 0.75.dp,
+                        color = colors.hairline,
                     )
                 }
                 val matchingAgent = agents.firstOrNull { it.id == summary.agentProfileId }
                 val agentName = matchingAgent?.displayName
                     ?: summary.agentProfileId.replaceFirstChar { it.uppercase() }
                 val agentAccent = Color(matchingAgent?.accentHex ?: project.accentHex)
+                val rowInteraction = remember { MutableInteractionSource() }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = MintTouch.row)
-                        .clickable {
+                        .tactilePress(rowInteraction, 0.985f)
+                        .clickable(interactionSource = rowInteraction, indication = null) {
                             MintHaptics.tap(view)
                             onOpenSession(summary)
                         }
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                        .padding(horizontal = 20.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AgentAvatar(
                         mood = matchingAgent?.mood ?: BuddyMood.IDLE,
-                        size = 58.dp,
+                        size = 48.dp,
                         accentColor = agentAccent,
                         avatarDataUrl = matchingAgent?.avatarDataUrl,
                         buddyShape = matchingAgent?.buddyShape ?: BuddyShape.defaultFor(summary.agentProfileId),
                         animationSeed = "${summary.id}:${summary.agentProfileId}",
-                        showDisc = true,
+                        showDisc = false,
                     )
 
                     Spacer(modifier = Modifier.width(14.dp))
@@ -262,44 +252,57 @@ fun ProjectScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Text(
-                            text = summary.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "$agentName: ${summary.preview.ifBlank { "Open session" }}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = InkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = summary.lastActiveLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = InkMuted,
-                        )
-                        if (summary.branch.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Text(
-                                text = summary.branch,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MidnightSurfaceElevated)
-                                    .border(1.dp, MidnightHairline, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                text = summary.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (summary.unreadCount > 0) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (summary.lastActiveLabel.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = summary.lastActiveLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "$agentName: ${summary.preview.ifBlank { "Open session" }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (summary.branch.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = summary.branch,
+                                    style = HermesMonoStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(colors.surface)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -313,8 +316,8 @@ fun ProjectScreen(
 
         ModalBottomSheet(
             onDismissRequest = { showEditSheet = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
+            containerColor = colors.surface,
+            contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
             Column(
@@ -323,45 +326,49 @@ fun ProjectScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = "Edit project",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
                 )
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = { nameInput = it },
-                    label = { Text("Project name", color = InkMuted) },
+                    label = { Text("Project name", color = colors.inkMuted) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("edit_project_name_field"),
                     shape = RoundedCornerShape(MintShapes.md),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
+                        focusedContainerColor = colors.surfaceElevated,
+                        unfocusedContainerColor = colors.surfaceElevated,
+                        focusedBorderColor = colors.hairlineStrong,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = colors.ink,
+                        unfocusedTextColor = colors.ink,
+                        cursorColor = colors.primary,
                     ),
                 )
                 OutlinedTextField(
                     value = descInput,
                     onValueChange = { descInput = it },
-                    label = { Text("Description", color = InkMuted) },
+                    label = { Text("Description", color = colors.inkMuted) },
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(MintShapes.md),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MidnightBg,
-                        unfocusedContainerColor = MidnightBg,
-                        focusedBorderColor = MintPrimary,
-                        unfocusedBorderColor = MidnightHairlineStrong,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary,
+                        focusedContainerColor = colors.surfaceElevated,
+                        unfocusedContainerColor = colors.surfaceElevated,
+                        focusedBorderColor = colors.hairlineStrong,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = colors.ink,
+                        unfocusedTextColor = colors.ink,
+                        cursorColor = colors.primary,
                     ),
                 )
                 Button(
@@ -376,11 +383,11 @@ fun ProjectScreen(
                     enabled = nameInput.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(MintTouch.key),
+                        .height(MintTouch.std),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MintPrimary,
-                        contentColor = MintOnPrimary,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                     ),
                 ) {
                     Text("Save changes", style = MaterialTheme.typography.labelLarge)

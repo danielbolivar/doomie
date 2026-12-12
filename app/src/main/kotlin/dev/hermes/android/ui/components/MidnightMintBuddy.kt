@@ -53,12 +53,11 @@ import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.ui.theme.AmberApproval
-import dev.hermes.android.ui.theme.InkPrimary
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightHairline
 import dev.hermes.android.ui.theme.MidnightSurfaceElevated
 import dev.hermes.android.ui.theme.MintPrimary
+import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.isReducedMotionEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -151,9 +150,11 @@ fun MidnightMintBuddy(
         seedKey = effectiveSeed,
     )
 
-    val discColor = remember(accentColor) {
-        lerp(MidnightBg, accentColor, 0.24f)
+    val tinta = Tinta.colors
+    val discColor = remember(accentColor, tinta.bg) {
+        lerp(tinta.bg, accentColor, 0.20f)
     }
+    val groundShadowAlpha = if (tinta.isDark) 0.26f else 0.09f
     val bottomShade = remember(accentColor) {
         lerp(accentColor, Color.Black, 0.22f)
     }
@@ -207,7 +208,7 @@ fun MidnightMintBuddy(
                 )
             } else {
                 drawOval(
-                    color = Color.Black.copy(alpha = 0.35f),
+                    color = Color.Black.copy(alpha = groundShadowAlpha),
                     topLeft = Offset(34f * s, 105f * s),
                     size = Size(52f * s, 8f * s),
                 )
@@ -1520,7 +1521,8 @@ fun GroupDuoBuddy(
 }
 
 /**
- * Rounded folder tile (MidnightSurfaceElevated + 1.dp hairline) + mini Midnight Mint Buddy badge for Projects.
+ * "Carpeta Mate" — clean 2-tone solid flat matte folder silhouette in neutral Tinta grays
+ * (darker tab + softer rounded body + subtle top hairline highlight, zero mini-buddy overlay).
  */
 @Composable
 fun ProjectBuddyBadge(
@@ -1531,58 +1533,54 @@ fun ProjectBuddyBadge(
     buddyShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
 ) {
-    val tileShape = RoundedCornerShape(size * 0.31f)
-    Box(modifier = modifier.size(size)) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .clip(tileShape)
-                .background(MidnightSurfaceElevated)
-                .border(1.dp, MidnightHairline, tileShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.size(size * 0.46f)) {
-                val w = this.size.width
-                val h = this.size.height
-                val path = Path().apply {
-                    moveTo(w * 0.14f, h * 0.31f)
-                    quadraticTo(w * 0.14f, h * 0.21f, w * 0.23f, h * 0.21f)
-                    lineTo(w * 0.40f, h * 0.21f)
-                    lineTo(w * 0.48f, h * 0.31f)
-                    lineTo(w * 0.77f, h * 0.31f)
-                    quadraticTo(w * 0.86f, h * 0.31f, w * 0.86f, h * 0.40f)
-                    lineTo(w * 0.86f, h * 0.71f)
-                    quadraticTo(w * 0.86f, h * 0.80f, w * 0.77f, h * 0.80f)
-                    lineTo(w * 0.23f, h * 0.80f)
-                    quadraticTo(w * 0.14f, h * 0.80f, w * 0.14f, h * 0.71f)
-                    close()
-                }
-                drawPath(
-                    path = path,
-                    color = InkPrimary,
-                    style = Stroke(
-                        width = w * 0.08f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-                )
+    val tinta = Tinta.colors
+    val tabColor = tinta.folderTab
+    val bodyColor = tinta.folderBody
+    val highlightColor = tinta.folderHighlight
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(size * 0.88f)) {
+            val w = this.size.width
+            val h = this.size.height
+
+            // Back folder tab silhouette (darker neutral gray)
+            val backPath = Path().apply {
+                val r = w * 0.11f
+                moveTo(w * 0.08f, h * 0.25f)
+                quadraticTo(w * 0.08f, h * 0.14f, w * 0.08f + r, h * 0.14f)
+                lineTo(w * 0.39f, h * 0.14f)
+                quadraticTo(w * 0.45f, h * 0.14f, w * 0.49f, h * 0.20f)
+                lineTo(w * 0.54f, h * 0.27f)
+                lineTo(w * 0.82f, h * 0.27f)
+                quadraticTo(w * 0.92f, h * 0.27f, w * 0.92f, h * 0.37f)
+                lineTo(w * 0.92f, h * 0.78f)
+                quadraticTo(w * 0.92f, h * 0.88f, w * 0.82f, h * 0.88f)
+                lineTo(w * 0.18f, h * 0.88f)
+                quadraticTo(w * 0.08f, h * 0.88f, w * 0.08f, h * 0.78f)
+                close()
             }
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 4.dp, y = 4.dp)
-                .size(size * 0.52f)
-                .clip(CircleShape)
-                .background(MidnightBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            MidnightMintBuddy(
-                mood = mood,
-                size = size * 0.48f,
-                accentColor = accentColor,
-                shape = buddyShape,
-                animationSeed = animationSeed,
+            drawPath(path = backPath, color = tabColor)
+
+            // Front rounded matte folder body
+            val bodyTop = h * 0.31f
+            val bodyHeight = h * 0.57f
+            val corner = CornerRadius(w * 0.12f, w * 0.12f)
+            drawRoundRect(
+                color = bodyColor,
+                topLeft = Offset(w * 0.08f, bodyTop),
+                size = Size(w * 0.84f, bodyHeight),
+                cornerRadius = corner,
+            )
+
+            // Subtle matte top ridge highlight
+            drawLine(
+                color = highlightColor,
+                start = Offset(w * 0.16f, bodyTop + h * 0.025f),
+                end = Offset(w * 0.84f, bodyTop + h * 0.025f),
+                strokeWidth = (h * 0.024f).coerceAtLeast(1f),
+                cap = StrokeCap.Round,
             )
         }
     }

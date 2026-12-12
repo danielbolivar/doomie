@@ -264,13 +264,25 @@ data class AppUiState(
                 else -> a.mood
             }
             val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
+            val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
+            val hasConversation = a.lastSessionId != null ||
+                a.canonicalSessionId != null ||
+                !a.lastActiveIso.isNullOrBlank() ||
+                !live?.messages.isNullOrEmpty()
+            val resolvedTimestamp = if (hasConversation) {
+                dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(
+                    liveTimestamp ?: a.lastActiveIso ?: a.lastUpdatedLabel,
+                )
+            } else {
+                dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(a.lastUpdatedLabel)
+            }
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.AGENT,
                 targetId = a.id,
                 title = a.displayName,
                 preview = livePreview ?: a.lastPreview,
-                timestampLabel = a.lastUpdatedLabel,
+                timestampLabel = resolvedTimestamp,
                 unreadCount = a.unreadCount,
                 isPinned = key in pinned,
                 hasPendingApproval = hasPending,
@@ -298,13 +310,16 @@ data class AppUiState(
                 else -> BuddyMood.IDLE
             }
             val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
+            val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.GROUP,
                 targetId = g.id,
                 title = g.name,
                 preview = livePreview ?: g.lastPreview,
-                timestampLabel = g.lastUpdatedLabel,
+                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(
+                    liveTimestamp ?: g.lastUpdatedLabel,
+                ),
                 badgeText = "${g.memberIds.size} agents",
                 unreadCount = g.unreadCount,
                 isPinned = key in pinned,
@@ -331,7 +346,7 @@ data class AppUiState(
                 targetId = p.id,
                 title = p.label,
                 preview = preview,
-                timestampLabel = p.lastUpdatedLabel,
+                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(p.lastUpdatedLabel),
                 badgeText = p.branch,
                 unreadCount = p.unreadCount,
                 isPinned = key in pinned,
@@ -1630,7 +1645,7 @@ class HermesRepository(
             id = eventId,
             author = MessageAuthor.USER,
             text = clean,
-            timestampLabel = "Now",
+            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
             attachments = attachmentsToSend,
             seq = nextSeq,
         )
@@ -1877,7 +1892,7 @@ class HermesRepository(
             id = "steer-${nowMillis()}",
             author = MessageAuthor.USER,
             text = clean,
-            timestampLabel = "Now",
+            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
             isSteer = true,
         )
         val updated = session.copy(messages = session.messages + steerMsg)
@@ -1954,7 +1969,7 @@ class HermesRepository(
                     id = "ap-${nowMillis()}",
                     author = MessageAuthor.SYSTEM,
                     text = summaryLabel,
-                    timestampLabel = "Now",
+                    timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                     resolvedApprovalSummary = summaryLabel,
                 )
 
@@ -2142,7 +2157,8 @@ class HermesRepository(
                     senderName = matchedAgent?.displayName ?: ev.actor.replaceFirstChar { it.uppercase() },
                     senderAccentHex = matchedAgent?.accentHex ?: 0xFF46DCA8,
                     text = ev.text,
-                    timestampLabel = ev.createdAt.take(16).ifBlank { "Now" },
+                    timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatMessageTimestamp(ev.createdAt)
+                        .ifBlank { dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()) },
                     seq = ev.seq,
                 )
             }
@@ -2491,6 +2507,12 @@ class HermesRepository(
                     showToast("Download the Parakeet model below to transcribe on your phone")
                 }
             }
+        }
+    }
+
+    fun setThemeMode(mode: dev.hermes.android.core.model.ThemeMode) {
+        scope.launch(ioDispatcher) {
+            prefs.setThemeMode(mode)
         }
     }
 
@@ -3040,7 +3062,7 @@ class HermesRepository(
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = "",
-                            timestampLabel = "Now",
+                            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                             isStreaming = true,
                         )
                     }
@@ -3080,7 +3102,7 @@ class HermesRepository(
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = event.delta,
-                            timestampLabel = "Now",
+                            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                             isStreaming = true,
                         )
                     }
@@ -3105,7 +3127,7 @@ class HermesRepository(
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = event.text,
-                            timestampLabel = "Now",
+                            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                             isStreaming = true,
                         )
                     }
@@ -3161,7 +3183,7 @@ class HermesRepository(
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = resolvedText,
-                            timestampLabel = "Now",
+                            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                             thinkingText = session.activeThinkingText.takeIf { it.isNotBlank() },
                             isStreaming = false,
                             seq = event.seq ?: 0L,
@@ -3196,7 +3218,7 @@ class HermesRepository(
                                     ag.copy(
                                         mood = BuddyMood.HAPPY,
                                         lastPreview = finalPreviewText.ifBlank { ag.lastPreview },
-                                        lastUpdatedLabel = "Now",
+                                        lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                                         unreadCount = if (!isViewingChat && finalPreviewText.isNotBlank()) ag.unreadCount + 1 else ag.unreadCount,
                                     )
                                 } else {
@@ -3674,7 +3696,7 @@ class HermesRepository(
                 author = MessageAuthor.AGENT,
                 senderName = session.title,
                 text = "",
-                timestampLabel = "Now",
+                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                 isStreaming = true,
             )
             session.messages + transform(base)
@@ -3707,7 +3729,7 @@ class HermesRepository(
                 author = MessageAuthor.AGENT,
                 senderName = current.title,
                 text = text,
-                timestampLabel = "Now",
+                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
             )
             val next = current.copy(
                 messages = current.messages + msg,
@@ -3868,19 +3890,8 @@ class HermesRepository(
         return out
     }
 
-    private fun formatMessageTimestamp(raw: String?): String {
-        val clean = raw?.trim().orEmpty()
-        if (clean.isEmpty()) return ""
-        return runCatching {
-            val instant = java.time.Instant.parse(clean)
-            val zoned = instant.atZone(java.time.ZoneId.systemDefault())
-            val today = java.time.LocalDate.now()
-            val pattern = if (zoned.toLocalDate() == today) "HH:mm" else "MMM d, HH:mm"
-            java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.getDefault()).format(zoned)
-        }.getOrElse {
-            clean.take(16)
-        }
-    }
+    private fun formatMessageTimestamp(raw: String?): String =
+        dev.hermes.android.core.model.TimestampFormat.formatMessageTimestamp(raw, nowMillis())
 
     private fun maxSeq(current: Long, incoming: Long?): Long =
         if (incoming != null && incoming > current) incoming else current
