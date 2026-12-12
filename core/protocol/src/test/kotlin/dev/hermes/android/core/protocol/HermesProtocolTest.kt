@@ -947,6 +947,204 @@ class HermesProtocolTest {
         assertEquals("local-123", submitJson["session_id"]?.jsonPrimitive?.content)
     }
 
+    @Test
+    fun `ProfileDto prefers canonical_session resolved_id preview and last_active over last_session`() {
+        val raw = """
+            {
+              "name": "librarian",
+              "display_name": "Librarian",
+              "canonical_session": {
+                "id": "local-root-1",
+                "resolved_id": "local-tip-2",
+                "root_title": "Bot Chat",
+                "title": "Bot Chat",
+                "preview": "Morning Life Brief — Dec 12",
+                "last_active": 1797080476.15,
+                "message_count": 160,
+                "live_message_count": 42
+              },
+              "last_session": {
+                "id": "local-cron-scratch",
+                "title": "Radar",
+                "preview": "Cron preview",
+                "last_active": 1797102048.0
+              }
+            }
+        """.trimIndent()
+        val domain = HermesJson.decodeFromString<ProfileDto>(raw).toDomain(0)
+        assertEquals("local-tip-2", domain.canonicalSessionId)
+        assertEquals("local-tip-2", domain.lastSessionId)
+        assertEquals("Morning Life Brief — Dec 12", domain.lastPreview)
+        assertEquals(42, domain.canonicalMessageCount)
+        assertNotNull(domain.lastActiveIso)
+    }
+
+    @Test
+    fun `parseSessionResume prefers display_messages reads last_sequence handles multimodal arrays and skips hidden`() {
+        val raw = """
+            {
+              "session_id": "local-bot-1",
+              "stored_session_id": "local-bot-1",
+              "last_sequence": 99,
+              "execution_generation": 4,
+              "running": false,
+              "info": {"title": "Bot Chat"},
+              "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "raw fallback"}]}
+              ],
+              "display_messages": [
+                {"row_id": 1, "role": "user", "text": "Hidden prompt", "display_kind": "hidden"},
+                {"row_id": 2, "role": "user", "text": "Good morning", "timestamp": 1797080400.0},
+                {"row_id": 3, "role": "tool", "name": "read_file", "context": "ops/tasks.md"},
+                {"row_id": 4, "role": "assistant", "text": "Morning Life Brief ready!", "reasoning": "Checked calendar", "timestamp": 1797080513.0}
+              ]
+            }
+        """.trimIndent()
+        val resumed = HermesEventParser.parseSessionResume(HermesJson.parseToJsonElement(raw).jsonObject)
+        assertEquals("local-bot-1", resumed.sessionId)
+        assertEquals("local-bot-1", resumed.storedSessionId)
+        assertEquals(99L, resumed.lastSeq)
+        assertEquals(4L, resumed.executionGeneration)
+        assertEquals("Bot Chat", resumed.title)
+        assertEquals(3, resumed.messages.size)
+        assertEquals("user", resumed.messages[0].role)
+        assertEquals("tool", resumed.messages[1].role)
+        assertEquals("read_file", resumed.messages[1].name)
+        assertEquals("ops/tasks.md", resumed.messages[1].context)
+        assertEquals("assistant", resumed.messages[2].role)
+        assertEquals("Morning Life Brief ready!", resumed.messages[2].text)
+        assertEquals("Checked calendar", resumed.messages[2].reasoning)
+
+        // Also verify multimodal content array fallback when display_messages is absent
+        val multimodalRaw = """
+            {
+              "session_id": "local-mm-1",
+              "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "Look at this"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}]}
+              ]
+            }
+        """.trimIndent()
+        val mm = HermesEventParser.parseSessionResume(HermesJson.parseToJsonElement(multimodalRaw).jsonObject)
+        assertEquals(1, mm.messages.size)
+        assertEquals("Look at this\n[image]", mm.messages[0].content)
+    }
+
+    @Test
+    fun `parses Hermes 1_0 sessions_changed payload with profiles and per-profile changes`() {
+        val frame = """
+            {
+              "jsonrpc": "2.0",
+              "method": "sessions.changed",
+              "params": {
+                "profiles": ["librarian", "career"],
+                "changes": [
+                  {"profile": "librarian", "seq": 14, "session_ids": ["local-f5c8"]}
+                ],
+                "full_refresh": false,
+                "broadcast_id": "bc-7"
+              }
+            }
+        """.trimIndent()
+        val ev = HermesEventParser.parseFrame(frame) as HermesGatewayEvent.SessionsChanged
+        assertEquals(setOf("librarian", "career"), ev.affectedProfiles())
+        assertEquals(listOf("local-f5c8"), ev.changedSessionIds["librarian"])
+        assertFalse(ev.fullRefresh)
+        assertEquals("bc-7", ev.broadcastId)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `resumeSession omits forbidden lazy param and uses canonical display_projection and events_since last_sequence`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val receivedRpcs = mutableListOf<Pair<String, JsonObject>>()
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/health" -> respond(
+                    """{"ok":true,"version":"1.0.2"}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+                "/api/webapp/socket-ticket" -> respond(
+                    """{"tickets":[{"socket":"gateway","ticket":"t-1"}]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+                else -> respond("{}", HttpStatusCode.NotFound)
+            }
+        }
+        val gateway = HermesGatewayClient(
+            httpClient = HermesHttpClient(engine = mockEngine),
+            autoReconnect = false,
+            ioDispatcher = dispatcher,
+            socketOpener = {
+                FakeRpcWebSocketSession(
+                    dispatcher = dispatcher,
+                    initialFrames = listOf(
+                        """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"ep-1"}}""",
+                    ),
+                    onOutboundRpc = { _, method, params ->
+                        receivedRpcs += method to (params ?: JsonObject(emptyMap()))
+                        when (method) {
+                            "session.resume" -> buildJsonObject {
+                                put("session_id", "local-bot-9")
+                                put("stored_session_id", "local-bot-9")
+                                put("last_sequence", 15)
+                                put("display_messages", JsonArray(emptyList()))
+                            }
+                            "session.events.since" -> buildJsonObject {
+                                put("events", JsonArray(emptyList()))
+                            }
+                            "session.list" -> buildJsonObject {
+                                put(
+                                    "sessions",
+                                    JsonArray(
+                                        listOf(
+                                            buildJsonObject {
+                                                put("id", "local-bot-9")
+                                                put("title", "Bot Chat")
+                                                put("source", "local")
+                                                put("message_count", 12)
+                                            },
+                                            buildJsonObject {
+                                                put("id", "20261210_tg")
+                                                put("title", "Telegram Chat")
+                                                put("source", "telegram")
+                                                put("message_count", 88)
+                                            },
+                                        ),
+                                    ),
+                                )
+                            }
+                            else -> buildJsonObject { put("ok", true) }
+                        }
+                    },
+                )
+            },
+        )
+
+        assertTrue(gateway.connect("https://h:9120", "tok").isSuccess)
+        val resumed = gateway.resumeSession(sessionId = "local-bot-9", profile = "librarian")
+        assertEquals(15L, resumed.lastSeq)
+
+        val resumeParams = receivedRpcs.last { it.first == "session.resume" }.second
+        assertFalse("Canonical session.resume must never send lazy", resumeParams.containsKey("lazy"))
+        assertEquals("true", resumeParams["display_projection"]?.jsonPrimitive?.content)
+        assertEquals("librarian", resumeParams["profile"]?.jsonPrimitive?.content)
+
+        gateway.getEventsSince(sessionId = "local-bot-9", sinceSeq = 15L, profile = "librarian")
+        val eventsParams = receivedRpcs.last { it.first == "session.events.since" }.second
+        assertEquals("15", eventsParams["last_sequence"]?.jsonPrimitive?.content)
+        assertFalse(eventsParams.containsKey("since_seq"))
+
+        val listed = gateway.listSessions(profile = "librarian", canonicalSessionId = "local-bot-9")
+        assertEquals(2, listed.size)
+        assertTrue(listed[0].isCanonical)
+        assertEquals("telegram", listed[1].source)
+
+        gateway.disconnect()
+        gateway.close()
+    }
+
     private fun attemptWatermarks(): Boolean = true
 }
 

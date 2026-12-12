@@ -3,6 +3,7 @@
 package dev.hermes.android.core.protocol
 
 import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.AgentSessionSummary
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ClarifyRequest
@@ -354,12 +355,12 @@ data class ClientCapabilitiesParams(
 
 @Serializable
 data class ClientHelloParams(
+    val capabilities: ClientCapabilitiesParams = ClientCapabilitiesParams(),
     @SerialName("replay_epoch")
     val replayEpoch: String? = null,
     val watermarks: Map<String, Long> = emptyMap(),
-    @SerialName("server_requests")
-    val serverRequests: Boolean = true,
-    val client: ClientInfoDto = ClientInfoDto(),
+    @SerialName("session_profiles")
+    val sessionProfiles: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -393,6 +394,7 @@ data class SessionCreateParams(
     val profile: String,
     val source: String = "gui",
     val title: String? = null,
+    val hidden: Boolean = false,
     @SerialName("request_id")
     val requestId: String? = null,
     @SerialName("follow_profile_config")
@@ -438,12 +440,30 @@ data class ProjectSessionsParams(
 @Serializable
 data class ProfileLastSessionDto(
     val id: String? = null,
+    @JsonNames("resolved_id", "resolvedId")
+    val resolvedId: String? = null,
+    @JsonNames("root_title", "rootTitle")
+    val rootTitle: String? = null,
     val title: String? = null,
     val preview: String? = null,
-    @JsonNames("updated_at", "updatedAt")
+    @JsonNames("started_at", "startedAt")
+    @Serializable(with = FlexibleTimestampSerializer::class)
+    val startedAt: String? = null,
+    @JsonNames("last_active", "lastActive", "updated_at", "updatedAt")
     @Serializable(with = FlexibleTimestampSerializer::class)
     val updatedAt: String? = null,
-)
+    @JsonNames("message_count", "messageCount")
+    val messageCount: Int = 0,
+    @JsonNames("live_message_count", "liveMessageCount")
+    val liveMessageCount: Int? = null,
+) {
+    val effectiveId: String?
+        get() = resolvedId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: id?.trim()?.takeIf { it.isNotEmpty() }
+
+    val effectiveMessageCount: Int
+        get() = liveMessageCount ?: messageCount
+}
 
 @Serializable
 data class ProfileDto(
@@ -459,6 +479,8 @@ data class ProfileDto(
     val hasAvatar: Boolean = false,
     @JsonNames("avatar_data_url", "avatarDataUrl")
     val avatarDataUrl: String? = null,
+    @JsonNames("canonical_session", "canonicalSession")
+    val canonicalSession: ProfileLastSessionDto? = null,
     @JsonNames("last_session", "lastSession")
     val lastSession: ProfileLastSessionDto? = null,
     @JsonNames("ui_meta", "uiMeta")
@@ -487,6 +509,16 @@ data class ProfileDto(
         val resolvedShape = dev.hermes.android.core.model.BuddyShape.fromWire(metaShapeRaw)
             ?: dev.hermes.android.core.model.BuddyShape.defaultFor(name)
 
+        // Canonical "Bot Chat" is the forever-chat shared across Desktop, Webapp, mobile,
+        // and all `deliver: bot-chat` routines/briefs. Always prefer it over transient sessions.
+        val canonicalId = canonicalSession?.effectiveId
+        val primarySession = canonicalSession ?: lastSession
+        val resolvedUpdatedAt = canonicalSession?.updatedAt
+            ?: lastSession?.updatedAt
+        val resolvedPreview = canonicalSession?.preview?.takeIf { it.isNotBlank() }
+            ?: lastSession?.preview?.takeIf { it.isNotBlank() }
+            ?: description.ifBlank { "Ready to chat" }
+
         return AgentProfile(
             id = name,
             displayName = resolvedName,
@@ -496,13 +528,15 @@ data class ProfileDto(
             skillCount = skillCount,
             accentHex = resolvedAccent,
             mood = BuddyMood.IDLE,
-            lastSessionId = lastSession?.id,
-            lastPreview = lastSession?.preview?.takeIf { it.isNotBlank() }
-                ?: description.ifBlank { "Ready to chat" },
-            lastUpdatedLabel = lastSession?.updatedAt?.take(10) ?: "Now",
+            lastSessionId = canonicalId ?: lastSession?.effectiveId,
+            lastPreview = resolvedPreview,
+            lastUpdatedLabel = resolvedUpdatedAt?.take(10) ?: "Now",
             hasAvatar = hasAvatar,
             avatarDataUrl = avatarDataUrl,
             buddyShape = resolvedShape,
+            canonicalSessionId = canonicalId,
+            lastActiveIso = resolvedUpdatedAt,
+            canonicalMessageCount = primarySession?.effectiveMessageCount ?: 0,
         )
     }
 
@@ -668,17 +702,80 @@ data class ProjectTreeNodeDto(
 }
 
 @Serializable
+data class SessionListRowDto(
+    val id: String = "",
+    @JsonNames("session_id", "sessionId")
+    val sessionId: String = "",
+    @JsonNames("resolved_id", "resolvedId")
+    val resolvedId: String? = null,
+    val title: String = "",
+    @JsonNames("root_title", "rootTitle")
+    val rootTitle: String? = null,
+    val preview: String? = null,
+    @JsonNames("last_reply", "lastReply")
+    val lastReply: String? = null,
+    val source: String? = null,
+    @JsonNames("started_at", "startedAt")
+    @Serializable(with = FlexibleTimestampSerializer::class)
+    val startedAt: String? = null,
+    @JsonNames("last_active_at", "last_active", "lastActive", "updated_at")
+    @Serializable(with = FlexibleTimestampSerializer::class)
+    val lastActive: String? = null,
+    @JsonNames("message_count", "messageCount")
+    val messageCount: Int = 0,
+    @JsonNames("live_message_count", "liveMessageCount")
+    val liveMessageCount: Int? = null,
+    val running: Boolean = false,
+) {
+    fun toDomain(canonicalSessionId: String? = null): AgentSessionSummary? {
+        val rawId = sessionId.ifBlank { id }.trim()
+        if (rawId.isEmpty()) return null
+        val targetId = resolvedId?.trim()?.takeIf { it.isNotEmpty() } ?: rawId
+        val isBotChat = title.equals("Bot Chat", ignoreCase = true) ||
+            rootTitle.equals("Bot Chat", ignoreCase = true) ||
+            (!canonicalSessionId.isNullOrBlank() && (targetId == canonicalSessionId || rawId == canonicalSessionId))
+        val resolvedTitle = when {
+            isBotChat -> "Bot Chat"
+            title.isNotBlank() -> title
+            else -> rawId.take(18)
+        }
+        val resolvedPreview = lastReply?.takeIf { it.isNotBlank() }
+            ?: preview?.takeIf { it.isNotBlank() }
+            ?: ""
+        val timeLabel = (lastActive ?: startedAt)?.take(10) ?: ""
+        return AgentSessionSummary(
+            id = rawId,
+            resolvedId = targetId,
+            title = resolvedTitle,
+            preview = resolvedPreview,
+            source = source.orEmpty(),
+            lastActiveLabel = timeLabel,
+            messageCount = liveMessageCount ?: messageCount,
+            isCanonical = isBotChat,
+            isRunning = running,
+        )
+    }
+}
+
+@Serializable
 data class ResumedMessageDto(
     val id: String = "",
+    @JsonNames("row_id", "rowId")
+    val rowId: Long? = null,
     val role: String = "assistant",
     val author: String? = null,
     val text: String = "",
     val content: String? = null,
+    val reasoning: String? = null,
+    @JsonNames("display_kind", "displayKind")
+    val displayKind: String? = null,
+    val name: String? = null,
+    val context: String? = null,
     @JsonNames("sender_name", "senderName")
     val senderName: String = "",
     @JsonNames("sender_id", "senderId")
     val senderId: String = "",
-    @JsonNames("created_at", "createdAt")
+    @JsonNames("created_at", "createdAt", "timestamp")
     @Serializable(with = FlexibleTimestampSerializer::class)
     val createdAt: String? = null,
     val seq: Long = 0L,
@@ -686,9 +783,14 @@ data class ResumedMessageDto(
 
 data class SessionResumeResult(
     val sessionId: String,
+    val storedSessionId: String = sessionId,
     val messages: List<ResumedMessageDto> = emptyList(),
     val openApprovals: List<ApprovalRequest> = emptyList(),
     val openClarifies: List<ClarifyRequest> = emptyList(),
     val openSensitivePrompts: List<SensitivePromptRequest> = emptyList(),
     val lastSeq: Long = 0L,
+    val executionGeneration: Long = 0L,
+    val running: Boolean = false,
+    val replayEpoch: String? = null,
+    val title: String? = null,
 )

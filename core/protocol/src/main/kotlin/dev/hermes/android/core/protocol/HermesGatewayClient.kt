@@ -2,6 +2,7 @@ package dev.hermes.android.core.protocol
 
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
+import dev.hermes.android.core.model.AgentSessionSummary
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.GroupRoom
@@ -74,6 +75,7 @@ class HermesGatewayClient(
     private val pendingRpc = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
     private val trackedSessions = ConcurrentHashMap<String, String>()
     private val subscribedSessions = ConcurrentHashMap<String, String>()
+    private val sessionExecutionGenerations = ConcurrentHashMap<String, Long>()
     private val networkSignal = Channel<Unit>(Channel.CONFLATED)
 
     fun isSessionSubscribed(sessionId: String): Boolean =
@@ -242,7 +244,7 @@ class HermesGatewayClient(
             try { onReplayEpochChanged?.invoke(newEpoch) } catch (_: Throwable) {}
             trackedSessions.forEach { (sessionId, profile) ->
                 try {
-                    val resumed = resumeSession(sessionId = sessionId, profile = profile, lazy = true)
+                    val resumed = resumeSession(sessionId = sessionId, profile = profile)
                     _events.tryEmit(HermesGatewayEvent.SessionResumed(resumed))
                 } catch (_: Throwable) {}
             }
@@ -251,9 +253,21 @@ class HermesGatewayClient(
         }
 
         if (watermarks.isNotEmpty()) {
-            try { sendClientHello(replayEpoch = newEpoch, watermarks = watermarks) } catch (_: Throwable) {}
+            val profilesMap = watermarks.keys.mapNotNull { sid ->
+                trackedSessions[sid]?.let { sid to it }
+            }.toMap()
+            try {
+                sendClientHello(
+                    replayEpoch = newEpoch,
+                    watermarks = watermarks,
+                    sessionProfiles = profilesMap,
+                )
+            } catch (_: Throwable) {}
             watermarks.forEach { (sessionId, lastSeq) ->
-                val missed = runCatching { getEventsSince(sessionId, lastSeq) }.getOrDefault(emptyList())
+                val profile = trackedSessions[sessionId]
+                val missed = runCatching {
+                    getEventsSince(sessionId = sessionId, sinceSeq = lastSeq, profile = profile)
+                }.getOrDefault(emptyList())
                 missed.forEach { evt ->
                     val evtSeq = evt.eventSeq
                     if (evtSeq != null) {
@@ -266,7 +280,7 @@ class HermesGatewayClient(
         } else if (isReconnect) {
             trackedSessions.forEach { (sessionId, profile) ->
                 try {
-                    val resumed = resumeSession(sessionId = sessionId, profile = profile, lazy = true)
+                    val resumed = resumeSession(sessionId = sessionId, profile = profile)
                     _events.tryEmit(HermesGatewayEvent.SessionResumed(resumed))
                 } catch (_: Throwable) {}
             }
@@ -377,19 +391,23 @@ class HermesGatewayClient(
     suspend fun sendClientHello(
         replayEpoch: String?,
         watermarks: Map<String, Long>,
+        sessionProfiles: Map<String, String> = emptyMap(),
     ): JsonElement =
         callRpc(
             method = "client.hello",
             params = HermesJson.encodeToJsonElement(
                 ClientHelloParams(
+                    capabilities = ClientCapabilitiesParams(
+                        serverRequests = true,
+                        client = ClientInfoDto(
+                            name = "doomie-android",
+                            version = appVersion,
+                            kind = "android",
+                        ),
+                    ),
                     replayEpoch = replayEpoch,
                     watermarks = watermarks,
-                    serverRequests = true,
-                    client = ClientInfoDto(
-                        name = "doomie-android",
-                        version = appVersion,
-                        kind = "android",
-                    ),
+                    sessionProfiles = sessionProfiles,
                 ),
             ),
         )
@@ -785,7 +803,11 @@ class HermesGatewayClient(
         }
     }
 
-    suspend fun createSession(profile: String, title: String? = null): String {
+    suspend fun createSession(
+        profile: String,
+        title: String? = null,
+        hidden: Boolean = false,
+    ): String {
         val res = callRpc(
             method = "session.create",
             params = HermesJson.encodeToJsonElement(
@@ -793,49 +815,127 @@ class HermesGatewayClient(
                     profile = profile,
                     source = "gui",
                     title = title,
+                    hidden = hidden,
                     requestId = UUID.randomUUID().toString(),
                     followProfileConfig = true,
                 ),
             ),
         )
-        val sessionId = (res as? JsonObject)?.get("session_id")?.jsonPrimitive?.content
-            ?.takeIf { it.isNotBlank() }
+        val obj = res as? JsonObject
+        val sessionId = (obj?.get("stored_session_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (obj?.get("session_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Server did not return a session_id")
+        val execGen = (obj?.get("execution_generation") as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
         trackedSessions[sessionId] = profile
         subscribedSessions[sessionId] = profile
+        sessionExecutionGenerations[sessionId] = execGen
         return sessionId
     }
 
-    suspend fun resumeSession(
-        sessionId: String,
+    suspend fun listSessions(
         profile: String = "default",
-        lazy: Boolean = true,
+        scope: String = "stored",
+        limit: Int = 30,
+        includeHidden: Boolean = false,
+        canonicalSessionId: String? = null,
+    ): List<AgentSessionSummary> {
+        val params = buildJsonObject {
+            put("profile", profile)
+            put("scope", scope)
+            put("limit", limit)
+            put("include_hidden", includeHidden)
+            if (scope == "stored") {
+                put("picker", true)
+            }
+        }
+        val result = try {
+            callRpc(method = "session.list", params = params)
+        } catch (err: Throwable) {
+            // Fallback for older gateways that don't support canonical scope/picker params
+            if (err.message.orEmpty().contains("invalid_params", ignoreCase = true)) {
+                callRpc(
+                    method = "session.list",
+                    params = buildJsonObject {
+                        put("profile", profile)
+                        put("limit", limit)
+                        put("include_hidden", includeHidden)
+                    },
+                )
+            } else {
+                throw err
+            }
+        }
+        val array = when (result) {
+            is JsonArray -> result
+            is JsonObject -> result["sessions"] as? JsonArray ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return array.mapNotNull { elem ->
+            runCatching {
+                HermesJson.decodeFromJsonElement<SessionListRowDto>(elem).toDomain(canonicalSessionId)
+            }.getOrNull()
+        }
+    }
+
+    suspend fun resumeSession(
+        sessionId: String = "",
+        profile: String = "default",
+        title: String? = null,
+        displayProjection: Boolean = true,
     ): SessionResumeResult {
-        trackedSessions[sessionId] = profile
-        val result = callRpc(
-            method = "session.resume",
-            params = buildJsonObject {
-                put("session_id", sessionId)
-                put("profile", profile)
-                put("lazy", lazy)
-            },
-        )
+        if (sessionId.isNotBlank()) {
+            trackedSessions[sessionId] = profile
+        }
+        val primaryParams = buildJsonObject {
+            if (sessionId.isNotBlank()) put("session_id", sessionId)
+            if (!title.isNullOrBlank()) put("title", title)
+            put("profile", profile)
+            if (displayProjection) put("display_projection", true)
+        }
+        val result = try {
+            callRpc(method = "session.resume", params = primaryParams)
+        } catch (err: Throwable) {
+            // Compatibility fallback for older gateways that reject display_projection
+            if (displayProjection && err.message.orEmpty().contains("invalid_params", ignoreCase = true)) {
+                callRpc(
+                    method = "session.resume",
+                    params = buildJsonObject {
+                        if (sessionId.isNotBlank()) put("session_id", sessionId)
+                        if (!title.isNullOrBlank()) put("title", title)
+                        put("profile", profile)
+                    },
+                )
+            } else {
+                throw err
+            }
+        }
         val obj = result as? JsonObject ?: JsonObject(emptyMap())
         val parsed = HermesEventParser.parseSessionResume(obj, fallbackSessionId = sessionId)
-        trackedSessions[parsed.sessionId] = profile
-        subscribedSessions[parsed.sessionId] = profile
+        val effectiveId = parsed.storedSessionId.ifBlank { parsed.sessionId }
+        if (effectiveId.isNotBlank()) {
+            trackedSessions[effectiveId] = profile
+            subscribedSessions[effectiveId] = profile
+            sessionExecutionGenerations[effectiveId] = parsed.executionGeneration
+        }
+        if (parsed.sessionId.isNotBlank()) {
+            trackedSessions[parsed.sessionId] = profile
+            subscribedSessions[parsed.sessionId] = profile
+            sessionExecutionGenerations[parsed.sessionId] = parsed.executionGeneration
+        }
         return parsed
     }
 
     suspend fun getEventsSince(
         sessionId: String,
         sinceSeq: Long,
+        profile: String? = null,
     ): List<HermesGatewayEvent> {
         val result = callRpc(
             method = "session.events.since",
             params = buildJsonObject {
                 put("session_id", sessionId)
-                put("since_seq", sinceSeq)
+                if (!profile.isNullOrBlank()) put("profile", profile)
+                put("last_sequence", sinceSeq)
             },
         )
         val array = when (result) {
@@ -871,17 +971,32 @@ class HermesGatewayClient(
         )
     }
 
-    suspend fun interruptSession(sessionId: String): JsonElement =
-        callRpc(
+    suspend fun interruptSession(sessionId: String, profile: String? = null): JsonElement {
+        val resolvedProfile = profile ?: trackedSessions[sessionId]
+        val execGen = sessionExecutionGenerations[sessionId] ?: 0L
+        return callRpc(
             method = "session.interrupt",
-            params = HermesJson.encodeToJsonElement(SessionControlParams(sessionId = sessionId)),
+            params = buildJsonObject {
+                put("session_id", sessionId)
+                if (!resolvedProfile.isNullOrBlank()) put("profile", resolvedProfile)
+                put("execution_generation", execGen)
+            },
         )
+    }
 
-    suspend fun steerSession(sessionId: String, text: String): JsonElement =
-        callRpc(
+    suspend fun steerSession(sessionId: String, text: String, profile: String? = null): JsonElement {
+        val resolvedProfile = profile ?: trackedSessions[sessionId]
+        val execGen = sessionExecutionGenerations[sessionId] ?: 0L
+        return callRpc(
             method = "session.steer",
-            params = HermesJson.encodeToJsonElement(SessionControlParams(sessionId = sessionId, text = text)),
+            params = buildJsonObject {
+                put("session_id", sessionId)
+                if (!resolvedProfile.isNullOrBlank()) put("profile", resolvedProfile)
+                put("execution_generation", execGen)
+                put("text", text)
+            },
         )
+    }
 
     suspend fun attachImageBytes(
         sessionId: String,

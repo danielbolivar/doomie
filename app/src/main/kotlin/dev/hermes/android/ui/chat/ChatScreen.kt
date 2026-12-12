@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -124,6 +125,7 @@ import dev.hermes.android.audio.VoiceEngineState
 import dev.hermes.android.audio.VoicePhase
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
+import dev.hermes.android.core.model.AgentSessionSummary
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
@@ -207,6 +209,10 @@ fun ChatScreen(
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
     onCancelDictation: () -> Unit = {},
+    agentSessions: List<AgentSessionSummary> = emptyList(),
+    isLoadingAgentSessions: Boolean = false,
+    onLoadAgentSessions: () -> Unit = {},
+    onSelectAgentSession: (AgentSessionSummary) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -218,6 +224,7 @@ fun ChatScreen(
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGroupManageSheet by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
+    var showSessionsSheet by remember { mutableStateOf(false) }
     var isDictating by remember { mutableStateOf(false) }
     var dictationSeconds by remember { mutableIntStateOf(0) }
 
@@ -467,6 +474,25 @@ fun ChatScreen(
                                 modifier = Modifier.semantics {
                                     liveRegion = LiveRegionMode.Polite
                                 },
+                            )
+                        }
+                    }
+
+                    if (session.kind == HomeItemKind.AGENT) {
+                        IconButton(
+                            onClick = {
+                                MintHaptics.tap(view)
+                                onLoadAgentSessions()
+                                showSessionsSheet = true
+                            },
+                            modifier = Modifier
+                                .size(MintTouch.icon)
+                                .testTag("session_history_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = "Conversation history",
+                                tint = InkPrimary,
                             )
                         }
                     }
@@ -1174,6 +1200,149 @@ fun ChatScreen(
                 onClearAgentAvatar(activeAgent.id)
             },
         )
+    }
+
+    // Agent Session History sheet (Bot Chat + Telegram / cron / side chats)
+    if (showSessionsSheet && session.kind == HomeItemKind.AGENT) {
+        ModalBottomSheet(
+            onDismissRequest = { showSessionsSheet = false },
+            containerColor = MidnightSurfaceElevated,
+            contentColor = InkPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Text(
+                    text = "${session.title} · Conversations",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = InkPrimary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Switch between the main Bot Chat and past threads from Telegram, routines, or Desktop.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkMuted,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (isLoadingAgentSessions && agentSessions.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = MintPrimary,
+                            strokeWidth = 2.5.dp,
+                        )
+                    }
+                } else if (agentSessions.isEmpty()) {
+                    Text(
+                        text = "No saved sessions yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = InkMuted,
+                        modifier = Modifier.padding(vertical = 20.dp),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        agentSessions.forEach { summary ->
+                            val isSelected = session.id == summary.resolvedId || session.id == summary.id
+                            val sourceBadge = when {
+                                summary.isCanonical -> "Main · Briefs & Routines"
+                                summary.source.isNotBlank() -> summary.source.replaceFirstChar { it.uppercase() }
+                                else -> "Chat"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(MintShapes.md),
+                                color = if (isSelected) MintSoft else MidnightSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) MintPrimary else MidnightHairline,
+                                        shape = RoundedCornerShape(MintShapes.md),
+                                    )
+                                    .clip(RoundedCornerShape(MintShapes.md))
+                                    .clickable {
+                                        MintHaptics.tap(view)
+                                        showSessionsSheet = false
+                                        onSelectAgentSession(summary)
+                                    },
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = summary.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = InkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (summary.lastActiveLabel.isNotBlank()) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = summary.lastActiveLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = InkMuted,
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = sourceBadge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (summary.isCanonical) MintPrimary else InkSecondary,
+                                        )
+                                        if (summary.messageCount > 0) {
+                                            Text(
+                                                text = "· ${summary.messageCount} msgs",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = InkMuted,
+                                            )
+                                        }
+                                    }
+                                    if (summary.preview.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = summary.preview,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Group Management sheet

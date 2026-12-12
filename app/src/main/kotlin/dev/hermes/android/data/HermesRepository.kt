@@ -17,6 +17,7 @@ import dev.hermes.android.capabilities.PhoneCapabilitiesBridge
 import dev.hermes.android.core.database.HermesLocalCache
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
+import dev.hermes.android.core.model.AgentSessionSummary
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.AuthSession
@@ -220,6 +221,8 @@ data class AppUiState(
     val connectorAvailable: Boolean = false,
     val agents: List<AgentProfile> = emptyList(),
     val profileDetails: Map<String, AgentProfileDetails> = emptyMap(),
+    val agentSessions: Map<String, List<AgentSessionSummary>> = emptyMap(),
+    val isLoadingAgentSessions: Boolean = false,
     val isSavingProfile: Boolean = false,
     val groups: List<GroupRoom> = emptyList(),
     val projects: List<HermesProject> = emptyList(),
@@ -356,6 +359,7 @@ class HermesRepository(
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val lanDiscovery: LanServerDiscovery = AndroidNsdLanDiscovery(context),
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    notificationHandler: NotificationHandler? = null,
 ) {
     private lateinit var resolvedPkceAuthManager: PkceAuthManager
 
@@ -406,10 +410,16 @@ class HermesRepository(
 
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
     private val pendingPushPairAfterUnifiedPush = AtomicBoolean(false)
-    private val appInForeground = AtomicBoolean(true)
-    private val directNotificationHandler by lazy {
-        NotificationHandler(context.applicationContext, tokenVault = tokenVault)
+    private val appInForeground = AtomicBoolean(false)
+    private val initialCanonicalSyncComplete = AtomicBoolean(false)
+    private val explicitlySelectedSessionIds = ConcurrentHashMap<String, String>()
+    private val lastNotifiedSignatures = ConcurrentHashMap<String, String>()
+    private val directNotificationHandler: NotificationHandler by lazy {
+        notificationHandler ?: NotificationHandler(context.applicationContext, tokenVault = tokenVault)
     }
+
+    @Volatile
+    private var activeChatSessionKey: String? = null
 
     @Volatile
     private var lastConnectedServerUrl: String? = null
@@ -438,6 +448,9 @@ class HermesRepository(
 
         scope.launch {
             prefs.settingsFlow.collect { stored ->
+                stored.lastNotifiedSignatures.forEach { (k, v) ->
+                    lastNotifiedSignatures.putIfAbsent(k, v)
+                }
                 _state.update { it.copy(settings = stored) }
                 if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(stored.pushRelayUrl)) {
                     if (pendingPushPairAfterUnifiedPush.compareAndSet(true, false)) {
@@ -712,6 +725,9 @@ class HermesRepository(
             runCatching { localCache.clearForServerSwitch() }
             lastConnectedServerUrl = null
             activeVoiceSpeakSessionId = null
+            initialCanonicalSyncComplete.set(false)
+            explicitlySelectedSessionIds.clear()
+            lastNotifiedSignatures.clear()
             stagedAttachmentBytes.clear()
             _state.update { st ->
                 st.copy(
@@ -722,6 +738,7 @@ class HermesRepository(
                     authProviders = emptyList(),
                     connectorAvailable = false,
                     agents = emptyList(),
+                    agentSessions = emptyMap(),
                     groups = emptyList(),
                     projects = emptyList(),
                     projectSessions = emptyMap(),
@@ -843,24 +860,135 @@ class HermesRepository(
         }
     }
 
-    private suspend fun refreshCatalogInternal() {
+    /**
+     * Ensures the gateway WebSocket is connected (used by [HermesSessionService], [BootCompletedReceiver],
+     * and [BackgroundSyncWorker] when Android restarts the process or wakes from Doze).
+     */
+    fun ensureBackgroundConnected() {
+        scope.launch(ioDispatcher) {
+            val st = _state.value
+            val serverUrl = st.settings.serverUrl.ifBlank {
+                runCatching { prefs.settingsFlow.first().serverUrl }.getOrDefault("")
+            }
+            if (serverUrl.isBlank()) return@launch
+            when (st.connectionState) {
+                is ConnectionState.Connected -> {
+                    performBackgroundCatchUpSyncInternal()
+                }
+                is ConnectionState.Connecting -> Unit
+                else -> {
+                    val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+                    silentConnectInternal(serverUrl = serverUrl, bearerToken = token)
+                }
+            }
+        }
+    }
+
+    /**
+     * Triggered by [android.net.ConnectivityManager.NetworkCallback] when Wi-Fi, cellular,
+     * or Tailscale VPN becomes available.
+     */
+    fun onNetworkAvailable() {
+        gateway.notifyNetworkAvailable()
+        val st = _state.value
+        if (st.connectionState is ConnectionState.Disconnected && st.settings.serverUrl.isNotBlank()) {
+            ensureBackgroundConnected()
+        }
+    }
+
+    /**
+     * Synchronous-friendly catch-up sync invoked by WorkManager when waking periodically
+     * or after an OS kill: refreshes profiles, pulls any updated Bot Chats, and posts alerts.
+     */
+    suspend fun performBackgroundCatchUpSync(): Boolean = withContext(ioDispatcher) {
+        val initialSettings = runCatching { prefs.settingsFlow.first() }.getOrDefault(_state.value.settings)
+        val serverUrl = initialSettings.serverUrl
+        if (serverUrl.isBlank()) return@withContext false
+
+        if (_state.value.connectionState !is ConnectionState.Connected) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            val connected = gateway.connect(HermesHttpClient.normalizeBaseUrl(serverUrl), token).isSuccess
+            if (!connected) return@withContext false
+        }
+        performBackgroundCatchUpSyncInternal()
+        true
+    }
+
+    private suspend fun performBackgroundCatchUpSyncInternal() {
+        refreshCatalogInternal(notifyOnDetectedUpdates = true)
+    }
+
+    private suspend fun refreshCatalogInternal(
+        changedProfilesFilter: Set<String>? = null,
+        notifyOnDetectedUpdates: Boolean = false,
+    ) {
         val currentState = _state.value
+        val prevAgentsById = currentState.agents.associateBy { it.id }
         val pinnedIds = currentState.settings.pinnedKeys.toList()
         val profiles = runCatching { gateway.listProfiles() }.getOrElse { currentState.agents }
         val groups = runCatching { gateway.listGroups() }.getOrElse { currentState.groups }
         val projects = runCatching { gateway.getProjectsTree(pinnedIds = pinnedIds) }.getOrElse { currentState.projects }
 
+        val sessionsToRebind = linkedMapOf<String, ChatSession>()
+        val profilesNeedingSync = linkedSetOf<String>()
+
         val mergedProfiles = profiles.map { prof ->
             val key = PinnedEntry.keyFor(HomeItemKind.AGENT, prof.id)
-            val existing = currentState.agents.firstOrNull { it.id == prof.id }
-            val session = currentState.sessions[key]
-            val hasPending = session?.pendingApproval != null ||
-                session?.pendingClarify != null ||
-                session?.pendingSensitivePrompt != null ||
+            val existing = prevAgentsById[prof.id]
+            val existingSession = currentState.sessions[key]
+            val hasPending = existingSession?.pendingApproval != null ||
+                existingSession?.pendingClarify != null ||
+                existingSession?.pendingSensitivePrompt != null ||
                 existing?.hasPendingApproval == true
             val avatar = prof.avatarDataUrl ?: existing?.avatarDataUrl
             val savedLocalShape = currentState.settings.agentBuddyShapes[prof.id]
             val resolvedShape = savedLocalShape ?: prof.buddyShape
+
+            // Always bind agent:<id> to the canonical "Bot Chat" session unless the user
+            // explicitly opened a different historical session from the session picker.
+            val canonicalId = prof.canonicalSessionId?.takeIf { it.isNotBlank() }
+            val preferredSessionId = canonicalId ?: prof.lastSessionId?.takeIf { it.isNotBlank() }
+            val userSelectedOther = explicitlySelectedSessionIds[key]
+
+            if (preferredSessionId != null) {
+                gateway.trackSession(preferredSessionId, prof.id)
+                val shouldBind = userSelectedOther == null && (
+                    existingSession == null ||
+                        existingSession.id.isBlank() ||
+                        existingSession.id.startsWith("sess-") ||
+                        (canonicalId != null && existingSession.id != canonicalId)
+                    )
+                if (shouldBind) {
+                    val keepMessages = existingSession?.takeIf { it.id == preferredSessionId }?.messages.orEmpty()
+                    val rebound = ChatSession(
+                        id = preferredSessionId,
+                        kind = HomeItemKind.AGENT,
+                        targetId = prof.id,
+                        title = prof.displayName,
+                        subtitle = prof.model.ifBlank { "Ready to chat" },
+                        agentProfileId = prof.id,
+                        messages = keepMessages,
+                        pendingApproval = existingSession?.takeIf { it.id == preferredSessionId }?.pendingApproval,
+                        pendingClarify = existingSession?.takeIf { it.id == preferredSessionId }?.pendingClarify,
+                        pendingSensitivePrompt = existingSession?.takeIf { it.id == preferredSessionId }?.pendingSensitivePrompt,
+                        lastSeq = existingSession?.takeIf { it.id == preferredSessionId }?.lastSeq ?: 0L,
+                    )
+                    sessionsToRebind[key] = rebound
+                    profilesNeedingSync += prof.id
+                } else {
+                    val activityMoved = (prof.lastActiveIso != null && prof.lastActiveIso != existing?.lastActiveIso) ||
+                        (prof.canonicalMessageCount > 0 && prof.canonicalMessageCount != (existing?.canonicalMessageCount ?: 0)) ||
+                        (prof.lastPreview.isNotBlank() && existing != null && prof.lastPreview != existing.lastPreview)
+                    val notYetSubscribed = !gateway.isSessionSubscribed(preferredSessionId)
+                    val emptyLocalHistory = existingSession?.messages.isNullOrEmpty() && prof.canonicalMessageCount > 0
+                    val explicitlyChanged = changedProfilesFilter != null &&
+                        (changedProfilesFilter.isEmpty() || prof.id in changedProfilesFilter)
+                    if (activityMoved || notYetSubscribed || emptyLocalHistory || explicitlyChanged) {
+                        profilesNeedingSync += prof.id
+                    }
+                }
+            }
+
             prof.copy(
                 hasPendingApproval = hasPending,
                 mood = if (hasPending) BuddyMood.WAITING_APPROVAL else prof.mood,
@@ -879,12 +1007,31 @@ class HermesRepository(
             localCache.replaceCatalog(mergedProfiles, mergedGroups, projects)
         }
 
-        _state.update {
-            it.copy(
+        _state.update { st ->
+            val nextSessions = if (sessionsToRebind.isEmpty()) {
+                st.sessions
+            } else {
+                st.sessions + sessionsToRebind
+            }
+            st.copy(
                 agents = mergedProfiles,
                 groups = mergedGroups,
                 projects = projects,
+                sessions = nextSessions,
             )
+        }
+        sessionsToRebind.forEach { (k, s) -> persistSessionAsync(k, s) }
+
+        // Proactively subscribe to and hydrate canonical Bot Chats so full history is loaded
+        // and the gateway streams new routines, briefs, and cross-device replies live.
+        val allowNotifications = notifyOnDetectedUpdates || initialCanonicalSyncComplete.get()
+        syncCanonicalAgentSessions(
+            profiles = mergedProfiles,
+            targetProfileIds = profilesNeedingSync,
+            notifyOnNewMessage = allowNotifications,
+        )
+        if (mergedProfiles.isNotEmpty()) {
+            initialCanonicalSyncComplete.set(true)
         }
 
         // Fetch profile avatars lazily if advertised and missing
@@ -899,6 +1046,28 @@ class HermesRepository(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun syncCanonicalAgentSessions(
+        profiles: List<AgentProfile>,
+        targetProfileIds: Set<String>,
+        notifyOnNewMessage: Boolean,
+    ) {
+        if (_state.value.connectionState !is ConnectionState.Connected) return
+        for (prof in profiles) {
+            if (targetProfileIds.isNotEmpty() && prof.id !in targetProfileIds) continue
+            val key = PinnedEntry.keyFor(HomeItemKind.AGENT, prof.id)
+            if (explicitlySelectedSessionIds.containsKey(key)) continue
+            val targetSessionId = prof.canonicalSessionId?.takeIf { it.isNotBlank() }
+                ?: prof.lastSessionId?.takeIf { it.isNotBlank() }
+                ?: continue
+            resumeSessionInternal(
+                sessionKey = key,
+                sessionId = targetSessionId,
+                profile = prof.id,
+                notifyOnNewMessage = notifyOnNewMessage,
+            )
         }
     }
 
@@ -951,27 +1120,128 @@ class HermesRepository(
         return created
     }
 
+    fun loadAgentSessions(agentId: String) {
+        if (_state.value.connectionState !is ConnectionState.Connected) return
+        scope.launch(ioDispatcher) {
+            _state.update { it.copy(isLoadingAgentSessions = true) }
+            val agent = _state.value.agents.firstOrNull { it.id == agentId }
+            val canonicalId = agent?.canonicalSessionId
+            val listed = runCatching {
+                gateway.listSessions(
+                    profile = agentId,
+                    scope = "stored",
+                    limit = 30,
+                    includeHidden = true,
+                    canonicalSessionId = canonicalId,
+                )
+            }.getOrDefault(emptyList())
+
+            val combined = buildList {
+                val hasCanonicalInList = listed.any { it.isCanonical }
+                if (!hasCanonicalInList && !canonicalId.isNullOrBlank()) {
+                    add(
+                        AgentSessionSummary(
+                            id = canonicalId,
+                            resolvedId = canonicalId,
+                            title = "Bot Chat",
+                            preview = agent.lastPreview,
+                            source = "bot-chat",
+                            lastActiveLabel = agent.lastUpdatedLabel,
+                            messageCount = agent.canonicalMessageCount,
+                            isCanonical = true,
+                        ),
+                    )
+                }
+                addAll(listed)
+            }.sortedWith(
+                compareByDescending<AgentSessionSummary> { it.isCanonical },
+            )
+
+            _state.update { st ->
+                st.copy(
+                    agentSessions = st.agentSessions + (agentId to combined),
+                    isLoadingAgentSessions = false,
+                )
+            }
+        }
+    }
+
+    fun openAgentHistoricalSession(agentId: String, summary: AgentSessionSummary) {
+        val key = PinnedEntry.keyFor(HomeItemKind.AGENT, agentId)
+        val agent = _state.value.agents.firstOrNull { it.id == agentId }
+        val targetId = summary.resolvedId.ifBlank { summary.id }
+        if (summary.isCanonical) {
+            explicitlySelectedSessionIds.remove(key)
+        } else {
+            explicitlySelectedSessionIds[key] = targetId
+        }
+        val subtitle = when {
+            summary.isCanonical -> agent?.model?.ifBlank { "Bot Chat" } ?: "Bot Chat"
+            summary.source.isNotBlank() -> "${summary.source.replaceFirstChar { it.uppercase() }} · ${summary.title}"
+            else -> summary.title
+        }
+        val existing = _state.value.sessions[key]
+        val next = ChatSession(
+            id = targetId,
+            kind = HomeItemKind.AGENT,
+            targetId = agentId,
+            title = agent?.displayName ?: existing?.title ?: agentId.replaceFirstChar { it.uppercase() },
+            subtitle = subtitle,
+            agentProfileId = agentId,
+            messages = if (existing?.id == targetId) existing.messages else emptyList(),
+        )
+        _state.update { st -> st.copy(sessions = st.sessions + (key to next)) }
+        persistSessionAsync(key, next)
+        markAsRead(key)
+        if (_state.value.connectionState is ConnectionState.Connected) {
+            scope.launch(ioDispatcher) {
+                resumeSessionInternal(key, targetId, agentId, notifyOnNewMessage = false)
+            }
+        }
+    }
+
     fun getOrCreateSession(item: HomeListItem): ChatSession {
         markAsRead(item.key)
-        val existing = _state.value.sessions[item.key]
-        if (existing != null) {
-            if (_state.value.connectionState is ConnectionState.Connected) {
-                if (item.kind == HomeItemKind.GROUP) {
-                    openGroupSession(item.targetId)
-                } else if (!existing.id.startsWith("sess-${item.targetId}")) {
-                    scope.launch(ioDispatcher) {
-                        resumeSessionInternal(item.key, existing.id, existing.agentProfileId)
-                    }
-                }
-            }
-            return existing
-        }
-
         val agent = if (item.kind == HomeItemKind.AGENT) {
             _state.value.agents.firstOrNull { it.id == item.targetId }
         } else {
             null
         }
+        val existing = _state.value.sessions[item.key]
+        if (existing != null) {
+            // If user taps an agent from Home and it has a canonical Bot Chat, always land
+            // in the canonical Bot Chat (matching Hermes Desktop/Webapp) unless already on it.
+            val canonicalId = agent?.canonicalSessionId?.takeIf { it.isNotBlank() }
+            val userSelected = explicitlySelectedSessionIds[item.key]
+            val resolvedSession = if (item.kind == HomeItemKind.AGENT &&
+                canonicalId != null &&
+                userSelected == null &&
+                existing.id != canonicalId
+            ) {
+                val switched = existing.copy(id = canonicalId, messages = emptyList())
+                _state.update { st -> st.copy(sessions = st.sessions + (item.key to switched)) }
+                persistSessionAsync(item.key, switched)
+                switched
+            } else {
+                existing
+            }
+
+            if (_state.value.connectionState is ConnectionState.Connected) {
+                if (item.kind == HomeItemKind.GROUP) {
+                    openGroupSession(item.targetId)
+                } else if (!resolvedSession.id.startsWith("sess-${item.targetId}")) {
+                    scope.launch(ioDispatcher) {
+                        resumeSessionInternal(item.key, resolvedSession.id, resolvedSession.agentProfileId)
+                    }
+                } else if (item.kind == HomeItemKind.AGENT) {
+                    scope.launch(ioDispatcher) {
+                        resumeCanonicalByTitleIfPresent(item.key, resolvedSession.agentProfileId)
+                    }
+                }
+            }
+            return resolvedSession
+        }
+
         val group = if (item.kind == HomeItemKind.GROUP) {
             _state.value.groups.firstOrNull { it.id == item.targetId }
         } else {
@@ -984,7 +1254,7 @@ class HermesRepository(
         }
 
         val initialSessionId = when (item.kind) {
-            HomeItemKind.AGENT -> agent?.lastSessionId ?: "sess-${item.targetId}"
+            HomeItemKind.AGENT -> agent?.canonicalSessionId ?: agent?.lastSessionId ?: "sess-${item.targetId}"
             HomeItemKind.GROUP -> item.targetId
             HomeItemKind.PROJECT -> project?.lastSessionId ?: "sess-${item.targetId}"
         }
@@ -1016,10 +1286,14 @@ class HermesRepository(
             when (item.kind) {
                 HomeItemKind.GROUP -> openGroupSession(item.targetId)
                 HomeItemKind.AGENT -> {
-                    val resumeId = agent?.lastSessionId
+                    val resumeId = agent?.canonicalSessionId ?: agent?.lastSessionId
                     if (!resumeId.isNullOrBlank()) {
                         scope.launch(ioDispatcher) {
                             resumeSessionInternal(item.key, resumeId, profileId)
+                        }
+                    } else {
+                        scope.launch(ioDispatcher) {
+                            resumeCanonicalByTitleIfPresent(item.key, profileId)
                         }
                     }
                 }
@@ -1070,6 +1344,10 @@ class HermesRepository(
                 "sess-${nowMillis()}"
             }
 
+            if (kind == HomeItemKind.AGENT) {
+                explicitlySelectedSessionIds[sessionKey] = newSessionId
+            }
+
             val fresh = ChatSession(
                 id = newSessionId,
                 kind = kind,
@@ -1110,44 +1388,158 @@ class HermesRepository(
         persistCatalogAsync()
     }
 
+    private suspend fun resumeCanonicalByTitleIfPresent(
+        sessionKey: String,
+        profile: String,
+    ) {
+        val resumed = runCatching {
+            gateway.resumeSession(sessionId = "", profile = profile, title = "Bot Chat", displayProjection = true)
+        }.getOrNull() ?: return
+        val resolvedId = resumed.storedSessionId.ifBlank { resumed.sessionId }
+        if (resolvedId.isBlank()) return
+        applyResumedSession(
+            sessionKey = sessionKey,
+            resumed = resumed,
+            profile = profile,
+            notifyOnNewMessage = false,
+        )
+    }
+
     private suspend fun resumeSessionInternal(
         sessionKey: String,
         sessionId: String,
         profile: String,
+        notifyOnNewMessage: Boolean = false,
     ) {
         val resumed = runCatching {
-            gateway.resumeSession(sessionId = sessionId, profile = profile, lazy = true)
+            gateway.resumeSession(sessionId = sessionId, profile = profile, displayProjection = true)
         }.getOrNull() ?: return
+        applyResumedSession(
+            sessionKey = sessionKey,
+            resumed = resumed,
+            profile = profile,
+            notifyOnNewMessage = notifyOnNewMessage,
+        )
+    }
 
+    private suspend fun applyResumedSession(
+        sessionKey: String,
+        resumed: dev.hermes.android.core.protocol.SessionResumeResult,
+        profile: String,
+        notifyOnNewMessage: Boolean,
+    ) {
+        val effectiveId = resumed.storedSessionId.ifBlank { resumed.sessionId }
         val epoch = (_state.value.connectionState as? ConnectionState.Connected)?.replayEpoch
-        if (resumed.lastSeq > 0L) {
-            runCatching { localCache.updateWatermark(sessionId, resumed.lastSeq, epoch) }
+        if (resumed.lastSeq > 0L && effectiveId.isNotBlank()) {
+            runCatching { localCache.updateWatermark(effectiveId, resumed.lastSeq, epoch) }
         }
 
-        val mappedMessages = resumed.messages.mapIndexed { idx, dto -> dto.toChatMessage(idx) }
+        val mappedMessages = mapResumedMessages(resumed.messages)
         val openApproval = resumed.openApprovals.firstOrNull()
         val openClarify = resumed.openClarifies.firstOrNull()
         val openSensitive = resumed.openSensitivePrompts.firstOrNull()
         val hasOpenRequest = openApproval != null || openClarify != null || openSensitive != null
 
+        val previousSession = _state.value.sessions[sessionKey]
+        val previousLastAgentMsg = previousSession?.messages?.lastOrNull {
+            it.author == MessageAuthor.AGENT && it.text.isNotBlank()
+        }
+        val newLastAgentMsg = mappedMessages.lastOrNull {
+            it.author == MessageAuthor.AGENT && it.text.isNotBlank()
+        }
+
         var updatedSession: ChatSession? = null
+        var newlyArrivedPreview: String? = null
+        var newlyArrivedSignature: String? = null
+
         _state.update { st ->
             val current = st.sessions[sessionKey] ?: return@update st
             val mergedMessages = if (mappedMessages.isNotEmpty()) mappedMessages else current.messages
+            val nextId = effectiveId.ifBlank { current.id }
             val next = current.copy(
-                id = resumed.sessionId.ifBlank { current.id },
+                id = nextId,
                 messages = mergedMessages,
+                isStreaming = resumed.running,
                 pendingApproval = openApproval,
                 pendingClarify = openClarify,
                 pendingSensitivePrompt = openSensitive,
-                activeMood = if (hasOpenRequest) BuddyMood.WAITING_APPROVAL else current.activeMood,
+                activeMood = when {
+                    hasOpenRequest -> BuddyMood.WAITING_APPROVAL
+                    resumed.running -> BuddyMood.THINKING
+                    else -> if (current.activeMood == BuddyMood.WAITING_APPROVAL) BuddyMood.IDLE else current.activeMood
+                },
                 lastSeq = maxOf(current.lastSeq, resumed.lastSeq),
             )
             updatedSession = next
-            st.copy(sessions = st.sessions + (sessionKey to next))
+
+            val agentLastText = newLastAgentMsg?.text?.trim().orEmpty()
+            val prevLastText = previousLastAgentMsg?.text?.trim().orEmpty()
+            val hasNewAssistantMessage = newLastAgentMsg != null &&
+                agentLastText.isNotEmpty() &&
+                (previousLastAgentMsg == null ||
+                    newLastAgentMsg.id != previousLastAgentMsg.id ||
+                    agentLastText != prevLastText)
+
+            val isViewingThisChat = appInForeground.get() && activeChatSessionKey == sessionKey
+            val sig = newLastAgentMsg?.let { buildMessageSignature(nextId, it) }
+            if (notifyOnNewMessage && hasNewAssistantMessage && sig != null) {
+                val alreadyNotified = lastNotifiedSignatures[current.targetId] == sig
+                if (!alreadyNotified) {
+                    newlyArrivedPreview = agentLastText
+                    newlyArrivedSignature = sig
+                }
+            } else if (!notifyOnNewMessage && sig != null && lastNotifiedSignatures[current.targetId].isNullOrBlank()) {
+                // Record baseline signature on initial sync so we don't fire stale notifications later
+                lastNotifiedSignatures[current.targetId] = sig
+            }
+
+            val nextAgents = if (current.kind == HomeItemKind.AGENT) {
+                st.agents.map { ag ->
+                    if (ag.id == current.targetId) {
+                        val shouldIncrementUnread = notifyOnNewMessage && hasNewAssistantMessage && !isViewingThisChat && newlyArrivedSignature != null
+                        ag.copy(
+                            lastSessionId = if (explicitlySelectedSessionIds.containsKey(sessionKey)) ag.lastSessionId else nextId,
+                            canonicalSessionId = ag.canonicalSessionId ?: if (resumed.title.equals("Bot Chat", ignoreCase = true)) nextId else null,
+                            lastPreview = agentLastText.ifBlank { ag.lastPreview },
+                            lastUpdatedLabel = newLastAgentMsg?.timestampLabel?.takeIf { it.isNotBlank() } ?: ag.lastUpdatedLabel,
+                            unreadCount = if (shouldIncrementUnread) ag.unreadCount + 1 else ag.unreadCount,
+                            hasPendingApproval = hasOpenRequest,
+                            mood = if (hasOpenRequest) BuddyMood.WAITING_APPROVAL else ag.mood,
+                        )
+                    } else {
+                        ag
+                    }
+                }
+            } else {
+                st.agents
+            }
+
+            st.copy(
+                agents = nextAgents,
+                sessions = st.sessions + (sessionKey to next),
+            )
         }
+
         // Note: HermesCacheMappers never persists pendingSensitivePrompt to Room
         updatedSession?.let { persistSessionAsync(sessionKey, it) }
+
+        val preview = newlyArrivedPreview
+        val sig = newlyArrivedSignature
+        val targetId = updatedSession?.targetId
+        if (preview != null && sig != null && targetId != null) {
+            recordNotifiedSignature(targetId, sig)
+            persistCatalogAsync()
+            val agentName = _state.value.agents.firstOrNull { it.id == targetId }?.displayName ?: "Doomie"
+            notifyIfBackground(
+                ParsedPushNotification(
+                    type = "reply",
+                    title = agentName,
+                    body = preview.take(280),
+                    sessionId = effectiveId.ifBlank { updatedSession?.id },
+                    agentId = targetId,
+                ),
+            )
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1371,30 +1763,98 @@ class HermesRepository(
         forceResubscribe: Boolean = false,
     ): ChatSession {
         val profile = session.agentProfileId.ifBlank { "default" }
+        val agent = if (session.kind == HomeItemKind.AGENT) {
+            _state.value.agents.firstOrNull { it.id == session.targetId }
+        } else {
+            null
+        }
+        val canonicalId = agent?.canonicalSessionId?.takeIf { it.isNotBlank() }
         val isLocalPlaceholder = session.id.isBlank() || session.id.startsWith("sess-")
-        if (!forceResubscribe && !isLocalPlaceholder && gateway.isSessionSubscribed(session.id)) {
+        val effectiveTargetId = if (isLocalPlaceholder && session.kind == HomeItemKind.AGENT && canonicalId != null) {
+            canonicalId
+        } else {
+            session.id
+        }
+        val targetIsPlaceholder = effectiveTargetId.isBlank() || effectiveTargetId.startsWith("sess-")
+
+        if (!forceResubscribe && !targetIsPlaceholder && gateway.isSessionSubscribed(effectiveTargetId)) {
             return session
         }
 
-        val resolvedSessionId = if (isLocalPlaceholder) {
-            gateway.createSession(profile = profile)
+        var resumedResult: dev.hermes.android.core.protocol.SessionResumeResult? = null
+        val resolvedSessionId = if (targetIsPlaceholder) {
+            if (session.kind == HomeItemKind.AGENT && !explicitlySelectedSessionIds.containsKey(sessionKey)) {
+                val existingBotChat = runCatching {
+                    gateway.resumeSession(
+                        sessionId = "",
+                        profile = profile,
+                        title = "Bot Chat",
+                        displayProjection = true,
+                    )
+                }.getOrNull()
+                val existingId = existingBotChat?.storedSessionId?.ifBlank { existingBotChat.sessionId }
+                    ?.takeIf { it.isNotBlank() }
+                if (existingId != null) {
+                    resumedResult = existingBotChat
+                    existingId
+                } else {
+                    gateway.createSession(profile = profile, title = "Bot Chat", hidden = true)
+                }
+            } else {
+                gateway.createSession(profile = profile)
+            }
         } else {
-            runCatching {
-                gateway.resumeSession(sessionId = session.id, profile = profile, lazy = true).sessionId
-            }.getOrElse {
+            val resumed = runCatching {
+                gateway.resumeSession(
+                    sessionId = effectiveTargetId,
+                    profile = profile,
+                    displayProjection = true,
+                )
+            }.getOrNull()
+            val resumedId = resumed?.storedSessionId?.ifBlank { resumed.sessionId }?.takeIf { it.isNotBlank() }
+            if (resumed != null && resumedId != null) {
+                resumedResult = resumed
+                resumedId
+            } else if (session.kind == HomeItemKind.AGENT && !explicitlySelectedSessionIds.containsKey(sessionKey)) {
+                gateway.createSession(profile = profile, title = "Bot Chat", hidden = true)
+            } else {
                 gateway.createSession(profile = profile)
             }
         }
 
-        if (resolvedSessionId == session.id) {
-            return session
+        val currentLatest = _state.value.sessions[sessionKey] ?: session
+        val hydratedHistory = resumedResult?.let { mapResumedMessages(it.messages) }.orEmpty()
+        val mergedMessages = if (hydratedHistory.isNotEmpty() && currentLatest.messages.size <= 1) {
+            val trailingUser = currentLatest.messages.lastOrNull()?.takeIf { it.author == MessageAuthor.USER }
+            if (trailingUser != null && hydratedHistory.lastOrNull()?.text?.trim() != trailingUser.text.trim()) {
+                hydratedHistory + trailingUser
+            } else {
+                hydratedHistory
+            }
+        } else {
+            currentLatest.messages
         }
 
-        val updatedSession = (_state.value.sessions[sessionKey] ?: session).copy(id = resolvedSessionId)
+        if (resolvedSessionId == currentLatest.id && mergedMessages == currentLatest.messages) {
+            return currentLatest
+        }
+
+        val updatedSession = currentLatest.copy(
+            id = resolvedSessionId,
+            messages = mergedMessages,
+            lastSeq = maxOf(currentLatest.lastSeq, resumedResult?.lastSeq ?: 0L),
+        )
         _state.update { st ->
-            val nextAgents = if (updatedSession.kind == HomeItemKind.AGENT) {
+            val nextAgents = if (updatedSession.kind == HomeItemKind.AGENT && !explicitlySelectedSessionIds.containsKey(sessionKey)) {
                 st.agents.map { ag ->
-                    if (ag.id == updatedSession.targetId) ag.copy(lastSessionId = resolvedSessionId) else ag
+                    if (ag.id == updatedSession.targetId) {
+                        ag.copy(
+                            lastSessionId = resolvedSessionId,
+                            canonicalSessionId = ag.canonicalSessionId ?: resolvedSessionId,
+                        )
+                    } else {
+                        ag
+                    }
                 }
             } else {
                 st.agents
@@ -2117,8 +2577,24 @@ class HermesRepository(
     }
 
     fun setAppInForeground(inForeground: Boolean) {
-        appInForeground.set(inForeground)
+        val wasInForeground = appInForeground.getAndSet(inForeground)
         syncBackgroundServiceState()
+        if (inForeground && !wasInForeground) {
+            if (_state.value.connectionState is ConnectionState.Connected) {
+                scope.launch(ioDispatcher) {
+                    refreshCatalogInternal(notifyOnDetectedUpdates = false)
+                }
+            } else if (_state.value.settings.serverUrl.isNotBlank()) {
+                ensureBackgroundConnected()
+            }
+        }
+    }
+
+    fun setActiveChatSessionKey(sessionKey: String?) {
+        activeChatSessionKey = sessionKey
+        if (!sessionKey.isNullOrBlank()) {
+            markAsRead(sessionKey)
+        }
     }
 
     private fun syncBackgroundServiceState() {
@@ -2651,6 +3127,8 @@ class HermesRepository(
                 }
                 var finalPreviewText = event.text
                 var completedTargetId: String? = null
+                var completedSessionKey: String? = null
+                var completedFinalMessage: ChatMessage? = null
                 updateSessionById(event.sessionId, persist = true) { session ->
                     completedTargetId = session.targetId
                     val errorSuffix = event.error?.takeIf { it.isNotBlank() }
@@ -2662,13 +3140,15 @@ class HermesRepository(
                                     if (errorSuffix != null && base.isBlank()) "Error: $errorSuffix" else base
                                 }
                                 finalPreviewText = resolvedText
-                                msg.copy(
+                                val doneMsg = msg.copy(
                                     text = resolvedText,
                                     thinkingText = session.activeThinkingText.takeIf { it.isNotBlank() } ?: msg.thinkingText,
                                     toolSteps = msg.toolSteps.map { it.copy(isRunning = false) },
                                     isStreaming = false,
                                     seq = event.seq ?: msg.seq,
                                 )
+                                completedFinalMessage = doneMsg
+                                doneMsg
                             } else {
                                 msg
                             }
@@ -2676,7 +3156,7 @@ class HermesRepository(
                     } else if (event.text.isNotBlank() || errorSuffix != null) {
                         val resolvedText = event.text.ifBlank { "Error: $errorSuffix" }
                         finalPreviewText = resolvedText
-                        session.messages + ChatMessage(
+                        val doneMsg = ChatMessage(
                             id = "done-${nowMillis()}",
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
@@ -2686,6 +3166,8 @@ class HermesRepository(
                             isStreaming = false,
                             seq = event.seq ?: 0L,
                         )
+                        completedFinalMessage = doneMsg
+                        session.messages + doneMsg
                     } else {
                         session.messages
                     }
@@ -2699,6 +3181,14 @@ class HermesRepository(
                     )
                 }
                 completedTargetId?.let { targetId ->
+                    completedSessionKey = _state.value.sessions.entries
+                        .firstOrNull { it.value.id == event.sessionId }
+                        ?.key
+                    val isViewingChat = appInForeground.get() && activeChatSessionKey == completedSessionKey
+                    val msgSig = completedFinalMessage?.let { buildMessageSignature(event.sessionId, it) }
+                    if (msgSig != null) {
+                        recordNotifiedSignature(targetId, msgSig)
+                    }
                     _state.update { st ->
                         st.copy(
                             agents = st.agents.map { ag ->
@@ -2707,6 +3197,7 @@ class HermesRepository(
                                         mood = BuddyMood.HAPPY,
                                         lastPreview = finalPreviewText.ifBlank { ag.lastPreview },
                                         lastUpdatedLabel = "Now",
+                                        unreadCount = if (!isViewingChat && finalPreviewText.isNotBlank()) ag.unreadCount + 1 else ag.unreadCount,
                                     )
                                 } else {
                                     ag
@@ -2721,7 +3212,7 @@ class HermesRepository(
                             ParsedPushNotification(
                                 type = "reply",
                                 title = agentName,
-                                body = finalPreviewText.take(240),
+                                body = finalPreviewText.take(280),
                                 sessionId = event.sessionId,
                                 agentId = targetId,
                             ),
@@ -3062,12 +3553,18 @@ class HermesRepository(
             }
 
             is HermesGatewayEvent.SessionsChanged -> {
-                refreshCatalog()
+                val affected = if (event.fullRefresh) emptySet() else event.affectedProfiles()
+                scope.launch(ioDispatcher) {
+                    refreshCatalogInternal(
+                        changedProfilesFilter = affected,
+                        notifyOnDetectedUpdates = true,
+                    )
+                }
             }
 
             is HermesGatewayEvent.SessionResumed -> {
                 val resumed = event.result
-                val sessionId = resumed.sessionId
+                val sessionId = resumed.storedSessionId.ifBlank { resumed.sessionId }
                 if (sessionId.isNotBlank()) {
                     val epoch = (_state.value.connectionState as? ConnectionState.Connected)?.replayEpoch
                     if (resumed.lastSeq > 0L) {
@@ -3075,7 +3572,7 @@ class HermesRepository(
                             runCatching { localCache.updateWatermark(sessionId, resumed.lastSeq, epoch) }
                         }
                     }
-                    val mappedMessages = resumed.messages.mapIndexed { idx, dto -> dto.toChatMessage(idx) }
+                    val mappedMessages = mapResumedMessages(resumed.messages)
                     val openApproval = resumed.openApprovals.firstOrNull()
                     val openClarify = resumed.openClarifies.firstOrNull()
                     val openSensitive = resumed.openSensitivePrompts.firstOrNull()
@@ -3085,7 +3582,7 @@ class HermesRepository(
                         targetId = current.targetId
                         val mergedMessages = if (mappedMessages.isNotEmpty()) mappedMessages else current.messages
                         current.copy(
-                            id = resumed.sessionId.ifBlank { current.id },
+                            id = sessionId.ifBlank { current.id },
                             messages = mergedMessages,
                             pendingApproval = openApproval,
                             pendingClarify = openClarify,
@@ -3286,25 +3783,103 @@ class HermesRepository(
         }
     }
 
-    private fun ResumedMessageDto.toChatMessage(index: Int): ChatMessage {
-        val roleLower = (author ?: role).trim().lowercase()
-        val msgAuthor = when (roleLower) {
-            "user", "human" -> MessageAuthor.USER
-            "system" -> MessageAuthor.SYSTEM
-            else -> MessageAuthor.AGENT
+    private fun buildMessageSignature(sessionId: String, message: ChatMessage): String {
+        val textNorm = message.text.trim().take(120)
+        return "$sessionId|${textNorm.hashCode()}|${message.text.length}"
+    }
+
+    private fun recordNotifiedSignature(agentId: String, signature: String) {
+        val previous = lastNotifiedSignatures.put(agentId, signature)
+        if (previous != signature) {
+            scope.launch(ioDispatcher) {
+                runCatching { prefs.saveLastNotifiedSignature(agentId, signature) }
+            }
         }
-        val body = text.ifBlank { content.orEmpty() }
-        val ag = _state.value.agents.firstOrNull { it.id == senderId || it.displayName == senderName }
-        return ChatMessage(
-            id = id.ifBlank { "res-$index-$seq" },
-            author = msgAuthor,
-            senderName = senderName.ifBlank { ag?.displayName.orEmpty() },
-            senderAccentHex = ag?.accentHex ?: 0xFF46DCA8,
-            text = body,
-            timestampLabel = createdAt?.take(16).orEmpty(),
-            senderId = senderId,
-            seq = seq,
-        )
+    }
+
+    private fun mapResumedMessages(dtos: List<ResumedMessageDto>): List<ChatMessage> {
+        val out = mutableListOf<ChatMessage>()
+        val pendingToolSteps = mutableListOf<ToolStep>()
+        var pendingReasoning: String? = null
+
+        dtos.forEachIndexed { idx, dto ->
+            if (dto.displayKind.equals("hidden", ignoreCase = true)) {
+                return@forEachIndexed
+            }
+            val roleLower = (dto.author ?: dto.role).trim().lowercase()
+            if (roleLower == "tool") {
+                val toolName = dto.name?.takeIf { it.isNotBlank() } ?: "tool"
+                val preview = dto.context?.takeIf { it.isNotBlank() }
+                    ?: dto.text.takeIf { it.isNotBlank() }?.take(80)
+                    ?: ""
+                pendingToolSteps += ToolStep(
+                    id = dto.id.ifBlank { "tool-$idx-${dto.seq}" },
+                    name = toolName,
+                    preview = preview,
+                    isRunning = false,
+                )
+                return@forEachIndexed
+            }
+
+            val body = dto.text.ifBlank { dto.content.orEmpty() }.trim()
+            val reasoning = dto.reasoning?.trim()?.takeIf { it.isNotEmpty() }
+            if (roleLower == "assistant" && body.isEmpty()) {
+                if (reasoning != null) {
+                    pendingReasoning = if (pendingReasoning.isNullOrBlank()) reasoning else "$pendingReasoning\n$reasoning"
+                }
+                return@forEachIndexed
+            }
+            if (body.isEmpty()) {
+                return@forEachIndexed
+            }
+
+            val msgAuthor = when (roleLower) {
+                "user", "human" -> MessageAuthor.USER
+                "system" -> MessageAuthor.SYSTEM
+                else -> MessageAuthor.AGENT
+            }
+            val ag = _state.value.agents.firstOrNull { it.id == dto.senderId || it.displayName == dto.senderName }
+            val attachedTools = if (msgAuthor == MessageAuthor.AGENT && pendingToolSteps.isNotEmpty()) {
+                pendingToolSteps.toList().also { pendingToolSteps.clear() }
+            } else {
+                emptyList()
+            }
+            val attachedThinking = if (msgAuthor == MessageAuthor.AGENT) {
+                val combined = listOfNotNull(pendingReasoning, reasoning).joinToString("\n").takeIf { it.isNotBlank() }
+                pendingReasoning = null
+                combined
+            } else {
+                null
+            }
+
+            out += ChatMessage(
+                id = dto.id.ifBlank { "res-$idx-${dto.seq}" },
+                author = msgAuthor,
+                senderName = dto.senderName.ifBlank { ag?.displayName.orEmpty() },
+                senderAccentHex = ag?.accentHex ?: 0xFF46DCA8,
+                text = body,
+                timestampLabel = formatMessageTimestamp(dto.createdAt),
+                thinkingText = attachedThinking,
+                toolSteps = attachedTools,
+                senderId = dto.senderId,
+                seq = dto.seq,
+            )
+        }
+        return out
+    }
+
+    private fun formatMessageTimestamp(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return ""
+        return runCatching {
+            val instant = java.time.Instant.parse(clean)
+            val zoned = instant.atZone(java.time.ZoneId.systemDefault())
+            val today = java.time.LocalDate.now()
+            val pattern = if (zoned.toLocalDate() == today) "HH:mm" else "MMM d, HH:mm"
+            java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.getDefault()).format(zoned)
+        }.getOrElse {
+            clean.take(16)
+        }
     }
 
     private fun maxSeq(current: Long, incoming: Long?): Long =

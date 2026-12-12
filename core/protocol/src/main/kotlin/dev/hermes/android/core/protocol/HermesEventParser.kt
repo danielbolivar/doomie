@@ -19,6 +19,8 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import java.time.Instant
+import kotlin.math.abs
 
 sealed interface HermesGatewayEvent {
     data class GatewayReady(
@@ -142,7 +144,17 @@ sealed interface HermesGatewayEvent {
 
     data class SessionsChanged(
         val profile: String? = null,
-    ) : HermesGatewayEvent
+        val profiles: List<String> = emptyList(),
+        val changedSessionIds: Map<String, List<String>> = emptyMap(),
+        val fullRefresh: Boolean = false,
+        val broadcastId: String? = null,
+    ) : HermesGatewayEvent {
+        fun affectedProfiles(): Set<String> = buildSet {
+            profile?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            profiles.map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(it) }
+            changedSessionIds.keys.map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(it) }
+        }
+    }
 
     data class SessionResumed(
         val result: SessionResumeResult,
@@ -396,9 +408,25 @@ object HermesEventParser {
                 seq = seq,
             )
 
-            "sessions.changed" -> HermesGatewayEvent.SessionsChanged(
-                profile = payload.stringField("profile"),
-            )
+            "sessions.changed" -> {
+                val singleProfile = payload.stringField("profile")
+                val profileList = payload.stringListField("profiles")
+                val changesMap = linkedMapOf<String, List<String>>()
+                val changesArr = payload["changes"] as? JsonArray
+                changesArr?.forEach { elem ->
+                    val entry = elem as? JsonObject ?: return@forEach
+                    val prof = entry.stringField("profile")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    val sids = entry.stringListField("session_ids")
+                    changesMap[prof] = sids
+                }
+                HermesGatewayEvent.SessionsChanged(
+                    profile = singleProfile,
+                    profiles = profileList,
+                    changedSessionIds = changesMap,
+                    fullRefresh = (payload["full_refresh"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    broadcastId = payload.stringField("broadcast_id"),
+                )
+            }
 
             "projects.changed" -> HermesGatewayEvent.ProjectsChanged(
                 profiles = payload.stringListField("profiles"),
@@ -416,10 +444,20 @@ object HermesEventParser {
     }
 
     fun parseSessionResume(result: JsonObject, fallbackSessionId: String = ""): SessionResumeResult {
-        val sessionId = result.stringField("session_id") ?: fallbackSessionId
-        val messagesArray = (result["messages"] ?: result["history"]) as? JsonArray ?: JsonArray(emptyList())
+        val sessionId = result.stringField("session_id")?.takeIf { it.isNotBlank() } ?: fallbackSessionId
+        val storedSessionId = listOf("stored_session_id", "session_key", "resumed", "session_id")
+            .firstNotNullOfOrNull { key -> result.stringField(key)?.takeIf { it.isNotBlank() } }
+            ?: sessionId
+
+        val displayArr = result["display_messages"] as? JsonArray
+        val rawArr = (result["messages"] ?: result["history"]) as? JsonArray
+        val messagesArray = when {
+            displayArr != null && displayArr.isNotEmpty() -> displayArr
+            rawArr != null -> rawArr
+            else -> JsonArray(emptyList())
+        }
         val messages = messagesArray.mapNotNull { elem ->
-            runCatching { HermesJson.decodeFromJsonElement<ResumedMessageDto>(elem) }.getOrNull()
+            parseResumedMessage(elem as? JsonObject ?: return@mapNotNull null)
         }
 
         val approvals = mutableListOf<ApprovalRequest>()
@@ -443,19 +481,104 @@ object HermesEventParser {
             }
         }
 
-        val lastSeq = result.longField("last_seq")
+        val lastSeq = result.longField("last_sequence")
+            ?: result.longField("last_seq")
             ?: result.longField("seq")
             ?: messages.maxOfOrNull { it.seq }
             ?: 0L
+        val executionGeneration = result.longField("execution_generation") ?: 0L
+        val running = (result["running"] as? JsonPrimitive)?.booleanOrNull ?: false
+        val replayEpoch = result.stringField("replay_epoch")
+        val infoObj = result["info"] as? JsonObject
+        val title = infoObj?.stringField("title") ?: result.stringField("title")
 
         return SessionResumeResult(
             sessionId = sessionId,
+            storedSessionId = storedSessionId,
             messages = messages,
             openApprovals = approvals,
             openClarifies = clarifies,
             openSensitivePrompts = sensitives,
             lastSeq = lastSeq,
+            executionGeneration = executionGeneration,
+            running = running,
+            replayEpoch = replayEpoch,
+            title = title,
         )
+    }
+
+    private fun parseResumedMessage(obj: JsonObject): ResumedMessageDto? {
+        val displayKind = obj.stringField("display_kind") ?: obj.stringField("displayKind")
+        if (displayKind.equals("hidden", ignoreCase = true)) {
+            return null
+        }
+        val role = (obj.stringField("role") ?: obj.stringField("author") ?: "assistant").trim()
+        val rowId = obj.longField("row_id") ?: obj.longField("rowId")
+        val id = obj.stringField("id")
+            ?: rowId?.let { "row-$it" }
+            ?: obj.stringField("tool_call_id")
+            ?: ""
+        val textField = obj.stringField("text").orEmpty()
+        val contentField = extractContentText(obj["content"])
+        val reasoning = obj.stringField("reasoning")
+            ?: obj.stringField("thinking")
+            ?: obj.stringField("reasoning_content")
+        val createdAt = parseFlexibleTimestamp(obj["created_at"] ?: obj["createdAt"] ?: obj["timestamp"])
+        val seq = obj.longField("seq") ?: rowId ?: 0L
+        return ResumedMessageDto(
+            id = id,
+            rowId = rowId,
+            role = role,
+            author = obj.stringField("author"),
+            text = textField,
+            content = contentField,
+            reasoning = reasoning,
+            displayKind = displayKind,
+            name = obj.stringField("name") ?: obj.stringField("tool_name"),
+            context = obj.stringField("context"),
+            senderName = obj.stringField("sender_name") ?: obj.stringField("senderName") ?: "",
+            senderId = obj.stringField("sender_id") ?: obj.stringField("senderId") ?: "",
+            createdAt = createdAt,
+            seq = seq,
+        )
+    }
+
+    private fun extractContentText(elem: JsonElement?): String? = when (elem) {
+        null -> null
+        is JsonPrimitive -> elem.contentOrNull
+        is JsonArray -> {
+            val parts = elem.mapNotNull { part ->
+                when (part) {
+                    is JsonPrimitive -> part.contentOrNull?.takeIf { it.isNotBlank() }
+                    is JsonObject -> {
+                        val type = part.stringField("type")?.lowercase()
+                        when (type) {
+                            "image_url", "input_image", "image" -> "[image]"
+                            else -> part.stringField("text")
+                                ?: part.stringField("content")
+                                ?: part.stringField("value")
+                        }
+                    }
+                    else -> null
+                }
+            }
+            parts.joinToString("\n").takeIf { it.isNotBlank() }
+        }
+        else -> null
+    }
+
+    private fun parseFlexibleTimestamp(elem: JsonElement?): String? {
+        val primitive = elem as? JsonPrimitive ?: return null
+        if (primitive.isString) {
+            return primitive.content.trim().takeIf { it.isNotEmpty() }
+        }
+        val numeric = primitive.doubleOrNull ?: return primitive.content
+        val epochMillis = if (abs(numeric) >= 100_000_000_000.0) {
+            numeric.toLong()
+        } else {
+            (numeric * 1000.0).toLong()
+        }
+        return runCatching { Instant.ofEpochMilli(epochMillis).toString() }.getOrElse { primitive.content }
     }
 
     private fun parseApproval(

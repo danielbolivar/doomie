@@ -36,6 +36,7 @@ data class StoredSettings(
     val pushRelayUrl: String = "",
     val agentBuddyShapes: Map<String, BuddyShape> = emptyMap(),
     val sttEngineMode: SttEngineMode = SttEngineMode.SERVER_HERMES,
+    val lastNotifiedSignatures: Map<String, String> = emptyMap(),
 )
 
 class PreferencesStore(
@@ -56,6 +57,7 @@ class PreferencesStore(
         val PUSH_RELAY_URL = stringPreferencesKey("push_relay_url")
         val AGENT_BUDDY_SHAPES = stringSetPreferencesKey("agent_buddy_shapes")
         val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
+        val LAST_NOTIFIED_SIGNATURES = stringSetPreferencesKey("last_notified_signatures")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -87,6 +89,17 @@ class PreferencesStore(
             ?.let { raw -> SttEngineMode.entries.firstOrNull { it.name == raw } }
             ?: SttEngineMode.SERVER_HERMES
 
+        val parsedNotifiedSigs = prefs[Keys.LAST_NOTIFIED_SIGNATURES]
+            .orEmpty()
+            .mapNotNull { entry ->
+                val sep = entry.indexOf('=')
+                if (sep <= 0) return@mapNotNull null
+                val key = entry.substring(0, sep).trim()
+                val sig = entry.substring(sep + 1).trim()
+                if (key.isEmpty() || sig.isEmpty()) null else key to sig
+            }
+            .toMap()
+
         StoredSettings(
             serverUrl = prefs[Keys.SERVER_URL]?.trim().orEmpty(),
             authMode = parsedAuthMode,
@@ -100,6 +113,7 @@ class PreferencesStore(
             pushRelayUrl = prefs[Keys.PUSH_RELAY_URL].orEmpty(),
             agentBuddyShapes = parsedBuddyShapes,
             sttEngineMode = parsedSttEngineMode,
+            lastNotifiedSignatures = parsedNotifiedSigs,
         )
     }
 
@@ -224,12 +238,28 @@ class PreferencesStore(
         }
     }
 
+    suspend fun saveLastNotifiedSignature(agentId: String, signature: String) {
+        val cleanId = agentId.trim()
+        val cleanSig = signature.trim()
+        if (cleanId.isEmpty() || cleanSig.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val updated = prefs[Keys.LAST_NOTIFIED_SIGNATURES]
+                .orEmpty()
+                .filterNot { it.startsWith("$cleanId=") }
+                .toMutableSet()
+            updated.add("$cleanId=$cleanSig")
+            prefs[Keys.LAST_NOTIFIED_SIGNATURES] = updated
+        }
+    }
+
     suspend fun clearConnectionSettings() {
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs.remove(Keys.SERVER_URL)
             prefs.remove(Keys.AUTH_MODE)
             prefs.remove(Keys.PUSH_RELAY_URL)
+            prefs.remove(Keys.LAST_NOTIFIED_SIGNATURES)
         }
     }
 

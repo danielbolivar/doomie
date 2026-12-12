@@ -55,6 +55,9 @@ class HermesSessionService : Service() {
                     includeDataSync = true,
                     agentId = agentId,
                 )
+                runCatching {
+                    (application as? dev.hermes.android.DoomieApplication)?.repository?.ensureBackgroundConnected()
+                }
             }
         }
         return START_STICKY

@@ -31,6 +31,7 @@ import dev.hermes.android.core.protocol.HermesJson
 import dev.hermes.android.core.protocol.PendingDeviceRequestDto
 import dev.hermes.android.core.protocol.TranscribeBatchResponse
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
+import dev.hermes.android.notifications.NotificationHandler
 import dev.hermes.android.security.ConnectorKeyBundle
 import dev.hermes.android.security.InMemoryTokenVault
 import dev.hermes.android.security.PkceAuthManager
@@ -885,12 +886,209 @@ class HermesRepositoryTest {
         return PreferencesStore(PreferenceDataStoreFactory.create(produceFile = { file }))
     }
 
+    @Test
+    fun `canonical Bot Chat sync loads full history folds tools and notifies on new background brief without duplicates`() = runBlocking {
+        val postedNotifications = CopyOnWriteArrayList<Pair<Int, android.app.Notification>>()
+        val server = startFakeGatewayServer()
+        server.customRpcHandler = { method, params ->
+            when (method) {
+                "profiles.list" -> buildJsonObject {
+                    put(
+                        "profiles",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("name", "librarian")
+                                    put("display_name", "Librarian")
+                                    put("model", "claude-sonnet-4")
+                                    put(
+                                        "canonical_session",
+                                        buildJsonObject {
+                                            put("id", "local-lib-root")
+                                            put("resolved_id", "local-lib-tip")
+                                            put("title", "Bot Chat")
+                                            put("preview", server.dynamicCanonicalPreview)
+                                            put("last_active", server.dynamicCanonicalLastActive)
+                                            put("live_message_count", server.dynamicCanonicalMsgCount)
+                                        },
+                                    )
+                                    put(
+                                        "last_session",
+                                        buildJsonObject {
+                                            put("id", "local-cron-transient")
+                                            put("title", "Transient cron")
+                                            put("preview", "Transient")
+                                        },
+                                    )
+                                },
+                            ),
+                        ),
+                    )
+                }
+                "session.resume" -> {
+                    val requestedId = (params?.get("session_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    assertFalse("session.resume must not include forbidden lazy field", params?.containsKey("lazy") == true)
+                    if (requestedId == "local-lib-tip") {
+                        HermesJson.decodeFromString<JsonObject>(server.dynamicResumeJson)
+                    } else if (requestedId == "20261210_telegram_1") {
+                        HermesJson.decodeFromString<JsonObject>(
+                            """
+                            {
+                              "session_id": "20261210_telegram_1",
+                              "stored_session_id": "20261210_telegram_1",
+                              "last_sequence": 5,
+                              "display_messages": [
+                                {"row_id": 1, "role": "user", "text": "Hola desde Telegram"},
+                                {"row_id": 2, "role": "assistant", "text": "Respuesta en Telegram"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    } else {
+                        buildJsonObject { put("ok", true) }
+                    }
+                }
+                "session.list" -> buildJsonObject {
+                    put(
+                        "sessions",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("id", "20261210_telegram_1")
+                                    put("title", "Telegram Chat")
+                                    put("source", "telegram")
+                                    put("preview", "Respuesta en Telegram")
+                                    put("message_count", 2)
+                                },
+                            ),
+                        ),
+                    )
+                }
+                else -> null
+            }
+        }
+        server.dynamicCanonicalPreview = "Yesterday summary"
+        server.dynamicCanonicalLastActive = 1797000000.0
+        server.dynamicCanonicalMsgCount = 2
+        server.dynamicResumeJson = """
+            {
+              "session_id": "local-lib-tip",
+              "stored_session_id": "local-lib-tip",
+              "last_sequence": 10,
+              "info": {"title": "Bot Chat"},
+              "display_messages": [
+                {"row_id": 1, "role": "user", "text": "Hidden scaffold", "display_kind": "hidden"},
+                {"row_id": 2, "role": "user", "text": "Run yesterday summary"},
+                {"row_id": 3, "role": "tool", "name": "read_file", "context": "ops/tasks.md"},
+                {"row_id": 4, "role": "assistant", "text": "Yesterday summary", "reasoning": "Checked tasks"}
+              ]
+            }
+        """.trimIndent()
+
+        val vault = InMemoryTokenVault()
+        val notifHandler = NotificationHandler(
+            context = context,
+            tokenVault = vault,
+            notificationPoster = { _, id, notif -> postedNotifications += id to notif },
+        )
+        val repo = createRepository(tokenVault = vault, notificationHandler = notifHandler)
+        repo.setAppInForeground(false)
+
+        repo.connectWithToken(server.baseUrl, "tok-briefs")
+        val libKey = TestFixtures.agentSessionKey("librarian")
+        awaitUntil {
+            val s = repo.state.value.sessions[libKey]
+            s != null && s.id == "local-lib-tip" && s.messages.size == 2
+        }
+
+        // Initial hydration must load full history cleanly, fold tool step, skip hidden row, and NOT spam notifications
+        val initialSession = repo.state.value.sessions[libKey]!!
+        assertEquals("local-lib-tip", initialSession.id)
+        assertEquals(2, initialSession.messages.size)
+        assertEquals("Run yesterday summary", initialSession.messages[0].text)
+        assertEquals("Yesterday summary", initialSession.messages[1].text)
+        assertEquals(1, initialSession.messages[1].toolSteps.size)
+        assertEquals("read_file", initialSession.messages[1].toolSteps[0].name)
+        assertEquals("Checked tasks", initialSession.messages[1].thinkingText)
+        assertTrue("Initial baseline sync must not fire stale notifications", postedNotifications.isEmpty())
+
+        // Now simulate a Morning Life Brief arriving into Librarian's Bot Chat while app is backgrounded
+        server.dynamicCanonicalPreview = "Morning Life Brief — Dec 12: Top 3 priorities"
+        server.dynamicCanonicalLastActive = 1797080513.0
+        server.dynamicCanonicalMsgCount = 4
+        server.dynamicResumeJson = """
+            {
+              "session_id": "local-lib-tip",
+              "stored_session_id": "local-lib-tip",
+              "last_sequence": 14,
+              "info": {"title": "Bot Chat"},
+              "display_messages": [
+                {"row_id": 2, "role": "user", "text": "Run yesterday summary"},
+                {"row_id": 4, "role": "assistant", "text": "Yesterday summary"},
+                {"row_id": 5, "role": "assistant", "text": "Morning Life Brief — Dec 12: Top 3 priorities"}
+              ]
+            }
+        """.trimIndent()
+
+        server.sendWsText(
+            """
+            {
+              "jsonrpc": "2.0",
+              "method": "sessions.changed",
+              "params": {
+                "profiles": ["librarian"],
+                "changes": [{"profile": "librarian", "seq": 14, "session_ids": ["local-lib-tip"]}],
+                "full_refresh": false
+              }
+            }
+            """.trimIndent(),
+        )
+
+        awaitUntil {
+            val s = repo.state.value.sessions[libKey]
+            s != null && s.messages.lastOrNull()?.text?.contains("Morning Life Brief") == true &&
+                postedNotifications.size == 1
+        }
+        assertEquals(1, repo.state.value.agents.first { it.id == "librarian" }.unreadCount)
+
+        // Duplicate sessions.changed with no new message must NOT post a second notification
+        server.sendWsText(
+            """
+            {
+              "jsonrpc": "2.0",
+              "method": "sessions.changed",
+              "params": {
+                "profiles": ["librarian"],
+                "changes": [{"profile": "librarian", "seq": 14, "session_ids": ["local-lib-tip"]}]
+              }
+            }
+            """.trimIndent(),
+        )
+        delay(200)
+        assertEquals(1, postedNotifications.size)
+
+        // Session history picker loads Bot Chat + Telegram thread and switches cleanly
+        repo.loadAgentSessions("librarian")
+        awaitUntil { (repo.state.value.agentSessions["librarian"]?.size ?: 0) >= 2 }
+        val sessionsList = repo.state.value.agentSessions["librarian"]!!
+        assertTrue(sessionsList.first().isCanonical)
+        val telegramRow = sessionsList.first { it.source == "telegram" }
+
+        repo.openAgentHistoricalSession("librarian", telegramRow)
+        awaitUntil {
+            val s = repo.state.value.sessions[libKey]
+            s != null && s.id == "20261210_telegram_1" && s.messages.size == 2
+        }
+        assertEquals("Respuesta en Telegram", repo.state.value.sessions[libKey]!!.messages.last().text)
+    }
+
     private fun createRepository(
         prefs: PreferencesStore = createTempPreferencesStore(),
         tokenVault: InMemoryTokenVault = InMemoryTokenVault(),
         connectorClient: DeviceConnectorClient = RecordingDeviceConnectorClient(),
         voiceTransport: VoiceStreamTransport = NoopVoiceStreamTransport(),
         nowMillis: () -> Long = System::currentTimeMillis,
+        notificationHandler: NotificationHandler? = null,
     ): HermesRepository {
         val httpClient = HermesHttpClient(tokenProvider = VaultTokenProvider(tokenVault))
         val pkceAuthManager = PkceAuthManager(httpClient, tokenVault)
@@ -934,6 +1132,7 @@ class HermesRepositoryTest {
             nowMillis = nowMillis,
             lanDiscovery = NoopLanServerDiscovery(),
             mainDispatcher = Dispatchers.Unconfined,
+            notificationHandler = notificationHandler,
         ).also { reposToClose += it }
     }
 
@@ -965,6 +1164,21 @@ private class FakeGatewayServer {
 
     @Volatile
     var sessionResumePayload: String? = null
+
+    @Volatile
+    var customRpcHandler: ((method: String, params: JsonObject?) -> JsonElement?)? = null
+
+    @Volatile
+    var dynamicCanonicalPreview: String = ""
+
+    @Volatile
+    var dynamicCanonicalLastActive: Double = 0.0
+
+    @Volatile
+    var dynamicCanonicalMsgCount: Int = 0
+
+    @Volatile
+    var dynamicResumeJson: String = "{}"
 
     val port: Int = serverSocket.localPort
     val baseUrl: String = "http://127.0.0.1:$port"
@@ -1131,7 +1345,9 @@ private class FakeGatewayServer {
 
         val method = (obj["method"] as? JsonPrimitive)?.contentOrNull ?: return
         val idNum = (obj["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return
-        val result: JsonElement = when (method) {
+        val paramsObj = obj["params"] as? JsonObject
+        val customResult = customRpcHandler?.invoke(method, paramsObj)
+        val result: JsonElement = customResult ?: when (method) {
             "profiles.list" -> buildJsonObject {
                 put(
                     "profiles",

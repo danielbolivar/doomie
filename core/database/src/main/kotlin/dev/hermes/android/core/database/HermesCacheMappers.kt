@@ -43,6 +43,7 @@ object HermesCacheMappers {
             sortOrder = sortOrder,
             hasAvatar = hasAvatar,
             buddyShapeName = buddyShape.name,
+            canonicalSessionId = canonicalSessionId,
         )
 
     fun CachedAgentEntity.toDomain(): AgentProfile =
@@ -62,6 +63,7 @@ object HermesCacheMappers {
             hasPendingApproval = hasPendingApproval,
             hasAvatar = hasAvatar,
             buddyShape = BuddyShape.fromWire(buddyShapeName) ?: BuddyShape.defaultFor(id),
+            canonicalSessionId = canonicalSessionId,
         )
 
     fun GroupRoom.toEntity(sortOrder: Int): CachedGroupEntity =

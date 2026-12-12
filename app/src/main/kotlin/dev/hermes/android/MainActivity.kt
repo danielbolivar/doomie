@@ -1,19 +1,27 @@
 package dev.hermes.android
 
+import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.lifecycleScope
 import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.ui.HermesApp
 import dev.hermes.android.widget.DoomieDeepLinks
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 sealed interface DeepLinkTarget {
     data class Chat(val agentId: String?, val sessionKey: String?) : DeepLinkTarget
@@ -22,16 +30,25 @@ sealed interface DeepLinkTarget {
 }
 
 class HermesViewModel(application: Application) : AndroidViewModel(application) {
-    val repository = HermesRepository(application)
+    private val ownsRepository: Boolean = application !is DoomieApplication
+    val repository: HermesRepository = (application as? DoomieApplication)?.repository
+        ?: HermesRepository(application)
 
     override fun onCleared() {
-        repository.close()
+        if (ownsRepository) {
+            repository.close()
+        }
     }
 }
 
 class MainActivity : ComponentActivity() {
     private val viewModel: HermesViewModel by viewModels()
     private val deepLinkState = mutableStateOf<DeepLinkTarget?>(null)
+    private var notificationPermissionRequested = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* Permission result handled automatically by NotificationHandler on next alert */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +64,31 @@ class MainActivity : ComponentActivity() {
                 deepLinkTarget = deepLinkState.value,
                 onConsumeDeepLink = { deepLinkState.value = null },
             )
+        }
+
+        requestNotificationPermissionIfNeeded()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (notificationPermissionRequested) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+
+        lifecycleScope.launch {
+            val state = viewModel.repository.state.first { it.isHydrated }
+            if (state.settings.privateNotificationsEnabled &&
+                state.settings.serverUrl.isNotBlank() &&
+                !notificationPermissionRequested
+            ) {
+                notificationPermissionRequested = true
+                runCatching {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
         }
     }
 

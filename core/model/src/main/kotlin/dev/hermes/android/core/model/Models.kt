@@ -185,6 +185,22 @@ data class AgentProfile(
     val hasAvatar: Boolean = false,
     val avatarDataUrl: String? = null,
     val buddyShape: BuddyShape = BuddyShape.defaultFor(id),
+    val canonicalSessionId: String? = null,
+    val lastActiveIso: String? = null,
+    val canonicalMessageCount: Int = 0,
+)
+
+@Serializable
+data class AgentSessionSummary(
+    val id: String,
+    val resolvedId: String = id,
+    val title: String,
+    val preview: String = "",
+    val source: String = "",
+    val lastActiveLabel: String = "",
+    val messageCount: Int = 0,
+    val isCanonical: Boolean = false,
+    val isRunning: Boolean = false,
 )
 
 @Serializable

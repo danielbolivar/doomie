@@ -213,6 +213,11 @@ fun HermesApp(
         val isPop = backStack.size < lastBackStackSize
         val skipDoublePopAnim = poppedViaPredictiveBack
 
+        LaunchedEffect(currentRoute) {
+            val activeKey = (currentRoute as? ScreenRoute.Chat)?.sessionKey
+            repository.setActiveChatSessionKey(activeKey)
+        }
+
         SideEffect {
             lastBackStackSize = backStack.size
             if (poppedViaPredictiveBack) {
@@ -427,6 +432,14 @@ fun HermesApp(
                                     repository.finishChatDictation(onTranscript)
                                 },
                                 onCancelDictation = repository::cancelChatDictation,
+                                agentSessions = state.agentSessions[session.agentProfileId].orEmpty(),
+                                isLoadingAgentSessions = state.isLoadingAgentSessions,
+                                onLoadAgentSessions = {
+                                    repository.loadAgentSessions(session.agentProfileId)
+                                },
+                                onSelectAgentSession = { summary ->
+                                    repository.openAgentHistoricalSession(session.agentProfileId, summary)
+                                },
                             )
                         }
                     }

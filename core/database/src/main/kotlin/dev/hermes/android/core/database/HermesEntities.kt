@@ -22,6 +22,7 @@ data class CachedAgentEntity(
     val sortOrder: Int,
     val hasAvatar: Boolean = false,
     val buddyShapeName: String = "",
+    val canonicalSessionId: String? = null,
 )
 
 @Entity(tableName = "cached_groups")
