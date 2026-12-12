@@ -106,14 +106,12 @@ private enum class AvatarPickerMode {
 fun AgentProfileSheet(
     agent: AgentProfile,
     details: AgentProfileDetails?,
-    isDefaultTalkAgent: Boolean,
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onLoadDetails: () -> Unit,
     onSaveProfile: (displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape) -> Unit,
     onUploadAvatar: (dataUrl: String) -> Unit,
     onClearAvatar: () -> Unit,
-    onSetDefaultTalkAgent: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -578,53 +576,6 @@ fun AgentProfileSheet(
                         )
                     }
                 }
-            }
-
-            // Default Talk agent toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(MintShapes.md))
-                    .background(MidnightSurfaceElevated)
-                    .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = MintPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Default voice agent",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = InkPrimary,
-                    )
-                    Text(
-                        text = "Answers when you start Talk.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = InkMuted,
-                    )
-                }
-                Switch(
-                    checked = isDefaultTalkAgent,
-                    onCheckedChange = { checked ->
-                        if (checked && !isDefaultTalkAgent) {
-                            MintHaptics.tap(view)
-                            onSetDefaultTalkAgent()
-                        }
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MintOnPrimary,
-                        checkedTrackColor = MintPrimary,
-                        uncheckedThumbColor = InkPrimary,
-                        uncheckedTrackColor = MidnightSurface,
-                        uncheckedBorderColor = MidnightHairlineStrong,
-                    ),
-                )
             }
 
             // Save button

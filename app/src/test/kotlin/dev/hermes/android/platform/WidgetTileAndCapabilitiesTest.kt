@@ -55,14 +55,14 @@ class WidgetTileAndCapabilitiesTest {
         val prefsFile = File(tempFolder.root, "widget_prefs.preferences_pb")
         val prefs = PreferencesStore(PreferenceDataStoreFactory.create(produceFile = { prefsFile }))
 
-        // Unset default Talk agent -> falls back cleanly to "Doomie"
+        // Unset default agent -> falls back cleanly to "Doomie"
         val defaultState = DoomieTalkWidget.loadWidgetState(context, prefs)
         assertEquals("Doomie", defaultState.agentName)
-        assertEquals(DoomieDeepLinks.ACTION_OPEN_VOICE, defaultState.voiceIntent.action)
+        assertEquals(DoomieDeepLinks.ACTION_NEW_CHAT, defaultState.voiceIntent.action)
         assertEquals(DoomieDeepLinks.ACTION_OPEN_CHAT, defaultState.chatIntent.action)
         assertEquals(MainActivity::class.java.name, defaultState.voiceIntent.component?.className)
 
-        // Pinned Talk agent -> propagated to both Widget and Quick Settings Tile
+        // Pinned agent -> propagated to both Widget and Quick Settings Tile
         prefs.setDefaultTalkAgent("spark", "Spark")
         val state = DoomieTalkWidget.loadWidgetState(context, prefs)
         assertEquals("spark", state.agentId)
@@ -72,7 +72,7 @@ class WidgetTileAndCapabilitiesTest {
         assertEquals("agent:spark", state.chatIntent.getStringExtra(DoomieDeepLinks.EXTRA_SESSION_KEY))
 
         val tileIntent = DoomieTalkTileService.buildLaunchIntent(context, prefs)
-        assertEquals(DoomieDeepLinks.ACTION_OPEN_VOICE, tileIntent.action)
+        assertEquals(DoomieDeepLinks.ACTION_OPEN_CHAT, tileIntent.action)
         assertEquals("spark", tileIntent.getStringExtra(DoomieDeepLinks.EXTRA_AGENT_ID))
         assertEquals(MainActivity::class.java.name, tileIntent.component?.className)
     }

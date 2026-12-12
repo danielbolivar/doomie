@@ -120,7 +120,6 @@ import dev.hermes.android.ui.theme.MintTouch
 fun HomeScreen(
     items: List<HomeListItem>,
     agents: List<AgentProfile>,
-    defaultTalkAgent: AgentProfile,
     availableUpdate: ReleaseInfo?,
     isOfflineBannerVisible: Boolean = false,
     canPinShortcuts: Boolean = false,
@@ -128,9 +127,6 @@ fun HomeScreen(
     onTogglePin: (String) -> Unit,
     onMarkAsRead: (String) -> Unit = {},
     onPinToHomeScreen: (HomeListItem) -> Unit = {},
-    onPinTalkToHomeScreen: (AgentProfile) -> Unit = {},
-    onOpenVoice: (AgentProfile) -> Unit,
-    onSelectDefaultTalkAgent: (String) -> Unit,
     onCreateGroup: (name: String, memberIds: List<String>, context: String?) -> Unit = { _, _, _ -> },
     onCreateProject: (name: String, path: String?, profile: String?, description: String?) -> Unit = { _, _, _, _ -> },
     onCreateAgent: (name: String, description: String?, soul: String?, buddyShape: BuddyShape?, accentHex: Long?) -> Unit = { _, _, _, _, _ -> },
@@ -143,7 +139,6 @@ fun HomeScreen(
     var searchQuery by remember { mutableStateOf("") }
     var contextRowItem by remember { mutableStateOf<HomeListItem?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
-    var showTalkPicker by remember { mutableStateOf(false) }
     var showCreateAgentSheet by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showCreateProjectSheet by remember { mutableStateOf(false) }
@@ -278,7 +273,7 @@ fun HomeScreen(
             }
         },
         floatingActionButton = {
-            // Circular Mint "+" FAB to create an agent, group, project, or start voice Talk
+            // Circular Mint "+" FAB to create an agent, group, or project
             Surface(
                 shape = CircleShape,
                 color = MintPrimary,
@@ -286,16 +281,10 @@ fun HomeScreen(
                 modifier = Modifier
                     .size(60.dp)
                     .clip(CircleShape)
-                    .combinedClickable(
-                        onClick = {
-                            MintHaptics.tap(view)
-                            showAddSheet = true
-                        },
-                        onLongClick = {
-                            MintHaptics.longPress(view)
-                            onOpenVoice(defaultTalkAgent)
-                        },
-                    )
+                    .clickable {
+                        MintHaptics.tap(view)
+                        showAddSheet = true
+                    }
                     .semantics {
                         contentDescription = "Add new agent, group, or project"
                     }
@@ -451,7 +440,6 @@ fun HomeScreen(
                         null
                     },
                     offline = isOfflineBannerVisible,
-                    isDefaultTalk = item.kind == HomeItemKind.AGENT && item.targetId == defaultTalkAgent.id,
                     onClick = {
                         MintHaptics.tap(view)
                         onOpenItem(item)
@@ -461,7 +449,6 @@ fun HomeScreen(
                         contextRowItem = item
                     },
                     onTogglePin = { onTogglePin(item.key) },
-                    onMakeDefaultTalk = { onSelectDefaultTalkAgent(item.targetId) },
                     onMarkAsRead = { onMarkAsRead(item.key) },
                 )
             }
@@ -521,17 +508,6 @@ fun HomeScreen(
                         MintHaptics.tap(view)
                         showAddSheet = false
                         showCreateProjectSheet = true
-                    },
-                )
-                HomeAddActionRow(
-                    icon = Icons.Rounded.GraphicEq,
-                    title = "Voice talk · ${defaultTalkAgent.displayName}",
-                    subtitle = "Start a live voice conversation",
-                    tag = "talk_action_button",
-                    onClick = {
-                        MintHaptics.tap(view)
-                        showAddSheet = false
-                        onOpenVoice(defaultTalkAgent)
                     },
                 )
             }
@@ -769,20 +745,6 @@ fun HomeScreen(
                     },
                 )
 
-                if (selected.kind == HomeItemKind.AGENT) {
-                    val alreadyDefault = selected.targetId == defaultTalkAgent.id
-                    ContextActionRow(
-                        icon = Icons.Rounded.GraphicEq,
-                        label = if (alreadyDefault) "Default Talk agent" else "Make default Talk agent",
-                        enabled = !alreadyDefault,
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onSelectDefaultTalkAgent(selected.targetId)
-                            contextRowItem = null
-                        },
-                    )
-                }
-
                 if (canPinShortcuts) {
                     ContextActionRow(
                         icon = Icons.Rounded.AddToHomeScreen,
@@ -806,99 +768,6 @@ fun HomeScreen(
                         contextRowItem = null
                     },
                 )
-            }
-        }
-    }
-
-    // Long-press Talk FAB -> Default Talk Agent picker sheet
-    if (showTalkPicker) {
-        ModalBottomSheet(
-            onDismissRequest = { showTalkPicker = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
-            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "Default Talk agent",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
-                )
-                Text(
-                    text = "Who answers when you tap Talk.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                agents.forEach { agent ->
-                    val isDefault = agent.id == defaultTalkAgent.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 64.dp)
-                            .clip(RoundedCornerShape(MintShapes.lg))
-                            .background(if (isDefault) MintSoft else MidnightSurfaceElevated)
-                            .clickable {
-                                MintHaptics.tap(view)
-                                onSelectDefaultTalkAgent(agent.id)
-                                showTalkPicker = false
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AgentAvatar(
-                            mood = if (isOfflineBannerVisible) BuddyMood.SLEEPING else agent.mood,
-                            size = 48.dp,
-                            accentColor = Color(agent.accentHex),
-                            avatarDataUrl = agent.avatarDataUrl,
-                            buddyShape = agent.buddyShape,
-                            animationSeed = agent.id,
-                            showDisc = true,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = agent.displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = InkPrimary,
-                            )
-                            Text(
-                                text = agent.description.ifBlank { agent.model.ifBlank { "Hermes agent" } },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = InkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isDefault) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Default",
-                                tint = MintPrimary,
-                            )
-                        }
-                    }
-                }
-                if (canPinShortcuts) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    ContextActionRow(
-                        icon = Icons.Rounded.AddToHomeScreen,
-                        label = "Add Talk shortcut to home screen",
-                        enabled = true,
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onPinTalkToHomeScreen(defaultTalkAgent)
-                            showTalkPicker = false
-                        },
-                    )
-                }
             }
         }
     }
@@ -1045,7 +914,7 @@ fun HomeScreen(
         var projectName by remember { mutableStateOf("") }
         var projectPath by remember { mutableStateOf("") }
         var projectDesc by remember { mutableStateOf("") }
-        var selectedAgentId by remember(agents) { mutableStateOf(agents.firstOrNull()?.id ?: defaultTalkAgent.id) }
+        var selectedAgentId by remember(agents) { mutableStateOf(agents.firstOrNull()?.id ?: "default") }
 
         ModalBottomSheet(
             onDismissRequest = { showCreateProjectSheet = false },
@@ -1298,11 +1167,9 @@ private fun HomeChatRow(
     item: HomeListItem,
     avatarDataUrl: String? = null,
     offline: Boolean,
-    isDefaultTalk: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onTogglePin: () -> Unit,
-    onMakeDefaultTalk: () -> Unit,
     onMarkAsRead: () -> Unit,
 ) {
     val accessibleSummary = buildString {
@@ -1329,12 +1196,6 @@ private fun HomeChatRow(
                         true
                     },
                 )
-                if (item.kind == HomeItemKind.AGENT && !isDefaultTalk) {
-                    actions += CustomAccessibilityAction("Make default Talk agent") {
-                        onMakeDefaultTalk()
-                        true
-                    }
-                }
                 if (item.unreadCount > 0) {
                     actions += CustomAccessibilityAction("Mark as read") {
                         onMarkAsRead()

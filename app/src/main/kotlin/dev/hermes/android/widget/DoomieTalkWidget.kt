@@ -79,7 +79,7 @@ class DoomieTalkWidget : GlanceAppWidget() {
             return DoomieTalkWidgetState(
                 agentId = agentId,
                 agentName = agentName,
-                voiceIntent = DoomieDeepLinks.openVoiceIntent(context, agentId.takeIf { it.isNotBlank() }),
+                voiceIntent = DoomieDeepLinks.newChatIntent(context, agentId.takeIf { it.isNotBlank() }),
                 chatIntent = DoomieDeepLinks.openChatIntent(
                     context = context,
                     agentId = agentId.takeIf { it.isNotBlank() },
@@ -147,7 +147,7 @@ class DoomieTalkWidget : GlanceAppWidget() {
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Talk",
+                            text = "New chat",
                             style = TextStyle(
                                 color = ColorProvider(OnAccentColor),
                                 fontSize = 14.sp,

@@ -93,14 +93,12 @@ class BuddyAvatarsAndLivelyMotionTest {
                 AgentProfileSheet(
                     agent = photoAgent,
                     details = null,
-                    isDefaultTalkAgent = false,
                     isSaving = false,
                     onDismiss = {},
                     onLoadDetails = {},
                     onSaveProfile = { _, _, _, _, shape -> savedShape = shape },
                     onUploadAvatar = {},
                     onClearAvatar = { clearedAvatar = true },
-                    onSetDefaultTalkAgent = {},
                 )
             }
         }

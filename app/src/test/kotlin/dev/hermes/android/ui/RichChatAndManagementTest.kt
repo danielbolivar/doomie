@@ -95,7 +95,6 @@ class RichChatAndManagementTest {
                     session = TestFixtures.clarifySession(),
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
                     onStop = {},
@@ -145,7 +144,6 @@ class RichChatAndManagementTest {
                     session = TestFixtures.sensitivePromptSession(),
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
                     onStop = {},
@@ -181,15 +179,12 @@ class RichChatAndManagementTest {
                         serverUrl = "https://hermes.example:9120",
                         serverVersion = "1.0.2",
                     ),
-                    agents = TestFixtures.sampleAgents,
-                    defaultTalkAgent = TestFixtures.agentDoomie,
                     availableUpdate = null,
                     updateStatusMessage = null,
                     onBack = {},
                     onOpenConnect = {},
                     onOpenQrScanner = {},
                     onDisconnect = {},
-                    onSelectDefaultTalkAgent = {},
                     onTogglePrivateNotifications = {},
                     onSetCapabilityEnabled = { _, _ -> },
                     onCheckUpdates = {},
@@ -201,7 +196,6 @@ class RichChatAndManagementTest {
 
         composeRule.onNodeWithText("Demo Mode", substring = true, ignoreCase = true).assertDoesNotExist()
         composeRule.onNodeWithText("Doomie v", substring = true).assertExists()
-        composeRule.onNodeWithText("Default Talk agent").assertExists()
         composeRule.onAllNodesWithText("Private notifications").onFirst().assertExists()
         composeRule.onNodeWithTag("settings_private_notifications_switch").assertExists()
         composeRule.onNodeWithText("Phone capabilities").assertExists()
@@ -236,13 +230,10 @@ class RichChatAndManagementTest {
                 HomeScreen(
                     items = homeItems,
                     agents = TestFixtures.sampleAgents,
-                    defaultTalkAgent = TestFixtures.agentDoomie,
                     availableUpdate = sampleUpdate,
                     isOfflineBannerVisible = true,
                     onOpenItem = {},
                     onTogglePin = {},
-                    onOpenVoice = {},
-                    onSelectDefaultTalkAgent = {},
                     onOpenSettings = {},
                     onOpenUpdateSheet = {},
                 )
@@ -266,12 +257,9 @@ class RichChatAndManagementTest {
                 HomeScreen(
                     items = emptyList(),
                     agents = TestFixtures.sampleAgents,
-                    defaultTalkAgent = TestFixtures.agentDoomie,
                     availableUpdate = null,
                     onOpenItem = {},
                     onTogglePin = {},
-                    onOpenVoice = {},
-                    onSelectDefaultTalkAgent = {},
                     onOpenSettings = {},
                     onOpenUpdateSheet = {},
                 )
@@ -294,12 +282,9 @@ class RichChatAndManagementTest {
                 HomeScreen(
                     items = emptyList(),
                     agents = TestFixtures.sampleAgents,
-                    defaultTalkAgent = TestFixtures.agentDoomie,
                     availableUpdate = null,
                     onOpenItem = {},
                     onTogglePin = {},
-                    onOpenVoice = {},
-                    onSelectDefaultTalkAgent = {},
                     onOpenSettings = {},
                     onOpenUpdateSheet = {},
                 )
@@ -326,7 +311,6 @@ class RichChatAndManagementTest {
                     session = TestFixtures.clarifySession(),
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
                     onStop = {},
@@ -390,7 +374,6 @@ class RichChatAndManagementTest {
                     session = sessionWithTools,
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
                     onStop = {},
@@ -428,15 +411,12 @@ class RichChatAndManagementTest {
                         serverUrl = "https://hermes.example:9120",
                         serverVersion = "1.0.2",
                     ),
-                    agents = TestFixtures.sampleAgents,
-                    defaultTalkAgent = TestFixtures.agentDoomie,
                     availableUpdate = null,
                     updateStatusMessage = null,
                     onBack = {},
                     onOpenConnect = {},
                     onOpenQrScanner = {},
                     onDisconnect = {},
-                    onSelectDefaultTalkAgent = {},
                     onTogglePrivateNotifications = {},
                     onSetCapabilityEnabled = { _, _ -> },
                     parakeetModelState = ParakeetModelState.NotDownloaded,

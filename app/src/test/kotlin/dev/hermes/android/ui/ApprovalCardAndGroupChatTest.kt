@@ -44,7 +44,6 @@ class ApprovalCardAndGroupChatTest {
                     session = TestFixtures.highRiskApprovalSession(),
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
                     onStop = {},
@@ -80,7 +79,6 @@ class ApprovalCardAndGroupChatTest {
                     session = TestFixtures.lowRiskApprovalSession(),
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
                     onStop = {},
@@ -174,7 +172,6 @@ class ApprovalCardAndGroupChatTest {
                     session = groupedSession,
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { text, mentions ->
                         sentText = text
                         sentMentions = mentions
@@ -226,7 +223,6 @@ class ApprovalCardAndGroupChatTest {
                     session = baseGroup,
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, mentions -> sentMentions = mentions },
                     onSteer = {},
                     onStop = {},
@@ -258,7 +254,6 @@ class ApprovalCardAndGroupChatTest {
                     session = TestFixtures.clarifySession(),
                     allAgents = TestFixtures.sampleAgents,
                     onBack = {},
-                    onOpenVoice = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
                     onStop = {},

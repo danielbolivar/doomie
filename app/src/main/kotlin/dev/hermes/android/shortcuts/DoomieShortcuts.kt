@@ -26,9 +26,7 @@ import dev.hermes.android.widget.DoomieDeepLinks
 object DoomieShortcuts {
 
     private const val STATIC_SHORTCUT_COUNT = 1
-    private const val MAX_DYNAMIC_CHAT_ITEMS = 2
-    private const val TALK_SHORTCUT_ID = "doomie_talk_default"
-    private const val PINNED_TALK_PREFIX = "doomie_pin_talk_"
+    private const val MAX_DYNAMIC_CHAT_ITEMS = 3
     private const val ITEM_SHORTCUT_PREFIX = "doomie_item_"
     private const val PINNED_ITEM_PREFIX = "doomie_pin_item_"
     private const val ICON_SIZE_PX = 108
@@ -55,32 +53,25 @@ object DoomieShortcuts {
     }
 
     /**
-     * Publishes dynamic shortcuts (`Talk · <Agent>` + up to 2 pinned/recent items)
+     * Publishes dynamic shortcuts (up to 3 pinned/recent agents, groups, or projects)
      * alongside the static `New chat` shortcut for a clean 4-slot launcher menu.
      */
     fun syncDynamicShortcuts(
         context: Context,
-        defaultTalkAgent: AgentProfile,
         items: List<HomeListItem>,
     ) {
         runCatching {
             val launcherMax = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
                 .coerceAtLeast(4)
-            val dynamicBudget = (launcherMax - STATIC_SHORTCUT_COUNT).coerceIn(1, 3)
-            val itemSlots = (dynamicBudget - 1).coerceIn(0, MAX_DYNAMIC_CHAT_ITEMS)
+            val dynamicBudget = (launcherMax - STATIC_SHORTCUT_COUNT).coerceIn(1, MAX_DYNAMIC_CHAT_ITEMS)
 
-            val shortcuts = buildList {
-                add(buildTalkShortcut(context, defaultTalkAgent, id = TALK_SHORTCUT_ID, rank = 0))
-                selectShortcutItems(items, maxCount = itemSlots).forEachIndexed { index, item ->
-                    add(
-                        buildHomeItemShortcut(
-                            context = context,
-                            item = item,
-                            id = shortcutIdFor(ITEM_SHORTCUT_PREFIX, item.key),
-                            rank = index + 1,
-                        ),
-                    )
-                }
+            val shortcuts = selectShortcutItems(items, maxCount = dynamicBudget).mapIndexed { index, item ->
+                buildHomeItemShortcut(
+                    context = context,
+                    item = item,
+                    id = shortcutIdFor(ITEM_SHORTCUT_PREFIX, item.key),
+                    rank = index,
+                )
             }
             ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)
         }
@@ -104,46 +95,6 @@ object DoomieShortcuts {
         return runCatching {
             ShortcutManagerCompat.requestPinShortcut(context, info, null)
         }.getOrDefault(false)
-    }
-
-    /**
-     * Triggers the native Android "Add to Home screen" dialog for direct Talk with [agent].
-     */
-    fun requestPinTalkShortcut(context: Context, agent: AgentProfile): Boolean {
-        if (!isPinShortcutSupported(context)) return false
-        val info = buildTalkShortcut(
-            context = context,
-            agent = agent,
-            id = shortcutIdFor(PINNED_TALK_PREFIX, agent.id),
-            rank = 0,
-        )
-        return runCatching {
-            ShortcutManagerCompat.requestPinShortcut(context, info, null)
-        }.getOrDefault(false)
-    }
-
-    internal fun buildTalkShortcut(
-        context: Context,
-        agent: AgentProfile,
-        id: String,
-        rank: Int,
-    ): ShortcutInfoCompat {
-        val cleanName = agent.displayName.trim().ifBlank { "Doomie" }
-        val shortLabel = if (cleanName.equals("Doomie", ignoreCase = true)) {
-            "Talk"
-        } else {
-            "Talk · $cleanName".take(22)
-        }
-        val longLabel = "Talk with $cleanName"
-        val intent = DoomieDeepLinks.openVoiceIntent(context, agent.id.takeIf { it.isNotBlank() })
-
-        return ShortcutInfoCompat.Builder(context, id)
-            .setShortLabel(shortLabel)
-            .setLongLabel(longLabel)
-            .setIcon(IconCompat.createWithAdaptiveBitmap(renderTalkAdaptiveBitmap()))
-            .setIntent(intent)
-            .setRank(rank)
-            .build()
     }
 
     internal fun buildHomeItemShortcut(

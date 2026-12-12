@@ -80,11 +80,11 @@ class DoomieShortcutsTest {
 
     @Test
     fun `shortcut builders produce expected labels intents and 108px adaptive bitmaps`() {
-        val spark = AgentProfile(id = "spark", displayName = "Spark", accentHex = 0xFF46DCA8)
-        val talkInfo = DoomieShortcuts.buildTalkShortcut(context, spark, id = "talk_test", rank = 0)
-        assertEquals("Talk · Spark", talkInfo.shortLabel.toString())
-        assertEquals(DoomieDeepLinks.ACTION_OPEN_VOICE, talkInfo.intent.action)
-        assertEquals("spark", talkInfo.intent.getStringExtra(DoomieDeepLinks.EXTRA_AGENT_ID))
+        val agentItem = homeItem("spark", HomeItemKind.AGENT, "Spark", pinned = true)
+        val agentInfo = DoomieShortcuts.buildHomeItemShortcut(context, agentItem, id = "agent_test", rank = 0)
+        assertEquals("Spark", agentInfo.shortLabel.toString())
+        assertEquals(DoomieDeepLinks.ACTION_OPEN_CHAT, agentInfo.intent.action)
+        assertEquals("spark", agentInfo.intent.getStringExtra(DoomieDeepLinks.EXTRA_AGENT_ID))
 
         val groupItem = homeItem("council", HomeItemKind.GROUP, "Council", pinned = true)
         val groupInfo = DoomieShortcuts.buildHomeItemShortcut(context, groupItem, id = "grp_test", rank = 1)
@@ -97,12 +97,11 @@ class DoomieShortcutsTest {
         assertEquals(DoomieDeepLinks.ACTION_OPEN_PROJECT, projectInfo.intent.action)
         assertEquals("hermes", projectInfo.intent.getStringExtra(DoomieDeepLinks.EXTRA_PROJECT_ID))
 
-        val talkBmp = DoomieShortcuts.renderTalkAdaptiveBitmap()
         val buddyBmp = DoomieShortcuts.renderBuddyAdaptiveBitmap(0xFF46DCA8.toInt())
         val groupBmp = DoomieShortcuts.renderGroupAdaptiveBitmap(0xFF46DCA8.toInt(), 0xFF8EC3FF.toInt())
         val projectBmp = DoomieShortcuts.renderProjectAdaptiveBitmap(0xFFFFD27A.toInt())
 
-        listOf(talkBmp, buddyBmp, groupBmp, projectBmp).forEach { bmp ->
+        listOf(buddyBmp, groupBmp, projectBmp).forEach { bmp ->
             assertEquals(108, bmp.width)
             assertEquals(108, bmp.height)
         }

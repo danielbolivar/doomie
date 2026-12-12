@@ -16,7 +16,6 @@ import dev.hermes.android.ui.HermesApp
 import dev.hermes.android.widget.DoomieDeepLinks
 
 sealed interface DeepLinkTarget {
-    data class Voice(val agentId: String?) : DeepLinkTarget
     data class Chat(val agentId: String?, val sessionKey: String?) : DeepLinkTarget
     data class NewChat(val agentId: String?) : DeepLinkTarget
     data class Project(val projectId: String) : DeepLinkTarget
@@ -81,7 +80,10 @@ class MainActivity : ComponentActivity() {
                 ?.takeIf { it.isNotEmpty() }
 
             return when (intent.action) {
-                DoomieDeepLinks.ACTION_OPEN_VOICE -> DeepLinkTarget.Voice(agentId = agentId)
+                DoomieDeepLinks.ACTION_OPEN_VOICE -> DeepLinkTarget.Chat(
+                    agentId = agentId,
+                    sessionKey = sessionKey,
+                )
                 DoomieDeepLinks.ACTION_NEW_CHAT -> DeepLinkTarget.NewChat(agentId = agentId)
                 DoomieDeepLinks.ACTION_OPEN_PROJECT -> projectId?.let { DeepLinkTarget.Project(projectId = it) }
                 DoomieDeepLinks.ACTION_OPEN_CHAT -> DeepLinkTarget.Chat(

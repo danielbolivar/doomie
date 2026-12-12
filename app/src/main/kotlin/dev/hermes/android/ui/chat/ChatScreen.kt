@@ -181,7 +181,6 @@ fun ChatScreen(
     session: ChatSession,
     allAgents: List<AgentProfile> = emptyList(),
     onBack: () -> Unit,
-    onOpenVoice: () -> Unit,
     onNewSession: () -> Unit = {},
     onSendMessage: (String, List<String>) -> Unit,
     onSteer: (String) -> Unit,
@@ -199,13 +198,11 @@ fun ChatScreen(
     onContinueGroup: (String) -> Unit = {},
     onRetryGroup: (String) -> Unit = {},
     profileDetails: AgentProfileDetails? = null,
-    isDefaultTalkAgent: Boolean = false,
     isSavingProfile: Boolean = false,
     onLoadProfileDetails: (String) -> Unit = {},
     onUpdateAgentProfile: (profileId: String, displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape?) -> Unit = { _, _, _, _, _, _ -> },
     onUploadAgentAvatar: (profileId: String, dataUrl: String) -> Unit = { _, _ -> },
     onClearAgentAvatar: (profileId: String) -> Unit = {},
-    onSetDefaultTalkAgent: (String) -> Unit = {},
     voiceState: VoiceEngineState = VoiceEngineState(),
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
@@ -506,22 +503,6 @@ fun ChatScreen(
                                 tint = InkPrimary,
                             )
                         }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onOpenVoice()
-                        },
-                        modifier = Modifier
-                            .size(MintTouch.icon)
-                            .testTag("chat_voice_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = "Voice mode",
-                            tint = MintPrimary,
-                        )
                     }
                 }
 
@@ -961,7 +942,7 @@ fun ChatScreen(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "Write something, or tap the mic to talk out loud.",
+                            text = "Write a message, or tap the mic to record a voice note.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = InkSecondary,
                             textAlign = TextAlign.Center,
@@ -1180,7 +1161,6 @@ fun ChatScreen(
         AgentProfileSheet(
             agent = activeAgent,
             details = profileDetails,
-            isDefaultTalkAgent = isDefaultTalkAgent,
             isSaving = isSavingProfile,
             onDismiss = { showProfileSheet = false },
             onLoadDetails = { onLoadProfileDetails(activeAgent.id) },
@@ -1192,9 +1172,6 @@ fun ChatScreen(
             },
             onClearAvatar = {
                 onClearAgentAvatar(activeAgent.id)
-            },
-            onSetDefaultTalkAgent = {
-                onSetDefaultTalkAgent(activeAgent.id)
             },
         )
     }

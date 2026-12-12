@@ -92,11 +92,9 @@ fun ProjectScreen(
     project: HermesProject,
     sessions: List<ProjectSessionSummary>,
     agents: List<AgentProfile>,
-    defaultTalkAgent: AgentProfile,
     onBack: () -> Unit,
     onOpenSession: (ProjectSessionSummary) -> Unit,
     onUpdateProject: (name: String?, description: String?) -> Unit,
-    onOpenVoice: (AgentProfile) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val view = LocalView.current
@@ -182,53 +180,6 @@ fun ProjectScreen(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "Settings",
                         tint = InkPrimary,
-                    )
-                }
-            }
-        },
-        floatingActionButton = {
-            Surface(
-                shape = RoundedCornerShape(32.dp),
-                color = MintPrimary,
-                contentColor = MintOnPrimary,
-                modifier = Modifier
-                    .height(MintTouch.key)
-                    .clip(RoundedCornerShape(32.dp))
-                    .combinedClickable(
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onOpenVoice(defaultTalkAgent)
-                        },
-                    )
-                    .semantics {
-                        contentDescription = "Talk with ${defaultTalkAgent.displayName}"
-                    }
-                    .testTag("project_talk_fab"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MintOnPrimary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MidnightMintBuddy(
-                            mood = BuddyMood.IDLE,
-                            size = 36.dp,
-                            accentColor = Color(defaultTalkAgent.accentHex),
-                            shape = defaultTalkAgent.buddyShape,
-                            animationSeed = defaultTalkAgent.id,
-                        )
-                    }
-                    Text(
-                        text = "Talk",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MintOnPrimary,
                     )
                 }
             }

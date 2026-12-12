@@ -22,7 +22,6 @@ import dev.hermes.android.ui.home.HomeScreen
 import dev.hermes.android.ui.project.ProjectScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.theme.MidnightMintTheme
-import dev.hermes.android.ui.voice.VoiceScreen
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -94,12 +93,9 @@ class TopBarInsetsTest {
             HomeScreen(
                 items = emptyList(),
                 agents = TestFixtures.sampleAgents,
-                defaultTalkAgent = TestFixtures.agentDoomie,
                 availableUpdate = null,
                 onOpenItem = {},
                 onTogglePin = {},
-                onOpenVoice = {},
-                onSelectDefaultTalkAgent = {},
                 onOpenSettings = {},
                 onOpenUpdateSheet = {},
             )
@@ -113,11 +109,9 @@ class TopBarInsetsTest {
                 project = TestFixtures.projectHermesAndroid,
                 sessions = TestFixtures.sampleProjectSessions,
                 agents = TestFixtures.sampleAgents,
-                defaultTalkAgent = TestFixtures.agentDoomie,
                 onBack = {},
                 onOpenSession = {},
                 onUpdateProject = { _, _ -> },
-                onOpenVoice = {},
                 onOpenSettings = {},
             )
         }
@@ -130,23 +124,10 @@ class TopBarInsetsTest {
                 session = TestFixtures.lowRiskApprovalSession(),
                 allAgents = TestFixtures.sampleAgents,
                 onBack = {},
-                onOpenVoice = {},
                 onSendMessage = { _, _ -> },
                 onSteer = {},
                 onStop = {},
                 onRespondApproval = {},
-            )
-        }
-    }
-
-    @Test
-    fun `VoiceScreen top_app_bar clears statusBars insets`() {
-        renderWithStatusBarInsets {
-            VoiceScreen(
-                activeAgent = TestFixtures.agentDoomie,
-                allAgents = TestFixtures.sampleAgents,
-                onBack = {},
-                onSwitchTalkAgent = {},
             )
         }
     }
@@ -160,15 +141,12 @@ class TopBarInsetsTest {
                     serverUrl = "https://hermes.example:9120",
                     serverVersion = "1.0.2",
                 ),
-                agents = TestFixtures.sampleAgents,
-                defaultTalkAgent = TestFixtures.agentDoomie,
                 availableUpdate = null,
                 updateStatusMessage = null,
                 onBack = {},
                 onOpenConnect = {},
                 onOpenQrScanner = {},
                 onDisconnect = {},
-                onSelectDefaultTalkAgent = {},
                 onTogglePrivateNotifications = {},
                 onSetCapabilityEnabled = { _, _ -> },
                 onCheckUpdates = {},

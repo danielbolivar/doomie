@@ -32,7 +32,7 @@ class DoomieTalkTileService : TileService() {
                 ?: settings?.defaultTalkAgentId?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
                 ?: "Doomie"
             qsTile?.apply {
-                label = "Talk · $agentName"
+                label = "Doomie · $agentName"
                 state = Tile.STATE_INACTIVE
                 updateTile()
             }
@@ -77,7 +77,7 @@ class DoomieTalkTileService : TileService() {
         ): Intent {
             val settings = runCatching { preferencesStore.settingsFlow.first() }.getOrNull()
             val agentId = settings?.defaultTalkAgentId?.takeIf { it.isNotBlank() }
-            return DoomieDeepLinks.openVoiceIntent(context, agentId)
+            return DoomieDeepLinks.openChatIntent(context, agentId = agentId)
         }
     }
 }

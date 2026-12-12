@@ -42,7 +42,7 @@ fun AudioWaveformBar(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "waveform-phase",
@@ -73,12 +73,15 @@ fun AudioWaveformBar(
             val sampleIndex = i - emptyLeading
             val hasLiveSample = sampleIndex >= 0 && sampleIndex < recent.size
             val idleRipple = if (isActive) {
-                0.08f + 0.06f * ((sin(phase + i * 0.45f) + 1f) * 0.5f)
+                0.08f + 0.045f * ((sin(phase + i * 0.28f) + 1f) * 0.5f)
             } else {
                 0.08f
             }
             val rawLevel = if (hasLiveSample) {
-                recent[sampleIndex].coerceIn(0.08f, 1f)
+                val curr = recent[sampleIndex].coerceIn(0.08f, 1f)
+                val prev = recent.getOrElse(sampleIndex - 1) { curr }.coerceIn(0.08f, 1f)
+                val next = recent.getOrElse(sampleIndex + 1) { curr }.coerceIn(0.08f, 1f)
+                (prev * 0.2f + curr * 0.6f + next * 0.2f).coerceIn(0.08f, 1f)
             } else {
                 idleRipple
             }

@@ -284,21 +284,16 @@ class StartupNavigationAndDemoRemovalTest {
             composeRule.onAllNodesWithTag("home_add_fab").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // 4. Home -> + FAB -> Voice -> Back returns to Home
+        // 4. Home -> + FAB sheet shows New Agent/Group/Project (no Voice Talk mode)
         composeRule.onNodeWithTag("home_add_fab").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("talk_action_button").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("create_agent_button").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("talk_action_button").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("voice_main_button").fetchSemanticsNodes().isNotEmpty()
-        }
-
+        composeRule.onNodeWithTag("talk_action_button").assertDoesNotExist()
         pressBack()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("home_add_fab").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("voice_main_button").assertDoesNotExist()
     }
 
     @Test

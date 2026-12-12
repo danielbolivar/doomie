@@ -58,7 +58,6 @@ import dev.hermes.android.ui.theme.InkPrimary
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MidnightBg
 import dev.hermes.android.ui.theme.MintMotion
-import dev.hermes.android.ui.voice.VoiceScreen
 import dev.hermes.android.ui.theme.MidnightMintTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -69,7 +68,6 @@ sealed interface ScreenRoute {
     data object Home : ScreenRoute
     data class Project(val projectId: String) : ScreenRoute
     data class Chat(val sessionKey: String) : ScreenRoute
-    data class Voice(val agentId: String) : ScreenRoute
     data object Settings : ScreenRoute
     data object QrScanner : ScreenRoute
 }
@@ -119,20 +117,16 @@ fun HermesApp(
 
         LaunchedEffect(
             state.isHydrated,
-            state.defaultTalkAgent.id,
-            state.defaultTalkAgent.displayName,
             state.settings.pinnedKeys,
             state.agents,
             state.groups,
             state.projects,
         ) {
             if (!state.isHydrated) return@LaunchedEffect
-            val talkAgent = state.defaultTalkAgent
             val shortcutItems = state.buildHomeItems()
             withContext(Dispatchers.Default) {
                 DoomieShortcuts.syncDynamicShortcuts(
                     context = context,
-                    defaultTalkAgent = talkAgent,
                     items = shortcutItems,
                 )
             }
@@ -141,12 +135,6 @@ fun HermesApp(
         LaunchedEffect(deepLinkTarget, state.isHydrated) {
             if (!state.isHydrated) return@LaunchedEffect
             when (val target = deepLinkTarget) {
-                is DeepLinkTarget.Voice -> {
-                    val agentId = target.agentId ?: state.defaultTalkAgent.id
-                    if (backStack.isEmpty()) backStack.add(ScreenRoute.Home)
-                    pushRoute(ScreenRoute.Voice(agentId))
-                    onConsumeDeepLink()
-                }
                 is DeepLinkTarget.NewChat -> {
                     val agentId = target.agentId ?: state.defaultTalkAgent.id
                     repository.openAgentSession(agentId)
@@ -258,14 +246,6 @@ fun HermesApp(
                         reducedMotion -> {
                             fadeIn(tween(150)) togetherWith fadeOut(tween(150))
                         }
-                        targetState is ScreenRoute.Voice -> {
-                            (slideInVertically(tween(320, easing = easing)) { it / 3 } + fadeIn(tween(220))) togetherWith
-                                fadeOut(tween(180))
-                        }
-                        initialState is ScreenRoute.Voice -> {
-                            fadeIn(tween(200)) togetherWith
-                                (slideOutVertically(tween(320, easing = easing)) { it / 3 } + fadeOut(tween(220)))
-                        }
                         isPop -> {
                             (slideInHorizontally(tween(320, easing = easing)) { -it / 5 } + fadeIn(tween(220))) togetherWith
                                 (slideOutHorizontally(tween(320, easing = easing)) { it / 4 } + fadeOut(tween(200)))
@@ -330,7 +310,6 @@ fun HermesApp(
                         HomeScreen(
                             items = homeItems,
                             agents = state.agents,
-                            defaultTalkAgent = state.defaultTalkAgent,
                             availableUpdate = state.availableUpdate,
                             isOfflineBannerVisible = state.isOfflineBannerVisible,
                             canPinShortcuts = canPinShortcuts,
@@ -348,13 +327,6 @@ fun HermesApp(
                             onPinToHomeScreen = { item ->
                                 DoomieShortcuts.requestPinHomeItemShortcut(context, item)
                             },
-                            onPinTalkToHomeScreen = { agent ->
-                                DoomieShortcuts.requestPinTalkShortcut(context, agent)
-                            },
-                            onOpenVoice = { agent ->
-                                pushRoute(ScreenRoute.Voice(agent.id))
-                            },
-                            onSelectDefaultTalkAgent = repository::setDefaultTalkAgent,
                             onCreateGroup = repository::createGroup,
                             onCreateProject = repository::createProject,
                             onCreateAgent = repository::createAgentProfile,
@@ -374,7 +346,6 @@ fun HermesApp(
                                 project = project,
                                 sessions = state.projectSessions[project.id].orEmpty(),
                                 agents = state.agents,
-                                defaultTalkAgent = state.defaultTalkAgent,
                                 onBack = ::popRoute,
                                 onOpenSession = { summary ->
                                     repository.openProjectSession(project.id, summary)
@@ -383,9 +354,6 @@ fun HermesApp(
                                 },
                                 onUpdateProject = { name, desc ->
                                     repository.updateProject(project.id, name, desc)
-                                },
-                                onOpenVoice = { agent ->
-                                    pushRoute(ScreenRoute.Voice(agent.id))
                                 },
                                 onOpenSettings = { pushRoute(ScreenRoute.Settings) },
                             )
@@ -403,9 +371,6 @@ fun HermesApp(
                                 session = session,
                                 allAgents = state.agents,
                                 onBack = ::popRoute,
-                                onOpenVoice = {
-                                    pushRoute(ScreenRoute.Voice(session.agentProfileId))
-                                },
                                 onNewSession = {
                                     repository.createNewSession(route.sessionKey)
                                 },
@@ -445,7 +410,6 @@ fun HermesApp(
                                 onContinueGroup = repository::continueGroup,
                                 onRetryGroup = repository::retryGroup,
                                 profileDetails = state.profileDetails[session.agentProfileId],
-                                isDefaultTalkAgent = session.agentProfileId == state.defaultTalkAgent.id,
                                 isSavingProfile = state.isSavingProfile,
                                 onLoadProfileDetails = repository::loadAgentProfileDetails,
                                 onUpdateAgentProfile = repository::updateAgentProfile,
@@ -455,7 +419,6 @@ fun HermesApp(
                                 onClearAgentAvatar = { pid ->
                                     repository.updateAgentAvatar(pid, dataUrl = null, clear = true)
                                 },
-                                onSetDefaultTalkAgent = repository::setDefaultTalkAgent,
                                 voiceState = state.voiceState,
                                 onStartDictation = {
                                     repository.startChatDictation(session.agentProfileId)
@@ -468,57 +431,10 @@ fun HermesApp(
                         }
                     }
 
-                    is ScreenRoute.Voice -> {
-                        val activeAgent = state.agents.firstOrNull { it.id == route.agentId }
-                            ?: state.defaultTalkAgent
-                        val voiceSessionKey = PinnedEntry.keyFor(HomeItemKind.AGENT, activeAgent.id)
-                        val activeVoiceSession = state.sessions[voiceSessionKey]
-                        VoiceScreen(
-                            activeAgent = activeAgent,
-                            allAgents = state.agents,
-                            defaultTalkAgent = state.defaultTalkAgent,
-                            voiceState = state.voiceState,
-                            isVoiceMuted = state.isVoiceMuted,
-                            isLiveSttPreferred = state.isLiveSttPreferred,
-                            sttEngineMode = state.settings.sttEngineMode,
-                            isParakeetReady = state.parakeetModelState is ParakeetModelState.Ready,
-                            activeSession = activeVoiceSession,
-                            onWarmUp = repository::warmUpVoice,
-                            onRelease = repository::releaseVoice,
-                            onStartListening = repository::startVoiceListening,
-                            onStopAndSend = repository::stopVoiceAndSubmit,
-                            onBargeIn = repository::bargeInVoice,
-                            onCancelTranscription = repository::cancelVoiceTranscription,
-                            onStopStreaming = { repository.stopStreaming(voiceSessionKey) },
-                            onToggleMute = repository::toggleVoiceMute,
-                            onToggleLiveStt = repository::toggleLiveStt,
-                            onRespondApproval = { choice ->
-                                repository.respondApproval(voiceSessionKey, choice)
-                            },
-                            onBack = ::popRoute,
-                            onSwitchTalkAgent = { picked ->
-                                repository.setDefaultTalkAgent(picked.id)
-                                if (backStack.isNotEmpty()) {
-                                    backStack[backStack.lastIndex] = ScreenRoute.Voice(picked.id)
-                                }
-                            },
-                            onOpenChat = { picked ->
-                                repository.openAgentSession(picked.id)
-                                val chatKey = PinnedEntry.keyFor(HomeItemKind.AGENT, picked.id)
-                                if (backStack.size > 1) {
-                                    backStack.removeAt(backStack.lastIndex)
-                                }
-                                pushRoute(ScreenRoute.Chat(chatKey))
-                            },
-                        )
-                    }
-
                     ScreenRoute.Settings -> {
                         SettingsConnectScreen(
                             settings = state.settings,
                             connectionState = state.connectionState,
-                            agents = state.agents,
-                            defaultTalkAgent = state.defaultTalkAgent,
                             availableUpdate = state.availableUpdate,
                             updateStatusMessage = state.updateStatusMessage,
                             onBack = ::popRoute,
@@ -529,7 +445,6 @@ fun HermesApp(
                                 backStack.clear()
                                 backStack.add(ScreenRoute.Connect)
                             },
-                            onSelectDefaultTalkAgent = repository::setDefaultTalkAgent,
                             onTogglePrivateNotifications = { enabled ->
                                 repository.togglePrivateNotifications(enabled)
                             },

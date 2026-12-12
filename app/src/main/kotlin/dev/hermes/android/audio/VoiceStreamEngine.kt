@@ -844,6 +844,9 @@ class VoiceStreamEngine(
 
     private val recordedPcmBuffer = ByteArrayOutputStream()
     private val amplitudeHistory = ArrayDeque<Float>(MAX_WAVEFORM_BARS)
+    private var waveformWindowFrameCount = 0
+    private var waveformWindowPeakRms = 0f
+    private var lastWaveformBar = 0.1f
     private val bufferLock = Any()
 
     suspend fun warmUpLeases(
@@ -883,6 +886,9 @@ class VoiceStreamEngine(
         synchronized(bufferLock) {
             recordedPcmBuffer.reset()
             amplitudeHistory.clear()
+            waveformWindowFrameCount = 0
+            waveformWindowPeakRms = 0f
+            lastWaveformBar = 0.1f
         }
 
         _state.update {
@@ -963,21 +969,36 @@ class VoiceStreamEngine(
                     val frame = audioInput.readPcmFrame() ?: break
                     val instantRms = computePcm16Rms(frame)
                     smoothedRms = smoothRms(smoothedRms, instantRms)
-                    val visualBar = rmsToWaveformBar(instantRms)
                     val barsSnapshot = synchronized(bufferLock) {
                         if (recordedPcmBuffer.size() + frame.size <= MAX_BATCH_PCM_BYTES) {
                             recordedPcmBuffer.write(frame)
                         }
-                        if (amplitudeHistory.size >= MAX_WAVEFORM_BARS) {
-                            amplitudeHistory.removeFirst()
+                        if (instantRms > waveformWindowPeakRms) {
+                            waveformWindowPeakRms = instantRms
                         }
-                        amplitudeHistory.addLast(visualBar)
-                        amplitudeHistory.toList()
+                        waveformWindowFrameCount += 1
+                        val shouldEmitBar = amplitudeHistory.isEmpty() ||
+                            waveformWindowFrameCount >= WAVEFORM_FRAMES_PER_BAR
+                        if (shouldEmitBar) {
+                            val blendedRms = (waveformWindowPeakRms * 0.55f + smoothedRms * 0.45f)
+                            val rawBar = rmsToWaveformBar(blendedRms)
+                            val calmBar = (lastWaveformBar * 0.35f + rawBar * 0.65f).coerceIn(0.08f, 1f)
+                            lastWaveformBar = calmBar
+                            waveformWindowFrameCount = 0
+                            waveformWindowPeakRms = 0f
+                            if (amplitudeHistory.size >= MAX_WAVEFORM_BARS) {
+                                amplitudeHistory.removeFirst()
+                            }
+                            amplitudeHistory.addLast(calmBar)
+                            amplitudeHistory.toList()
+                        } else {
+                            null
+                        }
                     }
-                    _state.update {
-                        it.copy(
+                    _state.update { current ->
+                        current.copy(
                             micRms = smoothedRms,
-                            amplitudeBars = barsSnapshot,
+                            amplitudeBars = barsSnapshot ?: current.amplitudeBars,
                         )
                     }
 
@@ -1319,10 +1340,11 @@ class VoiceStreamEngine(
         const val MAX_BATCH_PCM_BYTES = MAX_BATCH_AUDIO_BYTES - WAV_HEADER_SIZE
         const val RMS_SMOOTHING_ALPHA = 0.35f
         const val MAX_WAVEFORM_BARS = 36
+        const val WAVEFORM_FRAMES_PER_BAR = 4
 
         fun rmsToWaveformBar(rms: Float): Float {
             if (rms <= 0.002f) return 0.08f
-            return (sqrt(rms.coerceIn(0f, 1f)) * 1.45f).coerceIn(0.08f, 1f)
+            return (sqrt(rms.coerceIn(0f, 1f)) * 1.35f).coerceIn(0.08f, 1f)
         }
 
         /**

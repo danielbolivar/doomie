@@ -110,15 +110,12 @@ import dev.hermes.android.ui.theme.MintTouch
 fun SettingsConnectScreen(
     settings: StoredSettings,
     connectionState: ConnectionState,
-    agents: List<AgentProfile>,
-    defaultTalkAgent: AgentProfile,
     availableUpdate: ReleaseInfo?,
     updateStatusMessage: String?,
     onBack: () -> Unit,
     onOpenConnect: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onDisconnect: () -> Unit,
-    onSelectDefaultTalkAgent: (String) -> Unit,
     onTogglePrivateNotifications: (Boolean) -> Unit,
     hasUnifiedPushDistributor: Boolean = false,
     onSavePushRelayAndEnable: (String) -> Unit = {},
@@ -133,7 +130,6 @@ fun SettingsConnectScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    var showTalkPicker by remember { mutableStateOf(false) }
     var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
@@ -245,53 +241,7 @@ fun SettingsConnectScreen(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Default Talk agent
-            SettingsCard(title = "Default Talk agent") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 64.dp)
-                        .clip(RoundedCornerShape(MintShapes.md))
-                        .background(MidnightSurfaceElevated)
-                        .clickable {
-                            MintHaptics.tap(view)
-                            showTalkPicker = true
-                        }
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                        .testTag("settings_default_talk_row"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AgentAvatar(
-                        mood = defaultTalkAgent.mood,
-                        size = 42.dp,
-                        accentColor = Color(defaultTalkAgent.accentHex),
-                        avatarDataUrl = defaultTalkAgent.avatarDataUrl,
-                        buddyShape = defaultTalkAgent.buddyShape,
-                        animationSeed = defaultTalkAgent.id,
-                        showDisc = true,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = defaultTalkAgent.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkPrimary,
-                        )
-                        Text(
-                            text = "Answers when you tap Talk.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = InkMuted,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = InkMuted,
-                    )
-                }
-            }
-
-            // 2. Server
+            // 1. Server
             SettingsCard(title = "Server") {
                 val statusLabel = when (connectionState) {
                     is ConnectionState.Connected -> "Connected · Hermes ${connectionState.serverVersion}"
@@ -746,84 +696,6 @@ fun SettingsConnectScreen(
             }
 
             Spacer(modifier = Modifier.height(24.dp))
-        }
-    }
-
-    if (showTalkPicker) {
-        ModalBottomSheet(
-            onDismissRequest = { showTalkPicker = false },
-            containerColor = MidnightSurface,
-            contentColor = InkPrimary,
-            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "Default Talk agent",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkPrimary,
-                )
-                Text(
-                    text = "Who answers when you tap Talk.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkSecondary,
-                )
-                agents.forEach { agent ->
-                    val selected = agent.id == defaultTalkAgent.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 64.dp)
-                            .clip(RoundedCornerShape(MintShapes.lg))
-                            .background(if (selected) MintSoft else MidnightSurfaceElevated)
-                            .clickable {
-                                MintHaptics.tap(view)
-                                onSelectDefaultTalkAgent(agent.id)
-                                showTalkPicker = false
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AgentAvatar(
-                            mood = agent.mood,
-                            size = 44.dp,
-                            accentColor = Color(agent.accentHex),
-                            avatarDataUrl = agent.avatarDataUrl,
-                            buddyShape = agent.buddyShape,
-                            animationSeed = agent.id,
-                            showDisc = true,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = agent.displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = InkPrimary,
-                            )
-                            Text(
-                                text = agent.description.ifBlank { agent.model.ifBlank { "Hermes agent" } },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = InkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Default",
-                                tint = MintPrimary,
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

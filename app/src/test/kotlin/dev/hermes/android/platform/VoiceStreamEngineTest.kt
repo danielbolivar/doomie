@@ -310,11 +310,13 @@ class VoiceStreamEngineTest {
     }
 
     @Test
-    fun `on-device Parakeet STT captures waveform bars and transcribes locally without server requests`() = runBlocking {
+    fun `on-device Parakeet STT captures calm downsampled waveform bars and transcribes locally without server requests`() = runBlocking {
         val fakeInput = FakeAudioInputSource(
             frames = listOf(
                 pcm16SineBurst(amplitude = 14000, samples = 320),
                 pcm16SineBurst(amplitude = 8000, samples = 320),
+                pcm16SineBurst(amplitude = 12000, samples = 320),
+                pcm16SineBurst(amplitude = 16000, samples = 320),
                 pcm16SineBurst(amplitude = 20000, samples = 320),
             ),
         )
@@ -339,14 +341,15 @@ class VoiceStreamEngineTest {
                 profile = "default",
                 useOnDeviceStt = true,
             )
-            awaitCondition { engine.state.value.amplitudeBars.size >= 3 && fakeInput.exhausted }
-            assertEquals(3, engine.state.value.amplitudeBars.size)
+            awaitCondition { engine.state.value.amplitudeBars.size >= 2 && fakeInput.exhausted }
+            // Frame 1 emits immediately, then every WAVEFORM_FRAMES_PER_BAR (4) frames -> 2 calm bars for 5 frames
+            assertEquals(2, engine.state.value.amplitudeBars.size)
             assertTrue(engine.state.value.amplitudeBars.all { it in 0.08f..1f })
 
             val result = engine.stopListeningAndTranscribe()
             assertTrue(result.isSuccess)
             assertEquals("hola doomie local", result.getOrThrow())
-            assertEquals(3 * 640, localCapturedBytes)
+            assertEquals(5 * 640, localCapturedBytes)
             assertEquals(16_000, localCapturedSampleRate)
             assertEquals(null, fakeTransport.lastBatchWavBytes)
             assertTrue(engine.state.value.amplitudeBars.isEmpty())
