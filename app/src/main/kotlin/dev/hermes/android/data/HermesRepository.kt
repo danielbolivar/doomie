@@ -381,6 +381,9 @@ class HermesRepository(
     private var lastConnectedServerUrl: String? = null
 
     @Volatile
+    private var explicitConnectStarted: Boolean = false
+
+    @Volatile
     private var activeVoiceSpeakSessionId: String? = null
 
     @Volatile
@@ -421,10 +424,15 @@ class HermesRepository(
         // Hydrate Room + TokenVault + DataStore on init, then auto-reconnect & check updates if paired
         scope.launch(ioDispatcher) {
             runCatching { prefs.stripLegacyKeys() }
+            val initialPrefs = runCatching { prefs.settingsFlow.first() }.getOrDefault(StoredSettings())
             val authSession = runCatching { tokenVault.getAuthSession() }.getOrNull()
             val snapshot = runCatching { localCache.loadSnapshot() }.getOrNull()
-            val initialPrefs = runCatching { prefs.settingsFlow.first() }.getOrDefault(StoredSettings())
-            lastConnectedServerUrl = lastConnectedServerUrl ?: initialPrefs.serverUrl.takeIf { it.isNotBlank() }
+            val shouldAutoConnect = initialPrefs.serverUrl.isNotBlank() &&
+                !explicitConnectStarted &&
+                lastConnectedServerUrl == null
+            if (lastConnectedServerUrl == null) {
+                lastConnectedServerUrl = initialPrefs.serverUrl.takeIf { it.isNotBlank() }
+            }
 
             val hydratedSessions = snapshot?.sessions.orEmpty()
             hydratedSessions.values.forEach { s ->
@@ -432,7 +440,7 @@ class HermesRepository(
             }
 
             _state.update { st ->
-                val currentSettings = if (st.settings != StoredSettings()) st.settings else initialPrefs
+                val currentSettings = if (st.settings.serverUrl.isNotBlank()) st.settings else initialPrefs
                 val mergedPins = snapshot?.pinnedKeys?.ifEmpty { currentSettings.pinnedKeys } ?: currentSettings.pinnedKeys
                 st.copy(
                     isHydrated = true,
@@ -444,7 +452,7 @@ class HermesRepository(
                 )
             }
 
-            if (initialPrefs.serverUrl.isNotBlank()) {
+            if (shouldAutoConnect) {
                 val effectiveToken = authSession?.accessToken?.takeIf { it.isNotBlank() }
                 silentConnectInternal(
                     serverUrl = initialPrefs.serverUrl,
@@ -519,6 +527,7 @@ class HermesRepository(
             _state.update { it.copy(connectionTestStatus = "Enter a server address") }
             return
         }
+        explicitConnectStarted = true
         scope.launch(ioDispatcher) {
             val cleanUrl = HermesHttpClient.normalizeBaseUrl(trimmedUrl)
             beginConnectSteps("Server responds", "Signed in", "Catalog synced")
@@ -557,6 +566,7 @@ class HermesRepository(
             _state.update { it.copy(connectionTestStatus = "Enter a server address") }
             return
         }
+        explicitConnectStarted = true
         scope.launch(ioDispatcher) {
             val cleanUrl = HermesHttpClient.normalizeBaseUrl(trimmedUrl)
             beginConnectSteps("Server responds", "Signed in", "Catalog synced")
@@ -593,6 +603,7 @@ class HermesRepository(
             _state.update { it.copy(connectionTestStatus = "Enter a server address") }
             return
         }
+        explicitConnectStarted = true
         scope.launch(ioDispatcher) {
             val cleanUrl = HermesHttpClient.normalizeBaseUrl(trimmedUrl)
             beginConnectSteps("Server responds", "Signed in", "Catalog synced")
@@ -634,6 +645,7 @@ class HermesRepository(
     }
 
     fun disconnectServer() {
+        explicitConnectStarted = true
         scope.launch(ioDispatcher) {
             runCatching { gateway.disconnect() }
             runCatching { tokenVault.clearAuthSession() }

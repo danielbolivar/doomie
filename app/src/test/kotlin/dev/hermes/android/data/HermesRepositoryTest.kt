@@ -961,6 +961,9 @@ private class FakeGatewayServer {
     private var activeWsOutput: OutputStream? = null
 
     @Volatile
+    private var activeWsSocket: Socket? = null
+
+    @Volatile
     var sessionResumePayload: String? = null
 
     val port: Int = serverSocket.localPort
@@ -984,7 +987,11 @@ private class FakeGatewayServer {
 
     fun close() {
         runCatching { serverSocket.close() }
-        activeWsOutput = null
+        synchronized(wsWriteLock) {
+            runCatching { activeWsSocket?.close() }
+            activeWsSocket = null
+            activeWsOutput = null
+        }
         executor.shutdownNow()
     }
 
@@ -1029,11 +1036,23 @@ private class FakeGatewayServer {
                 out.write(handshake.toByteArray(StandardCharsets.US_ASCII))
                 out.flush()
 
-                activeWsOutput = out
+                synchronized(wsWriteLock) {
+                    activeWsSocket = sock
+                    activeWsOutput = out
+                }
                 sendWsText(
                     """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"ep-test-1"}}""",
                 )
-                readWebSocketLoop(input, out)
+                try {
+                    readWebSocketLoop(input, out)
+                } finally {
+                    synchronized(wsWriteLock) {
+                        if (activeWsOutput === out) {
+                            activeWsOutput = null
+                            activeWsSocket = null
+                        }
+                    }
+                }
                 return
             }
 
