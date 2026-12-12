@@ -134,6 +134,16 @@ class NotificationHandler(
         return parsed
     }
 
+    /**
+     * Posts a native Android notification directly from the live Hermes ↔ Doomie WebSocket
+     * connection when the app is in the background (zero third-party push relay required).
+     */
+    fun postDirectNotification(parsed: ParsedPushNotification) {
+        val notification = buildNotification(parsed)
+        val notificationId = (parsed.requestId ?: parsed.sessionId ?: parsed.type).hashCode()
+        notificationPoster(context, notificationId, notification)
+    }
+
     internal fun parseAndDecryptPayload(
         outer: JsonObject?,
         rawFallback: String,

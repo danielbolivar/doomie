@@ -139,7 +139,7 @@ class TokenVaultAndPreferencesTest {
         assertEquals("", defaults.defaultTalkAgentId)
         assertEquals("", defaults.defaultTalkAgentName)
         assertEquals(0L, defaults.lastUpdateCheckAtMillis)
-        assertFalse(defaults.privateNotificationsEnabled)
+        assertTrue(defaults.privateNotificationsEnabled)
         assertTrue(defaults.enabledCapabilities.isEmpty())
         assertEquals("", defaults.pushRelayUrl)
 

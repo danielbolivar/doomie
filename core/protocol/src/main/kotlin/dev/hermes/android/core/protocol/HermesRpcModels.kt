@@ -37,6 +37,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
+import java.util.UUID
 import kotlin.math.abs
 
 val HermesJson: Json = Json {
@@ -367,6 +368,8 @@ data class PromptSubmitParams(
     val sessionId: String,
     val profile: String,
     val text: String,
+    @SerialName("submission_id")
+    val submissionId: String = UUID.randomUUID().toString(),
     @SerialName("voice_turn")
     val voiceTurn: Boolean = false,
 )
@@ -388,8 +391,12 @@ data class ApprovalRespondParams(
 @Serializable
 data class SessionCreateParams(
     val profile: String,
-    val source: String = "android",
+    val source: String = "gui",
     val title: String? = null,
+    @SerialName("request_id")
+    val requestId: String? = null,
+    @SerialName("follow_profile_config")
+    val followProfileConfig: Boolean = true,
 )
 
 @Serializable

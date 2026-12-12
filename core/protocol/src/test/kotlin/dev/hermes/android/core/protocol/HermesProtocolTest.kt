@@ -918,6 +918,24 @@ class HermesProtocolTest {
         assertEquals(0xFF60A5FAL, customBot.accentHex)
     }
 
+    @Test
+    fun `SessionCreateParams uses gui surface and PromptSubmitParams includes submission_id`() {
+        val createJson = HermesJson.encodeToJsonElement(SessionCreateParams(profile = "default", requestId = "req-1")) as JsonObject
+        assertEquals("gui", createJson["source"]?.jsonPrimitive?.content)
+        assertEquals("true", createJson["follow_profile_config"]?.jsonPrimitive?.content)
+
+        val submitJson = HermesJson.encodeToJsonElement(
+            PromptSubmitParams(
+                sessionId = "local-123",
+                profile = "default",
+                text = "Supp chief?",
+                submissionId = "sub-1",
+            ),
+        ) as JsonObject
+        assertEquals("sub-1", submitJson["submission_id"]?.jsonPrimitive?.content)
+        assertEquals("local-123", submitJson["session_id"]?.jsonPrimitive?.content)
+    }
+
     private fun attemptWatermarks(): Boolean = true
 }
 

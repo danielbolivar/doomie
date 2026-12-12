@@ -1,11 +1,14 @@
 package dev.hermes.android.ui.chat
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -79,8 +82,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +112,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import dev.hermes.android.audio.VoiceEngineState
+import dev.hermes.android.audio.VoicePhase
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.ApprovalChoice
@@ -150,6 +157,7 @@ import dev.hermes.android.ui.theme.MintSoft
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.UserBubble
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -185,6 +193,10 @@ fun ChatScreen(
     onUploadAgentAvatar: (profileId: String, dataUrl: String) -> Unit = { _, _ -> },
     onClearAgentAvatar: (profileId: String) -> Unit = {},
     onSetDefaultTalkAgent: (String) -> Unit = {},
+    voiceState: VoiceEngineState = VoiceEngineState(),
+    onStartDictation: () -> Unit = {},
+    onFinishDictation: ((String) -> Unit) -> Unit = {},
+    onCancelDictation: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -196,6 +208,39 @@ fun ChatScreen(
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGroupManageSheet by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
+    var isDictating by remember { mutableStateOf(false) }
+    var dictationSeconds by remember { mutableIntStateOf(0) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            isDictating = true
+            dictationSeconds = 0
+            onStartDictation()
+        }
+    }
+
+    LaunchedEffect(isDictating, voiceState.phase) {
+        if (isDictating && voiceState.phase == VoicePhase.ERROR) {
+            isDictating = false
+            return@LaunchedEffect
+        }
+        if (isDictating && voiceState.phase != VoicePhase.TRANSCRIBING) {
+            while (isDictating && voiceState.phase != VoicePhase.TRANSCRIBING) {
+                delay(1_000L)
+                dictationSeconds += 1
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isDictating) {
+                onCancelDictation()
+            }
+        }
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -602,97 +647,103 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Attach (+) button (56.dp)
-                    Box(
-                        modifier = Modifier
-                            .size(MintTouch.std)
-                            .clip(CircleShape)
-                            .background(MidnightSurfaceElevated)
-                            .clickable {
-                                MintHaptics.tap(view)
-                                showAttachSheet = true
-                            }
-                            .testTag("attach_button"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Attach a photo or file",
-                            tint = InkPrimary,
-                        )
-                    }
+                    if (isDictating) {
+                        val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
+                        Box(
+                            modifier = Modifier
+                                .size(MintTouch.std)
+                                .clip(CircleShape)
+                                .background(MidnightSurfaceElevated)
+                                .clickable {
+                                    MintHaptics.reject(view)
+                                    isDictating = false
+                                    dictationSeconds = 0
+                                    onCancelDictation()
+                                }
+                                .testTag("dictation_cancel_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancel dictation",
+                                tint = InkPrimary,
+                            )
+                        }
 
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = MintTouch.std)
+                                .clip(RoundedCornerShape(MintShapes.xl))
+                                .background(MidnightSurface)
+                                .border(1.dp, MintPrimary, RoundedCornerShape(MintShapes.xl))
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .testTag("dictation_status_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (isTranscribing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MintPrimary,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MintPrimary),
+                                )
+                            }
+                            val livePartial = voiceState.partialTranscript.trim()
+                            val mins = dictationSeconds / 60
+                            val secs = dictationSeconds % 60
+                            val timerLabel = String.format("%d:%02d", mins, secs)
                             Text(
-                                text = "Message ${session.title}",
-                                color = InkMuted,
-                                maxLines = 1,
+                                text = when {
+                                    isTranscribing -> "Transcribing…"
+                                    livePartial.isNotEmpty() -> livePartial
+                                    else -> "Listening · $timerLabel"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (livePartial.isNotEmpty()) InkPrimary else InkSecondary,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        },
-                        maxLines = 4,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = MintTouch.std)
-                            .testTag("chat_composer_input"),
-                        shape = RoundedCornerShape(MintShapes.xl),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MidnightSurface,
-                            unfocusedContainerColor = MidnightSurface,
-                            focusedBorderColor = MidnightHairlineStrong,
-                            unfocusedBorderColor = MidnightHairline,
-                            focusedTextColor = InkPrimary,
-                            unfocusedTextColor = InkPrimary,
-                        ),
-                    )
-
-                    val hasText = draft.isNotBlank()
-                    val hasContent = hasText || session.stagedAttachments.isNotEmpty()
-                    if (session.isStreaming && hasText) {
-                        Button(
-                            onClick = {
-                                MintHaptics.tick(view)
-                                onSteer(draft)
-                                draft = ""
-                                trackedMentions.clear()
-                            },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MintPrimary,
-                                contentColor = MintOnPrimary,
-                            ),
-                            modifier = Modifier
-                                .height(MintTouch.std)
-                                .testTag("steer_button"),
-                        ) {
-                            Text("Steer", style = MaterialTheme.typography.labelLarge)
                         }
-                    } else if (hasContent) {
+
                         Box(
                             modifier = Modifier
                                 .size(MintTouch.std)
                                 .clip(CircleShape)
                                 .background(MintPrimary)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    val resolvedMentions = resolveGroupMentions(draft, session.groupMembers)
-                                    onSendMessage(draft, resolvedMentions)
-                                    draft = ""
-                                    trackedMentions.clear()
+                                .clickable(enabled = !isTranscribing) {
+                                    MintHaptics.confirm(view)
+                                    onFinishDictation { transcript ->
+                                        val cleanTranscript = transcript.trim()
+                                        if (cleanTranscript.isNotEmpty()) {
+                                            draft = if (draft.isBlank()) {
+                                                cleanTranscript
+                                            } else {
+                                                "${draft.trimEnd()} $cleanTranscript"
+                                            }
+                                        }
+                                        isDictating = false
+                                        dictationSeconds = 0
+                                    }
                                 }
-                                .testTag("send_button"),
+                                .testTag("dictation_done_button"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send",
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Finish dictation",
                                 tint = MintOnPrimary,
                             )
                         }
                     } else {
+                        // Attach (+) button (56.dp)
                         Box(
                             modifier = Modifier
                                 .size(MintTouch.std)
@@ -700,16 +751,117 @@ fun ChatScreen(
                                 .background(MidnightSurfaceElevated)
                                 .clickable {
                                     MintHaptics.tap(view)
-                                    onOpenVoice()
+                                    showAttachSheet = true
                                 }
-                                .testTag("composer_mic_button"),
+                                .testTag("attach_button"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = "Talk by voice",
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Attach a photo or file",
                                 tint = InkPrimary,
                             )
+                        }
+
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            placeholder = {
+                                Text(
+                                    text = "Message ${session.title}",
+                                    color = InkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            maxLines = 4,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = MintTouch.std)
+                                .testTag("chat_composer_input"),
+                            shape = RoundedCornerShape(MintShapes.xl),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MidnightSurface,
+                                unfocusedContainerColor = MidnightSurface,
+                                focusedBorderColor = MidnightHairlineStrong,
+                                unfocusedBorderColor = MidnightHairline,
+                                focusedTextColor = InkPrimary,
+                                unfocusedTextColor = InkPrimary,
+                            ),
+                        )
+
+                        val hasText = draft.isNotBlank()
+                        val hasContent = hasText || session.stagedAttachments.isNotEmpty()
+                        if (session.isStreaming && hasText) {
+                            Button(
+                                onClick = {
+                                    MintHaptics.tick(view)
+                                    onSteer(draft)
+                                    draft = ""
+                                    trackedMentions.clear()
+                                },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MintPrimary,
+                                    contentColor = MintOnPrimary,
+                                ),
+                                modifier = Modifier
+                                    .height(MintTouch.std)
+                                    .testTag("steer_button"),
+                            ) {
+                                Text("Steer", style = MaterialTheme.typography.labelLarge)
+                            }
+                        } else if (hasContent) {
+                            Box(
+                                modifier = Modifier
+                                    .size(MintTouch.std)
+                                    .clip(CircleShape)
+                                    .background(MintPrimary)
+                                    .clickable {
+                                        MintHaptics.tap(view)
+                                        val resolvedMentions = resolveGroupMentions(draft, session.groupMembers)
+                                        onSendMessage(draft, resolvedMentions)
+                                        draft = ""
+                                        trackedMentions.clear()
+                                    }
+                                    .testTag("send_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send",
+                                    tint = MintOnPrimary,
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(MintTouch.std)
+                                    .clip(CircleShape)
+                                    .background(MidnightSurfaceElevated)
+                                    .clickable {
+                                        MintHaptics.tap(view)
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMic) {
+                                            isDictating = true
+                                            dictationSeconds = 0
+                                            onStartDictation()
+                                        } else {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
+                                    .testTag("composer_mic_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "Dictate message",
+                                    tint = InkPrimary,
+                                )
+                            }
                         }
                     }
                 }

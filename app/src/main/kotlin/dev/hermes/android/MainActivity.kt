@@ -51,6 +51,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.repository.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.repository.setAppInForeground(false)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

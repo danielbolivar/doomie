@@ -73,7 +73,11 @@ class HermesGatewayClient(
     private val manualDisconnect = AtomicBoolean(false)
     private val pendingRpc = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
     private val trackedSessions = ConcurrentHashMap<String, String>()
+    private val subscribedSessions = ConcurrentHashMap<String, String>()
     private val networkSignal = Channel<Unit>(Channel.CONFLATED)
+
+    fun isSessionSubscribed(sessionId: String): Boolean =
+        subscribedSessions.containsKey(sessionId)
 
     @Volatile
     private var socketSession: WebSocketSession? = null
@@ -335,6 +339,7 @@ class HermesGatewayClient(
         socketSession = null
         pendingRpc.values.forEach { it.cancel() }
         pendingRpc.clear()
+        subscribedSessions.clear()
     }
 
     suspend fun disconnect() {
@@ -779,11 +784,21 @@ class HermesGatewayClient(
     suspend fun createSession(profile: String, title: String? = null): String {
         val res = callRpc(
             method = "session.create",
-            params = HermesJson.encodeToJsonElement(SessionCreateParams(profile = profile, title = title)),
+            params = HermesJson.encodeToJsonElement(
+                SessionCreateParams(
+                    profile = profile,
+                    source = "gui",
+                    title = title,
+                    requestId = UUID.randomUUID().toString(),
+                    followProfileConfig = true,
+                ),
+            ),
         )
         val sessionId = (res as? JsonObject)?.get("session_id")?.jsonPrimitive?.content
-            ?: "sess-${System.currentTimeMillis()}"
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Server did not return a session_id")
         trackedSessions[sessionId] = profile
+        subscribedSessions[sessionId] = profile
         return sessionId
     }
 
@@ -802,7 +817,10 @@ class HermesGatewayClient(
             },
         )
         val obj = result as? JsonObject ?: JsonObject(emptyMap())
-        return HermesEventParser.parseSessionResume(obj, fallbackSessionId = sessionId)
+        val parsed = HermesEventParser.parseSessionResume(obj, fallbackSessionId = sessionId)
+        trackedSessions[parsed.sessionId] = profile
+        subscribedSessions[parsed.sessionId] = profile
+        return parsed
     }
 
     suspend fun getEventsSince(
@@ -832,6 +850,7 @@ class HermesGatewayClient(
         profile: String,
         text: String,
         voiceTurn: Boolean = false,
+        submissionId: String = UUID.randomUUID().toString(),
     ): JsonElement {
         trackedSessions[sessionId] = profile
         return callRpc(
@@ -841,6 +860,7 @@ class HermesGatewayClient(
                     sessionId = sessionId,
                     profile = profile,
                     text = text,
+                    submissionId = submissionId,
                     voiceTurn = voiceTurn,
                 ),
             ),

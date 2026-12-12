@@ -29,7 +29,7 @@ data class StoredSettings(
     val defaultTalkAgentName: String = "",
     val lastReleaseEtag: String? = null,
     val lastUpdateCheckAtMillis: Long = 0L,
-    val privateNotificationsEnabled: Boolean = false,
+    val privateNotificationsEnabled: Boolean = true,
     val enabledCapabilities: Set<PhoneCapabilityKind> = emptySet(),
     val pushRelayUrl: String = "",
 )
@@ -74,7 +74,7 @@ class PreferencesStore(
             defaultTalkAgentName = prefs[Keys.DEFAULT_TALK_AGENT_NAME].orEmpty(),
             lastReleaseEtag = prefs[Keys.LAST_RELEASE_ETAG],
             lastUpdateCheckAtMillis = prefs[Keys.LAST_UPDATE_CHECK_AT_MILLIS] ?: 0L,
-            privateNotificationsEnabled = prefs[Keys.PRIVATE_NOTIFICATIONS_ENABLED] ?: false,
+            privateNotificationsEnabled = prefs[Keys.PRIVATE_NOTIFICATIONS_ENABLED] ?: true,
             enabledCapabilities = parsedCapabilities,
             pushRelayUrl = prefs[Keys.PUSH_RELAY_URL].orEmpty(),
         )

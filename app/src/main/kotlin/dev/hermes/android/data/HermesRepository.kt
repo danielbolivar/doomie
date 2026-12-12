@@ -44,6 +44,9 @@ import dev.hermes.android.core.updater.GitHubReleaseUpdater
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateCheckResult
 import dev.hermes.android.core.updater.UpdateDownloadState
+import dev.hermes.android.notifications.HermesSessionService
+import dev.hermes.android.notifications.NotificationHandler
+import dev.hermes.android.notifications.ParsedPushNotification
 import dev.hermes.android.security.ConnectorKeyBundle
 import dev.hermes.android.security.PkceAuthManager
 import dev.hermes.android.security.TinkTokenVault
@@ -65,6 +68,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -336,7 +340,7 @@ class HermesRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val lanDiscovery: LanServerDiscovery = AndroidNsdLanDiscovery(context),
-    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
     private lateinit var resolvedPkceAuthManager: PkceAuthManager
 
@@ -380,6 +384,10 @@ class HermesRepository(
 
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
     private val pendingPushPairAfterUnifiedPush = AtomicBoolean(false)
+    private val appInForeground = AtomicBoolean(true)
+    private val directNotificationHandler by lazy {
+        NotificationHandler(context.applicationContext, tokenVault = tokenVault)
+    }
 
     @Volatile
     private var lastConnectedServerUrl: String? = null
@@ -419,6 +427,7 @@ class HermesRepository(
         scope.launch {
             this@HermesRepository.gateway.connectionState.collect { conn ->
                 _state.update { it.copy(connectionState = conn) }
+                syncBackgroundServiceState()
             }
         }
         scope.launch {
@@ -1213,14 +1222,20 @@ class HermesRepository(
         scope.launch(ioDispatcher) {
             val uploadedIds = mutableSetOf<String>()
             try {
+                val activeSession = if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
+                    updated
+                } else {
+                    ensureSubscribedSession(sessionKey, updated)
+                }
+
                 val baseUrl = _state.value.settings.serverUrl
                 for (att in attachmentsToSend) {
                     val rawBytes = stagedAttachmentBytes[att.id]
                     if (rawBytes != null) {
                         if (att.isImage) {
                             gateway.attachImageBytes(
-                                sessionId = session.id,
-                                profile = session.agentProfileId,
+                                sessionId = activeSession.id,
+                                profile = activeSession.agentProfileId,
                                 bytes = rawBytes,
                                 mimeType = att.mimeType,
                                 filename = att.name,
@@ -1233,11 +1248,11 @@ class HermesRepository(
                                 fileName = att.name,
                                 mimeType = att.mimeType,
                                 bytes = rawBytes,
-                                profile = session.agentProfileId,
+                                profile = activeSession.agentProfileId,
                             )
                             gateway.attachFile(
-                                sessionId = session.id,
-                                profile = session.agentProfileId,
+                                sessionId = activeSession.id,
+                                profile = activeSession.agentProfileId,
                                 stagedPath = uploaded.path,
                                 name = att.name,
                                 mimeType = att.mimeType,
@@ -1248,8 +1263,8 @@ class HermesRepository(
                     }
                 }
 
-                val targetGroupId = session.groupId
-                if (session.kind == HomeItemKind.GROUP && targetGroupId != null) {
+                val targetGroupId = activeSession.groupId
+                if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
                     gateway.sendGroupMessage(
                         roomId = targetGroupId,
                         text = clean,
@@ -1257,12 +1272,32 @@ class HermesRepository(
                         eventId = userMsg.id,
                     )
                 } else {
-                    gateway.submitPrompt(
-                        sessionId = session.id,
-                        profile = session.agentProfileId,
-                        text = clean,
-                        voiceTurn = voiceTurn,
-                    )
+                    try {
+                        gateway.submitPrompt(
+                            sessionId = activeSession.id,
+                            profile = activeSession.agentProfileId,
+                            text = clean,
+                            voiceTurn = voiceTurn,
+                            submissionId = eventId,
+                        )
+                    } catch (submitErr: Throwable) {
+                        val msg = submitErr.message.orEmpty()
+                        if (msg.contains("permission_denied", ignoreCase = true) ||
+                            msg.contains("resume", ignoreCase = true) ||
+                            msg.contains("not_found", ignoreCase = true)
+                        ) {
+                            val recovered = ensureSubscribedSession(sessionKey, activeSession, forceResubscribe = true)
+                            gateway.submitPrompt(
+                                sessionId = recovered.id,
+                                profile = recovered.agentProfileId,
+                                text = clean,
+                                voiceTurn = voiceTurn,
+                                submissionId = eventId,
+                            )
+                        } else {
+                            throw submitErr
+                        }
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -1294,6 +1329,49 @@ class HermesRepository(
                 }
             }
         }
+    }
+
+    private suspend fun ensureSubscribedSession(
+        sessionKey: String,
+        session: ChatSession,
+        forceResubscribe: Boolean = false,
+    ): ChatSession {
+        val profile = session.agentProfileId.ifBlank { "default" }
+        val isLocalPlaceholder = session.id.isBlank() || session.id.startsWith("sess-")
+        if (!forceResubscribe && !isLocalPlaceholder && gateway.isSessionSubscribed(session.id)) {
+            return session
+        }
+
+        val resolvedSessionId = if (isLocalPlaceholder) {
+            gateway.createSession(profile = profile)
+        } else {
+            runCatching {
+                gateway.resumeSession(sessionId = session.id, profile = profile, lazy = true).sessionId
+            }.getOrElse {
+                gateway.createSession(profile = profile)
+            }
+        }
+
+        if (resolvedSessionId == session.id) {
+            return session
+        }
+
+        val updatedSession = (_state.value.sessions[sessionKey] ?: session).copy(id = resolvedSessionId)
+        _state.update { st ->
+            val nextAgents = if (updatedSession.kind == HomeItemKind.AGENT) {
+                st.agents.map { ag ->
+                    if (ag.id == updatedSession.targetId) ag.copy(lastSessionId = resolvedSessionId) else ag
+                }
+            } else {
+                st.agents
+            }
+            st.copy(
+                agents = nextAgents,
+                sessions = st.sessions + (sessionKey to updatedSession),
+            )
+        }
+        persistSessionAsync(sessionKey, updatedSession)
+        return updatedSession
     }
 
     fun steerSession(sessionKey: String, text: String) {
@@ -1871,6 +1949,52 @@ class HermesRepository(
         }
     }
 
+    fun startChatDictation(agentId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) {
+            showToast("Connect a Hermes server before dictating")
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            voiceEngine.startListening(
+                baseUrl = serverUrl,
+                profile = agentId.ifBlank { "default" },
+                bearerToken = token,
+                forceBatchMode = !_state.value.isLiveSttPreferred,
+            )
+        }
+    }
+
+    fun finishChatDictation(onTranscript: (String) -> Unit) {
+        activeVoiceSubmitJob?.cancel()
+        activeVoiceSubmitJob = scope.launch(ioDispatcher) {
+            try {
+                val result = voiceEngine.stopListeningAndTranscribe()
+                val err = result.exceptionOrNull()
+                if (err != null) {
+                    if (err !is CancellationException && isActive) {
+                        showToast(err.message ?: "Transcription failed")
+                    }
+                    return@launch
+                }
+                val clean = result.getOrNull()?.trim().orEmpty()
+                if (clean.isNotEmpty() && isActive) {
+                    withContext(mainDispatcher) {
+                        onTranscript(clean)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                voiceEngine.cancelTranscription()
+                throw ce
+            }
+        }
+    }
+
+    fun cancelChatDictation() {
+        cancelVoiceTranscription()
+    }
+
     fun bargeInVoice() {
         val sessionId = activeVoiceSpeakSessionId ?: ""
         activeVoiceSpeakSessionId = null
@@ -1909,6 +2033,36 @@ class HermesRepository(
         }
     }
 
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground.set(inForeground)
+        syncBackgroundServiceState()
+    }
+
+    private fun syncBackgroundServiceState() {
+        val current = _state.value
+        val shouldRun = current.settings.privateNotificationsEnabled &&
+            current.settings.serverUrl.isNotBlank() &&
+            current.connectionState is ConnectionState.Connected
+        runCatching {
+            if (shouldRun) {
+                HermesSessionService.startSync(
+                    context = context.applicationContext,
+                    statusText = "Connected to Hermes for background alerts",
+                )
+            } else {
+                HermesSessionService.stop(context.applicationContext)
+            }
+        }
+    }
+
+    private fun notifyIfBackground(parsed: ParsedPushNotification) {
+        if (appInForeground.get()) return
+        if (!_state.value.settings.privateNotificationsEnabled) return
+        runCatching {
+            directNotificationHandler.postDirectNotification(parsed)
+        }
+    }
+
     fun hasUnifiedPushDistributor(): Boolean =
         runCatching { UnifiedPush.getDistributors(context).isNotEmpty() }.getOrDefault(false)
 
@@ -1933,84 +2087,56 @@ class HermesRepository(
                 pendingPushPairAfterUnifiedPush.set(false)
                 runCatching { UnifiedPush.unregister(context) }
                 prefs.setPrivateNotificationsEnabled(false)
+                runCatching { HermesSessionService.stop(context.applicationContext) }
                 return@launch
             }
             val serverUrl = _state.value.settings.serverUrl
             if (serverUrl.isBlank()) {
-                showToast("Connect a server before enabling private notifications")
+                showToast("Connect a server before enabling notifications")
                 return@launch
             }
 
-            val cleanRelay = relayUrl.trim()
-            if (!isValidPushRelayUrl(cleanRelay)) {
-                val distributors = runCatching { UnifiedPush.getDistributors(context) }.getOrDefault(emptyList())
-                val existingDistributor = runCatching {
-                    UnifiedPush.getAckDistributor(context) ?: UnifiedPush.getSavedDistributor(context)
-                }.getOrNull()
-                val chosenDistributor = existingDistributor?.takeIf { it.isNotBlank() } ?: distributors.firstOrNull()
-                if (!chosenDistributor.isNullOrBlank()) {
-                    pendingPushPairAfterUnifiedPush.set(true)
-                    runCatching {
-                        if (existingDistributor.isNullOrBlank()) {
-                            UnifiedPush.saveDistributor(context, chosenDistributor)
-                        }
-                        UnifiedPush.register(context)
-                    }.onFailure { err ->
-                        pendingPushPairAfterUnifiedPush.set(false)
-                        showToast(err.message ?: "Could not register with UnifiedPush")
-                    }
-                    showToast("Waiting for UnifiedPush endpoint…")
-                } else {
-                    prefs.setPrivateNotificationsEnabled(false)
-                    showToast("Install a UnifiedPush app (like ntfy) or enter an https:// push relay URL")
-                }
-                return@launch
-            }
-
+            // Enable native direct background notifications over the Hermes ↔ Doomie connection by default.
+            prefs.setPrivateNotificationsEnabled(true)
             runCatching {
-                val token = tokenVault.getAuthSession()?.accessToken
-                httpClient.fetchConnectorSetup(serverUrl, bearerToken = token)
-                val paired = httpClient.pairConnector(
-                    baseUrl = serverUrl,
-                    relayUrl = cleanRelay,
-                    bearerToken = token,
+                HermesSessionService.startSync(
+                    context = context.applicationContext,
+                    statusText = "Connected to Hermes for background alerts",
                 )
-                val existingBundle = tokenVault.getConnectorKeys()
-                val deviceId = existingBundle?.deviceId?.takeIf { it.isNotBlank() }
-                    ?: "android-${UUID.randomUUID().toString().take(12)}"
-                tokenVault.saveConnectorKeys(
-                    ConnectorKeyBundle(
-                        installKey = paired.installKey,
-                        installId = paired.installId,
-                        previewKeyBase64 = paired.previewKey,
-                        relayUrl = paired.relayUrl.ifBlank { cleanRelay },
-                        deviceId = deviceId,
-                        deviceToken = paired.deviceToken ?: existingBundle?.deviceToken,
-                    ),
-                )
-                val savedRelay = paired.relayUrl.ifBlank { cleanRelay }
-                if (savedRelay.isNotBlank()) {
-                    prefs.savePushRelayUrl(savedRelay)
-                }
-                prefs.setPrivateNotificationsEnabled(true)
-                _state.update { it.copy(connectorAvailable = true) }
-                runCatching {
-                    val existingDistributor = UnifiedPush.getAckDistributor(context)
-                        ?: UnifiedPush.getSavedDistributor(context)
-                    if (existingDistributor.isNullOrBlank()) {
-                        UnifiedPush.getDistributors(context).firstOrNull()?.let { picked ->
-                            UnifiedPush.saveDistributor(context, picked)
-                        }
-                    }
-                    if (!existingDistributor.isNullOrBlank() || UnifiedPush.getDistributors(context).isNotEmpty()) {
-                        UnifiedPush.register(context)
-                    }
-                }
-                showToast("Private notifications enabled")
-            }.onFailure { err ->
-                prefs.setPrivateNotificationsEnabled(false)
-                showToast(err.message ?: "Private notifications pairing failed")
             }
+
+            // Optional: if a valid UnifiedPush relay URL is configured, also pair the connector plugin.
+            val cleanRelay = relayUrl.trim()
+            if (isValidPushRelayUrl(cleanRelay)) {
+                runCatching {
+                    val token = tokenVault.getAuthSession()?.accessToken
+                    httpClient.fetchConnectorSetup(serverUrl, bearerToken = token)
+                    val paired = httpClient.pairConnector(
+                        baseUrl = serverUrl,
+                        relayUrl = cleanRelay,
+                        bearerToken = token,
+                    )
+                    val existingBundle = tokenVault.getConnectorKeys()
+                    val deviceId = existingBundle?.deviceId?.takeIf { it.isNotBlank() }
+                        ?: "android-${UUID.randomUUID().toString().take(12)}"
+                    tokenVault.saveConnectorKeys(
+                        ConnectorKeyBundle(
+                            installKey = paired.installKey,
+                            installId = paired.installId,
+                            previewKeyBase64 = paired.previewKey,
+                            relayUrl = paired.relayUrl.ifBlank { cleanRelay },
+                            deviceId = deviceId,
+                            deviceToken = paired.deviceToken ?: existingBundle?.deviceToken,
+                        ),
+                    )
+                    val savedRelay = paired.relayUrl.ifBlank { cleanRelay }
+                    if (savedRelay.isNotBlank()) {
+                        prefs.savePushRelayUrl(savedRelay)
+                    }
+                    _state.update { it.copy(connectorAvailable = true) }
+                }
+            }
+            showToast("Background notifications enabled")
         }
     }
 
@@ -2481,6 +2607,18 @@ class HermesRepository(
                         )
                     }
                     persistCatalogAsync()
+                    if (finalPreviewText.isNotBlank()) {
+                        val agentName = _state.value.agents.firstOrNull { it.id == targetId }?.displayName ?: "Doomie"
+                        notifyIfBackground(
+                            ParsedPushNotification(
+                                type = "reply",
+                                title = agentName,
+                                body = finalPreviewText.take(240),
+                                sessionId = event.sessionId,
+                                agentId = targetId,
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -2669,6 +2807,21 @@ class HermesRepository(
                 }
                 persistedPair?.let { (key, session) -> persistSessionAsync(key, session) }
                 persistCatalogAsync()
+                val approvalAgent = _state.value.agents.firstOrNull {
+                    it.id == (persistedPair?.second?.targetId ?: event.request.memberId)
+                }
+                notifyIfBackground(
+                    ParsedPushNotification(
+                        type = "approval",
+                        title = "${approvalAgent?.displayName ?: "Doomie"} needs your OK",
+                        body = event.request.description.ifBlank { event.request.command },
+                        sessionId = event.request.sessionId,
+                        agentId = approvalAgent?.id,
+                        requestId = event.request.requestId,
+                        rpcId = event.request.rpcId,
+                        risk = event.request.risk,
+                    ),
+                )
             }
 
             is HermesGatewayEvent.ClarifyRequested -> {
@@ -2702,6 +2855,18 @@ class HermesRepository(
                 }
                 persistedPair?.let { (key, session) -> persistSessionAsync(key, session) }
                 persistCatalogAsync()
+                val clarifyAgent = _state.value.agents.firstOrNull { it.id == persistedPair?.second?.targetId }
+                notifyIfBackground(
+                    ParsedPushNotification(
+                        type = "clarify",
+                        title = "${clarifyAgent?.displayName ?: "Doomie"} has a question",
+                        body = event.request.questions.firstOrNull()?.prompt ?: "Tap to answer",
+                        sessionId = event.request.sessionId,
+                        agentId = clarifyAgent?.id,
+                        requestId = event.request.requestId,
+                        rpcId = event.request.rpcId,
+                    ),
+                )
             }
 
             is HermesGatewayEvent.SensitivePromptRequested -> {
@@ -2713,6 +2878,16 @@ class HermesRepository(
                         lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
+                notifyIfBackground(
+                    ParsedPushNotification(
+                        type = "secret",
+                        title = event.request.title.ifBlank { "Input needed" },
+                        body = "Tap to open Doomie and respond securely.",
+                        sessionId = event.request.sessionId,
+                        requestId = event.request.requestId,
+                        rpcId = event.request.rpcId,
+                    ),
+                )
             }
 
             is HermesGatewayEvent.RequestCancelled -> {

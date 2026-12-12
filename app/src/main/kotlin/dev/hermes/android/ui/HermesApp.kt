@@ -455,6 +455,14 @@ fun HermesApp(
                                     repository.updateAgentAvatar(pid, dataUrl = null, clear = true)
                                 },
                                 onSetDefaultTalkAgent = repository::setDefaultTalkAgent,
+                                voiceState = state.voiceState,
+                                onStartDictation = {
+                                    repository.startChatDictation(session.agentProfileId)
+                                },
+                                onFinishDictation = { onTranscript ->
+                                    repository.finishChatDictation(onTranscript)
+                                },
+                                onCancelDictation = repository::cancelChatDictation,
                             )
                         }
                     }
