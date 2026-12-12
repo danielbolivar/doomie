@@ -73,6 +73,12 @@ enum class HomeFilter {
 }
 
 @Serializable
+enum class SttEngineMode {
+    SERVER_HERMES,
+    ON_DEVICE_PARAKEET,
+}
+
+@Serializable
 enum class HomeItemKind {
     AGENT,
     GROUP,

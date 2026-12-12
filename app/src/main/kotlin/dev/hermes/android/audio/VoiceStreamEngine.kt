@@ -153,6 +153,7 @@ enum class VoicePhase {
 data class VoiceEngineState(
     val phase: VoicePhase = VoicePhase.IDLE,
     val micRms: Float = 0f,
+    val amplitudeBars: List<Float> = emptyList(),
     val partialTranscript: String = "",
     val finalTranscript: String = "",
     val isBatchFallback: Boolean = false,
@@ -800,6 +801,7 @@ class VoiceStreamEngine(
     private val audioOutput: AudioOutputSink,
     private val transport: VoiceStreamTransport,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onDeviceTranscriber: (suspend (ByteArray, Int) -> Result<String>)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val turnGeneration = AtomicLong(0L)
@@ -832,6 +834,8 @@ class VoiceStreamEngine(
     @Volatile
     private var activeBatchFallback: Boolean = false
     @Volatile
+    private var activeUseOnDeviceStt: Boolean = false
+    @Volatile
     private var liveTerminalFinal: String? = null
     @Volatile
     private var liveTerminalError: String? = null
@@ -839,6 +843,7 @@ class VoiceStreamEngine(
     private var smoothedRms: Float = 0f
 
     private val recordedPcmBuffer = ByteArrayOutputStream()
+    private val amplitudeHistory = ArrayDeque<Float>(MAX_WAVEFORM_BARS)
     private val bufferLock = Any()
 
     suspend fun warmUpLeases(
@@ -862,6 +867,7 @@ class VoiceStreamEngine(
         profile: String = "default",
         bearerToken: String? = null,
         forceBatchMode: Boolean = false,
+        useOnDeviceStt: Boolean = false,
         sampleRateHz: Int = DEFAULT_STT_SAMPLE_RATE,
     ) {
         transcriptionGeneration.incrementAndGet()
@@ -869,26 +875,31 @@ class VoiceStreamEngine(
         activeBaseUrl = baseUrl
         activeProfile = profile
         activeBearerToken = bearerToken
-        activeBatchFallback = forceBatchMode
+        activeUseOnDeviceStt = useOnDeviceStt
+        activeBatchFallback = forceBatchMode || useOnDeviceStt
         liveTerminalFinal = null
         liveTerminalError = null
         smoothedRms = 0f
-        synchronized(bufferLock) { recordedPcmBuffer.reset() }
+        synchronized(bufferLock) {
+            recordedPcmBuffer.reset()
+            amplitudeHistory.clear()
+        }
 
         _state.update {
             it.copy(
                 phase = VoicePhase.LISTENING,
                 micRms = 0f,
+                amplitudeBars = emptyList(),
                 partialTranscript = "",
                 finalTranscript = "",
-                isBatchFallback = forceBatchMode,
+                isBatchFallback = forceBatchMode || useOnDeviceStt,
                 errorMessage = null,
             )
         }
 
         captureJob = scope.launch {
             var streamSession: TranscribeStreamSession? = null
-            if (!forceBatchMode) {
+            if (!forceBatchMode && !useOnDeviceStt) {
                 streamSession = runCatching {
                     transport.openTranscribeStream(baseUrl, profile, bearerToken).also { session ->
                         session.sendStart(sampleRateHz)
@@ -952,12 +963,22 @@ class VoiceStreamEngine(
                     val frame = audioInput.readPcmFrame() ?: break
                     val instantRms = computePcm16Rms(frame)
                     smoothedRms = smoothRms(smoothedRms, instantRms)
-                    _state.update { it.copy(micRms = smoothedRms) }
-
-                    synchronized(bufferLock) {
+                    val visualBar = rmsToWaveformBar(instantRms)
+                    val barsSnapshot = synchronized(bufferLock) {
                         if (recordedPcmBuffer.size() + frame.size <= MAX_BATCH_PCM_BYTES) {
                             recordedPcmBuffer.write(frame)
                         }
+                        if (amplitudeHistory.size >= MAX_WAVEFORM_BARS) {
+                            amplitudeHistory.removeFirst()
+                        }
+                        amplitudeHistory.addLast(visualBar)
+                        amplitudeHistory.toList()
+                    }
+                    _state.update {
+                        it.copy(
+                            micRms = smoothedRms,
+                            amplitudeBars = barsSnapshot,
+                        )
                     }
 
                     val liveSession = activeTranscribeSession
@@ -1043,6 +1064,34 @@ class VoiceStreamEngine(
                     throw CancellationException("Transcription cancelled")
                 }
 
+                // On-device Parakeet STT path (zero server round-trip)
+                if (activeUseOnDeviceStt) {
+                    val transcriber = onDeviceTranscriber
+                        ?: throw IllegalStateException("On-device speech recognition is not configured")
+                    val localTranscript = if (pcmBytes.isEmpty()) {
+                        ""
+                    } else {
+                        transcriber.invoke(pcmBytes, sampleRateHz).getOrThrow().trim()
+                    }
+                    if (transcriptionGeneration.get() != myGen) {
+                        throw CancellationException("Transcription cancelled")
+                    }
+                    _state.update {
+                        it.copy(
+                            phase = VoicePhase.IDLE,
+                            micRms = 0f,
+                            amplitudeBars = emptyList(),
+                            isBatchFallback = true,
+                            finalTranscript = localTranscript,
+                            partialTranscript = localTranscript,
+                        )
+                    }
+                    if (localTranscript.isNotEmpty()) {
+                        _completedTranscripts.tryEmit(localTranscript)
+                    }
+                    return@runCatching localTranscript
+                }
+
                 // Batch fallback (`POST /api/audio/transcribe` with 44-byte RIFF/WAV header, <= 25 MiB)
                 val wavBytes = buildWavBytes(pcmBytes, sampleRateHz = sampleRateHz, channels = 1, bitsPerSample = 16)
                 require(wavBytes.size <= MAX_BATCH_AUDIO_BYTES) {
@@ -1061,6 +1110,8 @@ class VoiceStreamEngine(
                 _state.update {
                     it.copy(
                         phase = VoicePhase.IDLE,
+                        micRms = 0f,
+                        amplitudeBars = emptyList(),
                         isBatchFallback = true,
                         finalTranscript = transcript,
                         partialTranscript = transcript,
@@ -1213,7 +1264,7 @@ class VoiceStreamEngine(
         activeTranscribeAttemptJob = null
         stopListeningOnly()
         stopSpeakingOnly()
-        _state.update { it.copy(phase = VoicePhase.IDLE, micRms = 0f) }
+        _state.update { it.copy(phase = VoicePhase.IDLE, micRms = 0f, amplitudeBars = emptyList()) }
     }
 
     fun cancelTranscription() {
@@ -1221,7 +1272,7 @@ class VoiceStreamEngine(
         activeTranscribeAttemptJob?.cancel()
         activeTranscribeAttemptJob = null
         stopListeningOnly()
-        _state.update { it.copy(phase = VoicePhase.IDLE, micRms = 0f) }
+        _state.update { it.copy(phase = VoicePhase.IDLE, micRms = 0f, amplitudeBars = emptyList()) }
     }
 
     fun release() {
@@ -1267,6 +1318,12 @@ class VoiceStreamEngine(
         const val MAX_BATCH_AUDIO_BYTES = 25 * 1024 * 1024 // 25 MiB
         const val MAX_BATCH_PCM_BYTES = MAX_BATCH_AUDIO_BYTES - WAV_HEADER_SIZE
         const val RMS_SMOOTHING_ALPHA = 0.35f
+        const val MAX_WAVEFORM_BARS = 36
+
+        fun rmsToWaveformBar(rms: Float): Float {
+            if (rms <= 0.002f) return 0.08f
+            return (sqrt(rms.coerceIn(0f, 1f)) * 1.45f).coerceIn(0.08f, 1f)
+        }
 
         /**
          * Prepends a valid 44-byte RIFF/WAV header for PCM s16le audio.

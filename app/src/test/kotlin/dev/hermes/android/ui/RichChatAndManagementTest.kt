@@ -16,7 +16,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import dev.hermes.android.TestFixtures
+import dev.hermes.android.audio.ParakeetModelState
+import dev.hermes.android.core.model.ChatMessage
+import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.SttEngineMode
+import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.AppUiState
 import dev.hermes.android.data.StoredSettings
@@ -347,5 +354,108 @@ class RichChatAndManagementTest {
         assertEquals("Chief of Staff", savedName)
         assertTrue(savedAccent != null)
         assertEquals(dev.hermes.android.core.model.BuddyShape.DIAMOND, savedShape)
+    }
+
+    @Test
+    fun `ChatScreen hides tool calls behind cute activity dropdown by default and expands on tap`() {
+        val sessionWithTools = ChatSession(
+            id = "sess-tools-1",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = listOf(
+                ChatMessage(
+                    id = "m-agent-1",
+                    author = MessageAuthor.AGENT,
+                    senderName = "Doomie",
+                    text = "All set!",
+                    thinkingText = "Checking repository status first.",
+                    toolSteps = listOf(
+                        ToolStep(
+                            id = "t-1",
+                            name = "terminal_exec",
+                            summary = "git status",
+                            isRunning = false,
+                            durationSeconds = 0.4,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = sessionWithTools,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onOpenVoice = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Default collapsed: raw tool name is hidden, cute pill is visible
+        composeRule.onNodeWithText("All set!").assertExists()
+        composeRule.onNodeWithTag("agent_activity_toggle").assertExists()
+        composeRule.onNodeWithText("1 step").assertExists()
+        composeRule.onNodeWithText("terminal_exec").assertDoesNotExist()
+
+        // Tap dropdown pill -> reveals underlying tool call details
+        composeRule.onNodeWithTag("agent_activity_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("agent_activity_details").assertExists()
+        composeRule.onNodeWithText("terminal_exec").assertExists()
+    }
+
+    @Test
+    fun `SettingsConnectScreen renders Speech to text selector and Parakeet download controls`() {
+        var selectedMode: SttEngineMode? = null
+        var downloadTapped = false
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                SettingsConnectScreen(
+                    settings = StoredSettings(
+                        serverUrl = "https://hermes.example:9120",
+                        sttEngineMode = SttEngineMode.ON_DEVICE_PARAKEET,
+                    ),
+                    connectionState = ConnectionState.Connected(
+                        serverUrl = "https://hermes.example:9120",
+                        serverVersion = "1.0.2",
+                    ),
+                    agents = TestFixtures.sampleAgents,
+                    defaultTalkAgent = TestFixtures.agentDoomie,
+                    availableUpdate = null,
+                    updateStatusMessage = null,
+                    onBack = {},
+                    onOpenConnect = {},
+                    onOpenQrScanner = {},
+                    onDisconnect = {},
+                    onSelectDefaultTalkAgent = {},
+                    onTogglePrivateNotifications = {},
+                    onSetCapabilityEnabled = { _, _ -> },
+                    parakeetModelState = ParakeetModelState.NotDownloaded,
+                    onSetSttEngineMode = { selectedMode = it },
+                    onDownloadParakeetModel = { downloadTapped = true },
+                    onCheckUpdates = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stt_mode_server").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("stt_mode_phone").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("parakeet_download_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("stt_mode_server").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(downloadTapped)
+        assertEquals(SttEngineMode.SERVER_HERMES, selectedMode)
     }
 }

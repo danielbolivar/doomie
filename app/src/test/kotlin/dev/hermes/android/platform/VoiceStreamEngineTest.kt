@@ -2,6 +2,7 @@ package dev.hermes.android.platform
 
 import dev.hermes.android.audio.AudioInputSource
 import dev.hermes.android.audio.AudioOutputSink
+import dev.hermes.android.audio.ParakeetOnDeviceStt
 import dev.hermes.android.audio.SpeakStreamEvent
 import dev.hermes.android.audio.SpeakStreamSession
 import dev.hermes.android.audio.TranscribeStreamEvent
@@ -306,6 +307,66 @@ class VoiceStreamEngineTest {
             collectJob.cancel()
             engine.release()
         }
+    }
+
+    @Test
+    fun `on-device Parakeet STT captures waveform bars and transcribes locally without server requests`() = runBlocking {
+        val fakeInput = FakeAudioInputSource(
+            frames = listOf(
+                pcm16SineBurst(amplitude = 14000, samples = 320),
+                pcm16SineBurst(amplitude = 8000, samples = 320),
+                pcm16SineBurst(amplitude = 20000, samples = 320),
+            ),
+        )
+        val fakeOutput = FakeAudioOutputSink()
+        val fakeTransport = FakeVoiceStreamTransport()
+        var localCapturedBytes = 0
+        var localCapturedSampleRate = 0
+
+        val engine = VoiceStreamEngine(
+            audioInput = fakeInput,
+            audioOutput = fakeOutput,
+            transport = fakeTransport,
+            onDeviceTranscriber = { pcmBytes, sr ->
+                localCapturedBytes = pcmBytes.size
+                localCapturedSampleRate = sr
+                Result.success("hola doomie local")
+            },
+        )
+        try {
+            engine.startListening(
+                baseUrl = "https://hermes.example:9120",
+                profile = "default",
+                useOnDeviceStt = true,
+            )
+            awaitCondition { engine.state.value.amplitudeBars.size >= 3 && fakeInput.exhausted }
+            assertEquals(3, engine.state.value.amplitudeBars.size)
+            assertTrue(engine.state.value.amplitudeBars.all { it in 0.08f..1f })
+
+            val result = engine.stopListeningAndTranscribe()
+            assertTrue(result.isSuccess)
+            assertEquals("hola doomie local", result.getOrThrow())
+            assertEquals(3 * 640, localCapturedBytes)
+            assertEquals(16_000, localCapturedSampleRate)
+            assertEquals(null, fakeTransport.lastBatchWavBytes)
+            assertTrue(engine.state.value.amplitudeBars.isEmpty())
+        } finally {
+            engine.release()
+        }
+    }
+
+    @Test
+    fun `ParakeetOnDeviceStt converts PCM16 LE to normalized float samples`() {
+        val pcm = ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(0)
+            .putShort(16384)
+            .putShort((-16384).toShort())
+            .array()
+        val floats = ParakeetOnDeviceStt.pcm16LeToFloatArray(pcm)
+        assertEquals(3, floats.size)
+        assertEquals(0f, floats[0], 0.001f)
+        assertEquals(0.5f, floats[1], 0.001f)
+        assertEquals(-0.5f, floats[2], 0.001f)
     }
 
     private suspend fun awaitCondition(

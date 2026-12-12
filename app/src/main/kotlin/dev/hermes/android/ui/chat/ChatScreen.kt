@@ -10,6 +10,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -91,6 +98,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,6 +140,7 @@ import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptRequest
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.AudioWaveformBar
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
@@ -145,6 +154,7 @@ import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.InkMuted
 import dev.hermes.android.ui.theme.InkPrimary
 import dev.hermes.android.ui.theme.InkSecondary
+import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MidnightBg
 import dev.hermes.android.ui.theme.MidnightHairline
 import dev.hermes.android.ui.theme.MidnightHairlineStrong
@@ -158,6 +168,8 @@ import dev.hermes.android.ui.theme.MintSoft
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.UserBubble
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -311,10 +323,10 @@ fun ChatScreen(
     val statusText = when {
         session.pendingApproval != null || session.pendingClarify != null || session.pendingSensitivePrompt != null ->
             "Needs your OK"
-        !session.activeToolLabel.isNullOrBlank() -> session.activeToolLabel!!
-        effectiveMood == BuddyMood.THINKING -> "Thinking"
-        effectiveMood == BuddyMood.USING_TOOL -> "Using a tool"
-        effectiveMood == BuddyMood.SPEAKING -> "Replying"
+        effectiveMood == BuddyMood.THINKING ||
+            effectiveMood == BuddyMood.USING_TOOL ||
+            !session.activeToolLabel.isNullOrBlank() -> "Thinking…"
+        effectiveMood == BuddyMood.SPEAKING -> "Replying…"
         session.kind == HomeItemKind.GROUP && session.groupMembers.isNotEmpty() ->
             session.groupMembers.joinToString(", ") { it.displayName }
         else -> session.subtitle.ifBlank { "Ready" }
@@ -699,40 +711,44 @@ fun ChatScreen(
                                 .clip(RoundedCornerShape(MintShapes.xl))
                                 .background(MidnightSurface)
                                 .border(1.dp, MintPrimary, RoundedCornerShape(MintShapes.xl))
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                                 .testTag("dictation_status_bar"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            val mins = dictationSeconds / 60
+                            val secs = dictationSeconds % 60
+                            val timerLabel = String.format("%d:%02d", mins, secs)
                             if (isTranscribing) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
                                     color = MintPrimary,
                                 )
+                                Text(
+                                    text = "Transcribing…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             } else {
-                                Box(
+                                AudioWaveformBar(
+                                    amplitudes = voiceState.amplitudeBars,
+                                    barCount = 24,
+                                    height = 26.dp,
+                                    isActive = true,
                                     modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(MintPrimary),
+                                        .weight(1f)
+                                        .testTag("dictation_waveform"),
+                                )
+                                Text(
+                                    text = timerLabel,
+                                    style = HermesMonoStyle,
+                                    color = InkSecondary,
+                                    maxLines = 1,
                                 )
                             }
-                            val livePartial = voiceState.partialTranscript.trim()
-                            val mins = dictationSeconds / 60
-                            val secs = dictationSeconds % 60
-                            val timerLabel = String.format("%d:%02d", mins, secs)
-                            Text(
-                                text = when {
-                                    isTranscribing -> "Transcribing…"
-                                    livePartial.isNotEmpty() -> livePartial
-                                    else -> "Listening · $timerLabel"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (livePartial.isNotEmpty()) InkPrimary else InkSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
 
                         Box(
@@ -1002,6 +1018,49 @@ fun ChatScreen(
                     speakerAvatarDataUrl = speakerAvatarDataUrl,
                     speakerAnimationSeed = speakerSeed,
                 )
+            }
+
+            val lastMsg = session.messages.lastOrNull()
+            val showStandaloneThinking = session.isStreaming &&
+                session.pendingApproval == null &&
+                session.pendingClarify == null &&
+                (lastMsg == null || lastMsg.author != MessageAuthor.AGENT)
+            if (showStandaloneThinking) {
+                item(key = "streaming-thinking") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("streaming_thinking_indicator"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AgentAvatar(
+                                mood = BuddyMood.THINKING,
+                                size = 28.dp,
+                                accentColor = agentAccent,
+                                avatarDataUrl = activeAgent?.avatarDataUrl,
+                                buddyShape = activeAgentShape,
+                                animationSeed = activeAgent?.id ?: session.agentProfileId,
+                            )
+                            Text(
+                                text = session.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = InkSecondary,
+                            )
+                        }
+                        CuteThinkingPill(
+                            label = "Thinking",
+                            accentColor = agentAccent,
+                            isAnimating = true,
+                            hasDetails = false,
+                            expanded = false,
+                            onClick = null,
+                        )
+                    }
+                }
             }
 
             session.pendingApproval?.let { approval ->
@@ -1591,16 +1650,17 @@ private fun ChatMessageRow(
                 }
             }
 
-            if (!message.thinkingText.isNullOrBlank()) {
-                CollapsibleStepRow(
-                    title = "Thought",
-                    subtitle = "Tap to inspect",
-                    body = message.thinkingText!!,
+            val hasThinking = !message.thinkingText.isNullOrBlank()
+            val hasTools = message.toolSteps.isNotEmpty()
+            val isActivelyWorking = message.isStreaming || message.toolSteps.any { it.isRunning }
+            if (hasThinking || hasTools || (message.isStreaming && message.text.isBlank())) {
+                AgentActivityDropdown(
+                    messageId = message.id,
+                    thinkingText = message.thinkingText,
+                    toolSteps = message.toolSteps,
+                    isActive = isActivelyWorking,
+                    accentColor = speakerColor,
                 )
-            }
-
-            message.toolSteps.forEach { step ->
-                ToolStepCollapsible(step = step)
             }
 
             if (message.attachments.isNotEmpty()) {
@@ -1658,6 +1718,174 @@ private fun MessageAttachmentsView(attachments: List<ChatAttachment>) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AgentActivityDropdown(
+    messageId: String,
+    thinkingText: String?,
+    toolSteps: List<ToolStep>,
+    isActive: Boolean,
+    accentColor: Color,
+) {
+    val hasThinking = !thinkingText.isNullOrBlank()
+    val hasDetails = hasThinking || toolSteps.isNotEmpty()
+    var expanded by rememberSaveable(messageId) { mutableStateOf(false) }
+
+    val label = when {
+        isActive -> "Thinking"
+        toolSteps.isNotEmpty() -> {
+            val count = toolSteps.size
+            if (count == 1) "1 step" else "$count steps"
+        }
+        hasThinking -> "Thought"
+        else -> "Thinking"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        CuteThinkingPill(
+            label = label,
+            accentColor = accentColor,
+            isAnimating = isActive,
+            hasDetails = hasDetails,
+            expanded = expanded,
+            onClick = if (hasDetails) {
+                { expanded = !expanded }
+            } else {
+                null
+            },
+        )
+
+        if (hasDetails) {
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(MintShapes.md))
+                        .background(MidnightSurface)
+                        .border(1.dp, MidnightHairline, RoundedCornerShape(MintShapes.md))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("agent_activity_details"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!thinkingText.isNullOrBlank()) {
+                        CollapsibleStepRow(
+                            title = "Thought",
+                            subtitle = "Tap to inspect",
+                            body = thinkingText,
+                        )
+                    }
+                    toolSteps.forEach { step ->
+                        ToolStepCollapsible(step = step)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CuteThinkingPill(
+    label: String,
+    accentColor: Color,
+    isAnimating: Boolean,
+    hasDetails: Boolean,
+    expanded: Boolean,
+    onClick: (() -> Unit)?,
+) {
+    val pillModifier = Modifier
+        .clip(CircleShape)
+        .background(MidnightSurface)
+        .border(1.dp, MidnightHairline, CircleShape)
+        .let { base ->
+            if (onClick != null) {
+                base
+                    .clickable(onClick = onClick)
+                    .testTag("agent_activity_toggle")
+            } else {
+                base
+            }
+        }
+        .padding(horizontal = 12.dp, vertical = 7.dp)
+
+    Row(
+        modifier = pillModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (isAnimating) {
+            BouncingThinkingDots(dotColor = accentColor)
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.7f)),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = InkSecondary,
+        )
+        if (hasDetails) {
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Hide details" else "Show details",
+                tint = InkMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BouncingThinkingDots(
+    dotColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    val phase = if (reducedMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "thinking-dots")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "thinking-dots-phase",
+        )
+        value
+    }
+
+    Row(
+        modifier = modifier.height(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        repeat(3) { index ->
+            val wave = if (reducedMotion) {
+                0.5f
+            } else {
+                ((sin(phase - index * 0.85f) + 1f) * 0.5f)
+            }
+            val liftDp = (-3.2f * wave).dp
+            val alpha = 0.45f + 0.55f * wave
+            Box(
+                modifier = Modifier
+                    .offset(y = liftDp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor.copy(alpha = alpha)),
+            )
         }
     }
 }

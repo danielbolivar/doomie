@@ -1,7 +1,22 @@
+import java.net.URI
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+// Auto-fetch official sherpa-onnx static Android AAR (for on-device NVIDIA Parakeet TDT v3 STT)
+val sherpaOnnxVersion = "2.0.4"
+val sherpaOnnxAar = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaOnnxVersion.aar").asFile
+if (!sherpaOnnxAar.exists() || sherpaOnnxAar.length() < 10_000_000L) {
+    sherpaOnnxAar.parentFile.mkdirs()
+    val tmpFile = File(sherpaOnnxAar.parentFile, "${sherpaOnnxAar.name}.tmp")
+    val url = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/sherpa-onnx-static-link-onnxruntime-$sherpaOnnxVersion.aar").toURL()
+    url.openStream().use { input ->
+        tmpFile.outputStream().use { output -> input.copyTo(output) }
+    }
+    tmpFile.renameTo(sherpaOnnxAar)
 }
 
 android {
@@ -21,6 +36,10 @@ android {
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
@@ -117,6 +136,9 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
+
+    // On-device NVIDIA Parakeet TDT v3 INT8 Speech-to-Text (sherpa-onnx static runtime)
+    implementation(files(sherpaOnnxAar))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

@@ -51,10 +51,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,8 +83,10 @@ import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.ui.chat.ApprovalCard
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.AudioWaveformBar
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.theme.AmberApproval
 import dev.hermes.android.ui.theme.InkMuted
@@ -107,6 +112,8 @@ fun VoiceScreen(
     voiceState: VoiceEngineState = VoiceEngineState(),
     isVoiceMuted: Boolean = false,
     isLiveSttPreferred: Boolean = true,
+    sttEngineMode: SttEngineMode = SttEngineMode.SERVER_HERMES,
+    isParakeetReady: Boolean = false,
     activeSession: ChatSession? = null,
     onWarmUp: (String) -> Unit = {},
     onRelease: () -> Unit = {},
@@ -245,8 +252,13 @@ fun VoiceScreen(
                     )
                 }
 
-                // Live vs Batch STT indicator badge
-                val sttText = if (isLiveSttPreferred && !voiceState.isBatchFallback) "Live STT" else "Batch STT"
+                // STT engine badge (On-device Parakeet vs Server STT)
+                val usingLocalParakeet = sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET && isParakeetReady
+                val sttText = when {
+                    usingLocalParakeet -> "Parakeet"
+                    isLiveSttPreferred && !voiceState.isBatchFallback -> "Server"
+                    else -> "Server"
+                }
                 Text(
                     text = sttText,
                     style = MaterialTheme.typography.labelMedium,
@@ -318,34 +330,46 @@ fun VoiceScreen(
                     )
                 }
 
+                var listeningSeconds by remember { mutableIntStateOf(0) }
+                LaunchedEffect(voiceState.phase) {
+                    if (voiceState.phase == VoicePhase.LISTENING) {
+                        listeningSeconds = 0
+                        while (true) {
+                            delay(1_000L)
+                            listeningSeconds += 1
+                        }
+                    } else {
+                        listeningSeconds = 0
+                    }
+                }
+
                 when {
-                    voiceState.phase == VoicePhase.LISTENING && (!isLiveSttPreferred || voiceState.isBatchFallback) && voiceState.partialTranscript.isBlank() -> {
-                        BatchLevelBars(level = voiceState.micRms)
+                    voiceState.phase == VoicePhase.LISTENING -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .testTag("voice_waveform_stage"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AudioWaveformBar(
+                                amplitudes = voiceState.amplitudeBars,
+                                barCount = 32,
+                                height = 46.dp,
+                                isActive = true,
+                            )
+                            Text(
+                                text = "%d:%02d".format(listeningSeconds / 60, listeningSeconds % 60),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = InkMuted,
+                            )
+                        }
                     }
 
                     voiceState.phase == VoicePhase.TRANSCRIBING -> {
                         Text(
                             text = "Transcribing…",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                            color = InkMuted,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-
-                    voiceState.phase == VoicePhase.LISTENING && voiceState.partialTranscript.isNotBlank() -> {
-                        Text(
-                            text = voiceState.partialTranscript,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                            color = InkMuted,
-                            textAlign = TextAlign.Center,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    voiceState.phase == VoicePhase.LISTENING -> {
-                        Text(
-                            text = "I'm listening…",
                             style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
                             color = InkMuted,
                             textAlign = TextAlign.Center,
@@ -711,27 +735,6 @@ fun VoiceScreen(
                     },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun BatchLevelBars(level: Float) {
-    val multipliers = listOf(0.55f, 0.85f, 1.0f, 0.72f, 0.95f, 0.65f, 0.5f)
-    Row(
-        modifier = Modifier.height(56.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        multipliers.forEach { m ->
-            val h = (12.dp + 40.dp * (level.coerceIn(0.08f, 1f) * m))
-            Box(
-                modifier = Modifier
-                    .width(7.dp)
-                    .height(h)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(MintPrimary),
-            )
         }
     }
 }

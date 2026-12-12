@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.DeepLinkTarget
+import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.data.HermesRepository
@@ -479,6 +480,8 @@ fun HermesApp(
                             voiceState = state.voiceState,
                             isVoiceMuted = state.isVoiceMuted,
                             isLiveSttPreferred = state.isLiveSttPreferred,
+                            sttEngineMode = state.settings.sttEngineMode,
+                            isParakeetReady = state.parakeetModelState is ParakeetModelState.Ready,
                             activeSession = activeVoiceSession,
                             onWarmUp = repository::warmUpVoice,
                             onRelease = repository::releaseVoice,
@@ -535,6 +538,11 @@ fun HermesApp(
                             },
                             onSavePushRelayAndEnable = repository::savePushRelayAndEnable,
                             onSetCapabilityEnabled = repository::setCapabilityEnabled,
+                            parakeetModelState = state.parakeetModelState,
+                            onSetSttEngineMode = repository::setSttEngineMode,
+                            onDownloadParakeetModel = repository::downloadParakeetModel,
+                            onCancelParakeetDownload = repository::cancelParakeetDownload,
+                            onDeleteParakeetModel = repository::deleteParakeetModel,
                             onCheckUpdates = { repository.checkForUpdates(force = true) },
                             onOpenUpdateSheet = { showUpdateSheet = true },
                         )

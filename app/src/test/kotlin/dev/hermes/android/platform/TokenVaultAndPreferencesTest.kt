@@ -166,6 +166,7 @@ class TokenVaultAndPreferencesTest {
         store.saveLastUpdateCheckAt(1_765_500_000_000L)
         store.savePushRelayUrl("https://ntfy.sh/doomie")
         store.togglePin("agent:spark")
+        store.setSttEngineMode(dev.hermes.android.core.model.SttEngineMode.ON_DEVICE_PARAKEET)
 
         val rawAfterEdit = dataStore.data.first()
         assertNull(rawAfterEdit[legacyBearerKey])
@@ -181,5 +182,6 @@ class TokenVaultAndPreferencesTest {
         assertEquals(1_765_500_000_000L, updated.lastUpdateCheckAtMillis)
         assertEquals("https://ntfy.sh/doomie", updated.pushRelayUrl)
         assertEquals(setOf("agent:spark"), updated.pinnedKeys)
+        assertEquals(dev.hermes.android.core.model.SttEngineMode.ON_DEVICE_PARAKEET, updated.sttEngineMode)
     }
 }

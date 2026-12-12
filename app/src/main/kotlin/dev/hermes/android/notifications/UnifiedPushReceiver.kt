@@ -248,11 +248,14 @@ class NotificationHandler(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val formattedTitle = NotificationTextFormatter.formatTitle(parsed.title)
+        val formattedBody = NotificationTextFormatter.formatBody(parsed.body)
+
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_tile_talk)
-            .setContentTitle(parsed.title)
-            .setContentText(parsed.body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(parsed.body))
+            .setContentTitle(formattedTitle)
+            .setContentText(formattedBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(formattedBody))
             .setAutoCancel(true)
             .setContentIntent(contentPending)
 

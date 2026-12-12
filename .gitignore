@@ -22,3 +22,4 @@ captures/
 .cxx/
 .kotlin/
 *.hprof
+app/libs/*.aar

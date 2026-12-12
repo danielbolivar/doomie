@@ -57,3 +57,9 @@
 -dontwarn org.unifiedpush.android.**
 -keep class coil3.** { *; }
 -dontwarn coil3.**
+
+# ==========================================
+# Sherpa-ONNX (On-device Parakeet TDT STT)
+# ==========================================
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**

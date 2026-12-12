@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.PhoneCapabilityKind
+import dev.hermes.android.core.model.SttEngineMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -34,6 +35,7 @@ data class StoredSettings(
     val enabledCapabilities: Set<PhoneCapabilityKind> = emptySet(),
     val pushRelayUrl: String = "",
     val agentBuddyShapes: Map<String, BuddyShape> = emptyMap(),
+    val sttEngineMode: SttEngineMode = SttEngineMode.SERVER_HERMES,
 )
 
 class PreferencesStore(
@@ -53,6 +55,7 @@ class PreferencesStore(
         val ENABLED_CAPABILITIES = stringSetPreferencesKey("enabled_capabilities")
         val PUSH_RELAY_URL = stringPreferencesKey("push_relay_url")
         val AGENT_BUDDY_SHAPES = stringSetPreferencesKey("agent_buddy_shapes")
+        val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -80,6 +83,10 @@ class PreferencesStore(
             }
             .toMap()
 
+        val parsedSttEngineMode = prefs[Keys.STT_ENGINE_MODE]
+            ?.let { raw -> SttEngineMode.entries.firstOrNull { it.name == raw } }
+            ?: SttEngineMode.SERVER_HERMES
+
         StoredSettings(
             serverUrl = prefs[Keys.SERVER_URL]?.trim().orEmpty(),
             authMode = parsedAuthMode,
@@ -92,6 +99,7 @@ class PreferencesStore(
             enabledCapabilities = parsedCapabilities,
             pushRelayUrl = prefs[Keys.PUSH_RELAY_URL].orEmpty(),
             agentBuddyShapes = parsedBuddyShapes,
+            sttEngineMode = parsedSttEngineMode,
         )
     }
 
@@ -206,6 +214,13 @@ class PreferencesStore(
                 .toMutableSet()
             updated.add("$cleanId=${shape.wireValue}")
             prefs[Keys.AGENT_BUDDY_SHAPES] = updated
+        }
+    }
+
+    suspend fun setSttEngineMode(mode: SttEngineMode) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.STT_ENGINE_MODE] = mode.name
         }
     }
 

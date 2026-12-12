@@ -356,7 +356,7 @@ class HermesHttpClient(
                 }
                 setBody(
                     buildJsonObject {
-                        put("audio", dataUrl)
+                        put("data_url", dataUrl)
                         put("mime_type", mimeType)
                     },
                 )

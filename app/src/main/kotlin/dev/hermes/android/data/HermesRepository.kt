@@ -7,6 +7,8 @@ import dev.hermes.android.BuildConfig
 import dev.hermes.android.audio.AndroidAudioInputSource
 import dev.hermes.android.audio.AndroidAudioOutputSink
 import dev.hermes.android.audio.GatewayVoiceStreamTransport
+import dev.hermes.android.audio.ParakeetModelState
+import dev.hermes.android.audio.ParakeetOnDeviceStt
 import dev.hermes.android.audio.VoiceEngineState
 import dev.hermes.android.audio.VoicePhase
 import dev.hermes.android.audio.VoiceStreamEngine
@@ -34,6 +36,7 @@ import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.core.model.RiskLevel
+import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.protocol.AuthProviderDto
 import dev.hermes.android.core.protocol.HermesGatewayClient
@@ -223,6 +226,7 @@ data class AppUiState(
     val projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
     val sessions: Map<String, ChatSession> = emptyMap(),
     val voiceState: VoiceEngineState = VoiceEngineState(),
+    val parakeetModelState: ParakeetModelState = ParakeetModelState.NotDownloaded,
     val isVoiceMuted: Boolean = false,
     val isLiveSttPreferred: Boolean = true,
     val activeVoiceAgentId: String? = null,
@@ -345,6 +349,7 @@ class HermesRepository(
     pkceAuthManager: PkceAuthManager? = null,
     gateway: HermesGatewayClient? = null,
     voiceEngine: VoiceStreamEngine? = null,
+    parakeetStt: ParakeetOnDeviceStt? = null,
     capabilitiesBridge: PhoneCapabilitiesBridge? = null,
     private val updater: GitHubReleaseUpdater = GitHubReleaseUpdater(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -369,6 +374,11 @@ class HermesRepository(
         tokenProvider = VaultTokenProvider(tokenVault) { this.pkceAuthManager },
     )
 
+    private val parakeetStt: ParakeetOnDeviceStt = parakeetStt ?: ParakeetOnDeviceStt(
+        context = context,
+        ioDispatcher = ioDispatcher,
+    )
+
     private val voiceEngine: VoiceStreamEngine = voiceEngine ?: VoiceStreamEngine(
         audioInput = AndroidAudioInputSource(),
         audioOutput = AndroidAudioOutputSink(context),
@@ -377,6 +387,8 @@ class HermesRepository(
             gatewayClient = this.gateway,
             tokenProvider = VaultTokenProvider(tokenVault) { this.pkceAuthManager },
         ),
+        ioDispatcher = ioDispatcher,
+        onDeviceTranscriber = this.parakeetStt::transcribePcm16,
     )
 
     private val capabilitiesBridge: PhoneCapabilitiesBridge = capabilitiesBridge ?: PhoneCapabilitiesBridge(
@@ -446,6 +458,11 @@ class HermesRepository(
         scope.launch {
             this@HermesRepository.voiceEngine.state.collect { vState ->
                 _state.update { it.copy(voiceState = vState) }
+            }
+        }
+        scope.launch {
+            this@HermesRepository.parakeetStt.modelState.collect { pState ->
+                _state.update { it.copy(parakeetModelState = pState) }
             }
         }
 
@@ -1888,12 +1905,34 @@ class HermesRepository(
         voiceEngine.cancelTranscription()
     }
 
+    private fun resolveOnDeviceSttUsage(requireServerFallback: Boolean): Boolean? {
+        val st = _state.value
+        val wantsOnDevice = st.settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET
+        if (wantsOnDevice) {
+            if (parakeetStt.isModelReady()) {
+                return true
+            }
+            if (st.settings.serverUrl.isNotBlank()) {
+                showToast("Parakeet model not downloaded yet — using Hermes server")
+                return false
+            }
+            showToast("Download Parakeet in Settings or connect a Hermes server")
+            return null
+        }
+        if (requireServerFallback && st.settings.serverUrl.isBlank()) {
+            showToast("Connect a Hermes server before starting voice")
+            return null
+        }
+        return false
+    }
+
     fun startVoiceListening(agentId: String) {
         val serverUrl = _state.value.settings.serverUrl
         if (serverUrl.isBlank()) {
             showToast("Connect a Hermes server before starting voice")
             return
         }
+        val useOnDevice = resolveOnDeviceSttUsage(requireServerFallback = true) ?: return
         _state.update { it.copy(activeVoiceAgentId = agentId) }
         scope.launch(ioDispatcher) {
             val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
@@ -1902,6 +1941,7 @@ class HermesRepository(
                 profile = agentId,
                 bearerToken = token,
                 forceBatchMode = !_state.value.isLiveSttPreferred,
+                useOnDeviceStt = useOnDevice,
             )
         }
     }
@@ -1929,16 +1969,17 @@ class HermesRepository(
 
                 val session = openAgentSession(agentId)
                 val key = PinnedEntry.keyFor(HomeItemKind.AGENT, agentId)
+                val subscribedSession = runCatching { ensureSubscribedSession(key, session) }.getOrDefault(session)
                 val serverUrl = _state.value.settings.serverUrl
                 val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
 
                 if (!_state.value.isVoiceMuted && serverUrl.isNotBlank()) {
-                    activeVoiceSpeakSessionId = session.id
+                    activeVoiceSpeakSessionId = subscribedSession.id
                     runCatching {
                         voiceEngine.startSpeakingSession(
                             baseUrl = serverUrl,
                             profile = agentId,
-                            sessionId = session.id,
+                            sessionId = subscribedSession.id,
                             bearerToken = token,
                         )
                     }.onFailure { speakErr ->
@@ -1967,11 +2008,8 @@ class HermesRepository(
     }
 
     fun startChatDictation(agentId: String) {
+        val useOnDevice = resolveOnDeviceSttUsage(requireServerFallback = true) ?: return
         val serverUrl = _state.value.settings.serverUrl
-        if (serverUrl.isBlank()) {
-            showToast("Connect a Hermes server before dictating")
-            return
-        }
         scope.launch(ioDispatcher) {
             val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
             voiceEngine.startListening(
@@ -1979,7 +2017,35 @@ class HermesRepository(
                 profile = agentId.ifBlank { "default" },
                 bearerToken = token,
                 forceBatchMode = !_state.value.isLiveSttPreferred,
+                useOnDeviceStt = useOnDevice,
             )
+        }
+    }
+
+    fun setSttEngineMode(mode: SttEngineMode) {
+        scope.launch(ioDispatcher) {
+            prefs.setSttEngineMode(mode)
+            if (mode == SttEngineMode.ON_DEVICE_PARAKEET && !parakeetStt.isModelReady()) {
+                val state = parakeetStt.modelState.value
+                if (state !is ParakeetModelState.Downloading) {
+                    showToast("Download the Parakeet model below to transcribe on your phone")
+                }
+            }
+        }
+    }
+
+    fun downloadParakeetModel() {
+        parakeetStt.startDownload()
+    }
+
+    fun cancelParakeetDownload() {
+        parakeetStt.cancelDownload()
+    }
+
+    fun deleteParakeetModel() {
+        scope.launch(ioDispatcher) {
+            parakeetStt.deleteModel()
+            showToast("Parakeet on-device model removed")
         }
     }
 
@@ -3248,6 +3314,7 @@ class HermesRepository(
         stopLanDiscovery()
         stagedAttachmentBytes.clear()
         voiceEngine.release()
+        parakeetStt.release()
         gateway.close()
         httpClient.close()
         updater.close()

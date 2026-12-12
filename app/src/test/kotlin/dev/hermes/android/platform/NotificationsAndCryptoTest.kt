@@ -4,7 +4,11 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.graphics.Typeface
 import android.os.Build
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.AuthMode
@@ -19,6 +23,8 @@ import dev.hermes.android.notifications.NotificationActionReceiver
 import dev.hermes.android.notifications.NotificationApprovalDispatcher
 import dev.hermes.android.notifications.NotificationChannels
 import dev.hermes.android.notifications.NotificationHandler
+import dev.hermes.android.notifications.NotificationTextFormatter
+import dev.hermes.android.notifications.ParsedPushNotification
 import dev.hermes.android.security.ConnectorKeyBundle
 import dev.hermes.android.security.InMemoryTokenVault
 import kotlinx.coroutines.flow.first
@@ -279,5 +285,54 @@ class NotificationsAndCryptoTest {
         assertEquals("room-1", retriedPayload?.roomId)
         assertEquals("spark", retriedPayload?.memberId)
         assertEquals(4L, retriedPayload?.executionGeneration)
+    }
+
+    @Test
+    fun `NotificationTextFormatter renders real bold italic code spans and strips raw markdown`() {
+        val context = RuntimeEnvironment.getApplication()
+        val raw = """
+            ## Summary
+            Your **deploy** is *almost* done with `v0.2.4` — see [Release](https://example.com).
+            - **Item one**
+        """.trimIndent()
+
+        val formatted = NotificationTextFormatter.formatBody(raw)
+        val plain = formatted.toString()
+
+        assertFalse(plain.contains("**"))
+        assertFalse(plain.contains("`"))
+        assertFalse(plain.contains("##"))
+        assertFalse(plain.contains("https://example.com"))
+        assertTrue(plain.contains("Summary"))
+        assertTrue(plain.contains("Your deploy is almost done with v0.2.4 — see Release."))
+        assertTrue(plain.contains("• Item one"))
+
+        val spanned = formatted as Spanned
+        val boldSpans = spanned.getSpans(0, spanned.length, StyleSpan::class.java)
+            .filter { it.style == Typeface.BOLD }
+        val italicSpans = spanned.getSpans(0, spanned.length, StyleSpan::class.java)
+            .filter { it.style == Typeface.ITALIC }
+        val monoSpans = spanned.getSpans(0, spanned.length, TypefaceSpan::class.java)
+            .filter { it.family == "monospace" }
+
+        assertTrue(boldSpans.isNotEmpty())
+        assertTrue(italicSpans.isNotEmpty())
+        assertTrue(monoSpans.isNotEmpty())
+
+        val handler = NotificationHandler(context)
+        val notification = handler.buildNotification(
+            ParsedPushNotification(
+                type = "reply",
+                title = "**Chief of Staff**",
+                body = "Check **this** update now",
+                sessionId = "sess-fmt-1",
+                agentId = "chief",
+            ),
+        )
+        val extrasTitle = notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val extrasText = notification.extras.getCharSequence(Notification.EXTRA_TEXT)
+        assertEquals("Chief of Staff", extrasTitle)
+        assertEquals("Check this update now", extrasText?.toString())
+        assertTrue(extrasText is Spanned)
     }
 }

@@ -39,9 +39,12 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
@@ -51,6 +54,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -74,9 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.hermes.android.BuildConfig
+import dev.hermes.android.audio.ParakeetModelState
+import dev.hermes.android.audio.ParakeetOnDeviceStt
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.PhoneCapabilityKind
+import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.ui.components.AgentAvatar
@@ -116,6 +123,11 @@ fun SettingsConnectScreen(
     hasUnifiedPushDistributor: Boolean = false,
     onSavePushRelayAndEnable: (String) -> Unit = {},
     onSetCapabilityEnabled: (PhoneCapabilityKind, Boolean) -> Unit,
+    parakeetModelState: ParakeetModelState = ParakeetModelState.NotDownloaded,
+    onSetSttEngineMode: (SttEngineMode) -> Unit = {},
+    onDownloadParakeetModel: () -> Unit = {},
+    onCancelParakeetDownload: () -> Unit = {},
+    onDeleteParakeetModel: () -> Unit = {},
     onCheckUpdates: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
 ) {
@@ -396,6 +408,179 @@ fun SettingsConnectScreen(
                         ),
                     ) {
                         Text("Disconnect", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+
+            // 3. Speech to text (On-device Parakeet vs Hermes Server)
+            SettingsCard(title = "Speech to text") {
+                Text(
+                    text = "Choose where your voice messages are transcribed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SttModePill(
+                        label = "Hermes server",
+                        icon = Icons.Rounded.Dns,
+                        selected = settings.sttEngineMode == SttEngineMode.SERVER_HERMES,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("stt_mode_server"),
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onSetSttEngineMode(SttEngineMode.SERVER_HERMES)
+                        },
+                    )
+                    SttModePill(
+                        label = "This phone",
+                        icon = Icons.Rounded.PhoneAndroid,
+                        selected = settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("stt_mode_phone"),
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onSetSttEngineMode(SttEngineMode.ON_DEVICE_PARAKEET)
+                        },
+                    )
+                }
+
+                if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET ||
+                    parakeetModelState !is ParakeetModelState.NotDownloaded
+                ) {
+                    HorizontalDivider(color = MidnightHairline, thickness = 1.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = MintPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Parakeet v3 (on-device)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = InkPrimary,
+                                )
+                                val subtitle = when (parakeetModelState) {
+                                    ParakeetModelState.NotDownloaded ->
+                                        "Spanish & English · ~${ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB} MB offline download"
+                                    is ParakeetModelState.Downloading -> {
+                                        val pct = (parakeetModelState.progress * 100).toInt().coerceIn(0, 100)
+                                        "Downloading… $pct% (${parakeetModelState.downloadedMb} / ${parakeetModelState.totalMb} MB)"
+                                    }
+                                    ParakeetModelState.Ready ->
+                                        "Ready · Transcribes privately on your phone"
+                                    is ParakeetModelState.Error ->
+                                        parakeetModelState.message
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (parakeetModelState is ParakeetModelState.Error) AmberApproval else InkMuted,
+                                )
+                            }
+                        }
+
+                        when (parakeetModelState) {
+                            ParakeetModelState.NotDownloaded,
+                            is ParakeetModelState.Error,
+                            -> {
+                                Button(
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        onDownloadParakeetModel()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("parakeet_download_button"),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MintPrimary,
+                                        contentColor = MintOnPrimary,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (parakeetModelState is ParakeetModelState.Error) {
+                                            "Retry download"
+                                        } else {
+                                            "Download Parakeet model"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+
+                            is ParakeetModelState.Downloading -> {
+                                LinearProgressIndicator(
+                                    progress = { parakeetModelState.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                    color = MintPrimary,
+                                    trackColor = MidnightSurfaceElevated,
+                                )
+                                Button(
+                                    onClick = {
+                                        MintHaptics.reject(view)
+                                        onCancelParakeetDownload()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MidnightSurfaceElevated,
+                                        contentColor = InkPrimary,
+                                    ),
+                                ) {
+                                    Text("Cancel download", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+
+                            ParakeetModelState.Ready -> {
+                                Button(
+                                    onClick = {
+                                        MintHaptics.reject(view)
+                                        onDeleteParakeetModel()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("parakeet_delete_button"),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MidnightSurfaceElevated,
+                                        contentColor = InkSecondary,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Remove downloaded model", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -688,6 +873,46 @@ private fun CapabilityRow(
                 uncheckedBorderColor = MidnightHairlineStrong,
             ),
             modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
+@Composable
+private fun SttModePill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(MintShapes.md))
+            .background(if (selected) MintSoft else MidnightSurfaceElevated)
+            .border(
+                width = 1.dp,
+                color = if (selected) MintPrimary else MidnightHairline,
+                shape = RoundedCornerShape(MintShapes.md),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) MintPrimary else InkSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) MintPrimary else InkPrimary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

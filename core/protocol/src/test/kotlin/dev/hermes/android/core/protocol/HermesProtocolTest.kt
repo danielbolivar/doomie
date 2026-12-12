@@ -397,7 +397,12 @@ class HermesProtocolTest {
                 )
                 "/api/audio/stt-lease" -> respond("""{"ok":true,"lease":"android-voice","active":true}""", HttpStatusCode.OK, headers)
                 "/api/audio/tts-lease" -> respond("""{"ok":true,"lease":"android-voice","active":true}""", HttpStatusCode.OK, headers)
-                "/api/audio/transcribe" -> respond("""{"transcript":"hello doomie","provider":"parakeet"}""", HttpStatusCode.OK, headers)
+                "/api/audio/transcribe" -> {
+                    val bodyText = (request.body as io.ktor.http.content.TextContent).text
+                    assertTrue(bodyText.contains("\"data_url\""))
+                    assertFalse(bodyText.contains("\"audio\""))
+                    respond("""{"transcript":"hello doomie","provider":"parakeet"}""", HttpStatusCode.OK, headers)
+                }
                 "/api/audio/speak" -> respond("""{"data_url":"data:audio/wav;base64,UklGRg==","mime_type":"audio/wav"}""", HttpStatusCode.OK, headers)
                 "/api/chat/file-upload" -> respond("""{"ok":true,"path":"/staged/report.pdf","size":512,"staged_upload":"up_1"}""", HttpStatusCode.OK, headers)
                 "/api/plugins/hermes-mobile-app-connector/setup" -> respond("""{"protocol_version":2,"profiles":["default","coder"],"plugin_version":"2.0.3"}""", HttpStatusCode.OK, headers)
