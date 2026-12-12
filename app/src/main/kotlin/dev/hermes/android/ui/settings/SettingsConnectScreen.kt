@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -444,6 +445,15 @@ fun SettingsConnectScreen(
                     }
 
                     AnimatedVisibility(visible = settings.privateNotificationsEnabled) {
+                        var customAgentsExpanded by rememberSaveable { mutableStateOf(false) }
+                        val enabledAgents = remember(agents, settings.notifiedAgentIds) {
+                            agents.filter { it.id in settings.notifiedAgentIds }
+                        }
+                        val customSummary = when {
+                            enabledAgents.isEmpty() -> "No agents selected"
+                            enabledAgents.size <= 2 -> enabledAgents.joinToString(", ") { it.displayName }
+                            else -> "${enabledAgents.take(2).joinToString(", ") { it.displayName }} +${enabledAgents.size - 2}"
+                        }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -457,6 +467,11 @@ fun SettingsConnectScreen(
                                 selected = settings.notificationScope,
                                 onSelect = { scope ->
                                     MintHaptics.tap(view)
+                                    if (scope == NotificationScope.CUSTOM && settings.notificationScope != NotificationScope.CUSTOM) {
+                                        customAgentsExpanded = true
+                                    } else if (scope != NotificationScope.CUSTOM) {
+                                        customAgentsExpanded = false
+                                    }
                                     onSetNotificationScope(scope)
                                 },
                             )
@@ -468,70 +483,153 @@ fun SettingsConnectScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(MintShapes.sm))
-                                        .background(colors.surfaceElevated)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                        .testTag("notif_custom_agent_list"),
+                                        .background(colors.surfaceElevated),
                                 ) {
-                                    agents.forEachIndexed { idx, agent ->
-                                        if (idx > 0) {
-                                            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                                    // Compact collapsible dropdown header
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                MintHaptics.tap(view)
+                                                customAgentsExpanded = !customAgentsExpanded
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 11.dp)
+                                            .testTag("notif_custom_agent_dropdown"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "Selected agents",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.ink,
+                                            )
+                                            Text(
+                                                text = customSummary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                        val allowed = agent.id in settings.notifiedAgentIds
-                                        val isDefault = agent.id == defaultAgentId
-                                        Row(
+                                        if (enabledAgents.isNotEmpty()) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                enabledAgents.take(3).forEach { agent ->
+                                                    AgentAvatar(
+                                                        mood = BuddyMood.IDLE,
+                                                        size = 20.dp,
+                                                        accentColor = Color(agent.accentHex),
+                                                        avatarDataUrl = agent.avatarDataUrl,
+                                                        buddyShape = agent.buddyShape,
+                                                        animationSeed = agent.id,
+                                                        showDisc = false,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "${enabledAgents.size}/${agents.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkSecondary,
+                                        )
+                                        Icon(
+                                            imageVector = if (customAgentsExpanded) {
+                                                Icons.Rounded.ExpandLess
+                                            } else {
+                                                Icons.Rounded.ExpandMore
+                                            },
+                                            contentDescription = if (customAgentsExpanded) "Collapse agents" else "Choose agents",
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
+                                    AnimatedVisibility(visible = customAgentsExpanded) {
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable {
-                                                    MintHaptics.tap(view)
-                                                    onToggleAgentNotification(agent.id)
-                                                }
-                                                .padding(vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                .padding(horizontal = 12.dp)
+                                                .padding(bottom = 6.dp)
+                                                .testTag("notif_custom_agent_list"),
                                         ) {
-                                            AgentAvatar(
-                                                mood = BuddyMood.IDLE,
-                                                size = 28.dp,
-                                                accentColor = Color(agent.accentHex),
-                                                avatarDataUrl = agent.avatarDataUrl,
-                                                buddyShape = agent.buddyShape,
-                                                animationSeed = agent.id,
-                                                showDisc = false,
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
+                                            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                                            agents.forEachIndexed { idx, agent ->
+                                                if (idx > 0) {
+                                                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                                                }
+                                                val allowed = agent.id in settings.notifiedAgentIds
+                                                val isDefault = agent.id == defaultAgentId
                                                 Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            MintHaptics.tap(view)
+                                                            onToggleAgentNotification(agent.id)
+                                                        }
+                                                        .padding(vertical = 8.dp)
+                                                        .testTag("notif_agent_switch_${agent.id}"),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
-                                                    Text(
-                                                        text = agent.displayName,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = if (allowed) colors.ink else colors.inkMuted,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
+                                                    AgentAvatar(
+                                                        mood = BuddyMood.IDLE,
+                                                        size = 24.dp,
+                                                        accentColor = Color(agent.accentHex),
+                                                        avatarDataUrl = agent.avatarDataUrl,
+                                                        buddyShape = agent.buddyShape,
+                                                        animationSeed = agent.id,
+                                                        showDisc = false,
                                                     )
-                                                    if (isDefault) {
+                                                    Row(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
                                                         Text(
-                                                            text = "Default",
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                                            color = colors.inkMuted,
-                                                            modifier = Modifier
-                                                                .clip(CircleShape)
-                                                                .background(colors.surface3)
-                                                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                            text = agent.displayName,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = if (allowed) colors.ink else colors.inkMuted,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
                                                         )
+                                                        if (isDefault) {
+                                                            Text(
+                                                                text = "Default",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                                                color = colors.inkMuted,
+                                                                modifier = Modifier
+                                                                    .clip(CircleShape)
+                                                                    .background(colors.surface3)
+                                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (allowed) colors.primary else colors.surface3,
+                                                            ),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        if (allowed) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = "Enabled",
+                                                                tint = colors.onPrimary,
+                                                                modifier = Modifier.size(14.dp),
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
-                                            Switch(
-                                                checked = allowed,
-                                                onCheckedChange = {
-                                                    MintHaptics.tap(view)
-                                                    onToggleAgentNotification(agent.id)
-                                                },
-                                                colors = tintaSwitchColors(),
-                                                modifier = Modifier.testTag("notif_agent_switch_${agent.id}"),
-                                            )
                                         }
                                     }
                                 }

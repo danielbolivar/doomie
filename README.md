@@ -17,20 +17,6 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
-<br>
-
-<p align="center">
-  <img src="assets/screenshots/home-dark.png" width="23%" alt="Home — Dark Tinta" />
-  &nbsp;
-  <img src="assets/screenshots/chat-voice.png" width="23%" alt="Chat & Voice Notes" />
-  &nbsp;
-  <img src="assets/screenshots/approvals-light.png" width="23%" alt="Approvals — Light Tinta" />
-  &nbsp;
-  <img src="assets/screenshots/onboarding.png" width="23%" alt="3-Step Onboarding" />
-</p>
-
-<br>
-
 ## What is Doomie?
 
 Doomie connects directly to your own **Hermes** server over Wi-Fi or Tailscale so you can work with your AI agents from Android without relying on third-party messaging bridges or web wrappers.

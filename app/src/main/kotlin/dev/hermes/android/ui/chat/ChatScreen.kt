@@ -74,6 +74,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -93,6 +94,7 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -126,6 +128,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -272,23 +275,39 @@ fun ChatScreen(
     val clipboardManager = LocalClipboardManager.current
 
     var draft by remember(session.id) { mutableStateOf(initialDraft) }
+    val latestDraft by rememberUpdatedState(draft)
     val trackedMentions = remember(session.id) { mutableStateListOf<String>() }
 
-    // Zero-jump smart scroll: restore saved scroll position, or start flush at bottom for long chats
-    val initialTotalCount = session.messages.size +
+    // Debounced draft persistence so typing never triggers full AppUiState recomposition per keystroke
+    LaunchedEffect(session.id, draft) {
+        delay(320L)
+        onDraftChanged(draft)
+    }
+
+    val lastMessage = session.messages.lastOrNull()
+    val showStandaloneThinking = session.isStreaming &&
+        session.pendingApproval == null &&
+        session.pendingClarify == null &&
+        (lastMessage == null || lastMessage.author != MessageAuthor.AGENT)
+    val totalListItems = session.messages.size +
+        (if (showStandaloneThinking) 1 else 0) +
         (if (session.pendingApproval != null) 1 else 0) +
         (if (session.pendingClarify != null) 1 else 0)
+
+    // Restore where the user left off if they scrolled up; otherwise start flush at the very bottom
     val initialScrollIdx = remember(session.id) {
         when {
             savedScrollPosition != null ->
-                savedScrollPosition.first.coerceIn(0, (initialTotalCount - 1).coerceAtLeast(0))
-            session.pendingApproval != null || session.pendingClarify != null || initialTotalCount > 6 ->
-                (initialTotalCount - 1).coerceAtLeast(0)
-            else -> 0
+                savedScrollPosition.first.coerceIn(0, (totalListItems - 1).coerceAtLeast(0))
+            else -> (totalListItems - 1).coerceAtLeast(0)
         }
     }
     val initialScrollOffset = remember(session.id) {
-        if (savedScrollPosition != null) savedScrollPosition.second else 0
+        when {
+            savedScrollPosition != null -> savedScrollPosition.second.coerceAtLeast(0)
+            totalListItems > 0 && session.pendingClarify == null -> 100_000
+            else -> 0
+        }
     }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = initialScrollIdx,
@@ -302,38 +321,54 @@ fun ChatScreen(
     var isDictating by remember { mutableStateOf(false) }
     var isVoiceLocked by remember { mutableStateOf(true) }
     var dictationSeconds by remember { mutableIntStateOf(0) }
-    var actionPillMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var activeActionMessageId by remember(session.id) { mutableStateOf<String?>(null) }
     var quotedMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
     var fullscreenImageModel by remember { mutableStateOf<String?>(null) }
     var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
     var forceScrollNextUpdate by remember(session.id) { mutableStateOf(false) }
+    var initialPositioned by remember(session.id) { mutableStateOf(savedScrollPosition != null) }
 
-    val isNearBottom by remember {
-        derivedStateOf {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total <= 1) true
-            else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= total - 2
-            }
-        }
+    val isAtBottom by remember {
+        derivedStateOf { !listState.canScrollForward }
     }
 
-    LaunchedEffect(isNearBottom) {
-        if (isNearBottom) {
+    // Ensure first open without a saved position lands cleanly at the absolute bottom even for tall last messages
+    LaunchedEffect(session.id) {
+        if (savedScrollPosition == null && totalListItems > 0) {
+            val targetOffset = if (session.pendingClarify != null) 0 else 100_000
+            listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
+        }
+        initialPositioned = true
+    }
+
+    LaunchedEffect(isAtBottom) {
+        if (isAtBottom) {
             unreadWhileScrolledUp = 0
         }
     }
 
-    // Persist scroll position when scrolling settles & on leave
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress) {
-            onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+    // Persist exact reading position when scrolled up, or clear (-1) when at the bottom
+    LaunchedEffect(listState.isScrollInProgress, initialPositioned) {
+        if (initialPositioned && !listState.isScrollInProgress && listState.layoutInfo.totalItemsCount > 0) {
+            if (!listState.canScrollForward) {
+                onSaveScrollPosition(-1, 0)
+            } else {
+                onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            }
         }
     }
     DisposableEffect(session.id) {
         onDispose {
-            onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            if (latestDraft.isNotBlank()) {
+                onDraftChanged(latestDraft)
+            }
+            if (initialPositioned && listState.layoutInfo.totalItemsCount > 0) {
+                if (!listState.canScrollForward) {
+                    onSaveScrollPosition(-1, 0)
+                } else {
+                    onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                }
+            }
         }
     }
 
@@ -407,11 +442,11 @@ fun ChatScreen(
         }
     }
 
-    BackHandler(enabled = fullscreenImageModel != null || actionPillMessage != null) {
+    BackHandler(enabled = fullscreenImageModel != null || activeActionMessageId != null) {
         if (fullscreenImageModel != null) {
             fullscreenImageModel = null
         } else {
-            actionPillMessage = null
+            activeActionMessageId = null
         }
     }
 
@@ -459,21 +494,22 @@ fun ChatScreen(
         }
     }
 
-    var previousTotalItems by remember(session.id) { mutableIntStateOf(initialTotalCount) }
+    var previousTotalItems by remember(session.id) { mutableIntStateOf(totalListItems) }
+    val lastMsgStreamingLen = if (session.isStreaming) lastMessage?.text?.length ?: 0 else 0
     LaunchedEffect(
-        session.messages.size,
+        totalListItems,
+        lastMsgStreamingLen,
         session.pendingApproval?.requestId,
         session.pendingClarify?.requestId,
     ) {
-        val total = session.messages.size +
-            (if (session.pendingApproval != null) 1 else 0) +
-            (if (session.pendingClarify != null) 1 else 0)
-        val delta = total - previousTotalItems
-        previousTotalItems = total
-        if (total > 0 && (delta > 0 || forceScrollNextUpdate)) {
-            if (isNearBottom || forceScrollNextUpdate) {
+        val delta = totalListItems - previousTotalItems
+        val wasEmpty = previousTotalItems == 0
+        previousTotalItems = totalListItems
+        if (totalListItems > 0 && (delta > 0 || forceScrollNextUpdate || (session.isStreaming && isAtBottom))) {
+            if (isAtBottom || forceScrollNextUpdate || (wasEmpty && savedScrollPosition == null)) {
                 forceScrollNextUpdate = false
-                listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+                val targetOffset = if (session.pendingClarify != null) 0 else 100_000
+                listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
             } else if (delta > 0) {
                 unreadWhileScrolledUp += delta
             }
@@ -1087,10 +1123,7 @@ fun ChatScreen(
                                 }
                                 BasicTextField(
                                     value = draft,
-                                    onValueChange = {
-                                        draft = it
-                                        onDraftChanged(it)
-                                    },
+                                    onValueChange = { draft = it },
                                     maxLines = 4,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = colors.ink,
@@ -1167,21 +1200,23 @@ fun ChatScreen(
                                             .background(colors.primary)
                                             .clickable(interactionSource = sendInteraction, indication = null) {
                                                 MintHaptics.tap(view)
-                                                val resolvedMentions = resolveGroupMentions(draft, session.groupMembers)
+                                                val currentDraft = draft
+                                                val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
                                                 val quotePrefix = quotedMessage?.text?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
                                                     ?.let { "> $it\n\n" }
                                                     .orEmpty()
-                                                val payload = if (quotePrefix.isNotEmpty() && draft.isNotBlank()) {
-                                                    "$quotePrefix${draft.trim()}"
+                                                val payload = if (quotePrefix.isNotEmpty() && currentDraft.isNotBlank()) {
+                                                    "$quotePrefix${currentDraft.trim()}"
                                                 } else {
-                                                    draft
+                                                    currentDraft
                                                 }
+                                                // Clear composer immediately on the tap frame before dispatching
+                                                draft = ""
+                                                quotedMessage = null
+                                                activeActionMessageId = null
+                                                trackedMentions.clear()
                                                 forceScrollNextUpdate = true
                                                 onSendMessage(payload, resolvedMentions)
-                                                draft = ""
-                                                onDraftChanged("")
-                                                quotedMessage = null
-                                                trackedMentions.clear()
                                             }
                                             .testTag("send_button"),
                                         contentAlignment = Alignment.Center,
@@ -1444,9 +1479,7 @@ fun ChatScreen(
                         ?: currentSpeakerKey
 
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateItem(),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (showDayDivider && currentDay != null) {
@@ -1471,6 +1504,7 @@ fun ChatScreen(
                             }
                         }
 
+                        val copyableText = msg.text.ifBlank { msg.voiceNote?.transcript.orEmpty() }
                         ChatMessageRow(
                             message = msg,
                             showTurnHeader = isFirstInAgentRun,
@@ -1485,11 +1519,31 @@ fun ChatScreen(
                             onToggleVoiceNotePlay = onToggleVoiceNotePlay,
                             onSeekVoiceNote = onSeekVoiceNote,
                             onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
-                            onLongPressMessage = {
-                                if (msg.text.isNotBlank() || msg.voiceNote?.transcript != null) {
-                                    MintHaptics.longPress(view)
-                                    actionPillMessage = msg
+                            isActionMenuOpen = activeActionMessageId == msg.id,
+                            onToggleActionMenu = {
+                                MintHaptics.tap(view)
+                                activeActionMessageId = if (activeActionMessageId == msg.id) null else msg.id
+                            },
+                            onCopyMessage = {
+                                MintHaptics.confirm(view)
+                                clipboardManager.setText(AnnotatedString(copyableText))
+                                activeActionMessageId = null
+                            },
+                            onQuoteMessage = {
+                                MintHaptics.tap(view)
+                                quotedMessage = msg.copy(text = copyableText)
+                                activeActionMessageId = null
+                            },
+                            onShareMessage = {
+                                MintHaptics.tap(view)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, copyableText)
                                 }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, null))
+                                }
+                                activeActionMessageId = null
                             },
                             onImageClick = { model ->
                                 MintHaptics.tap(view)
@@ -1499,11 +1553,6 @@ fun ChatScreen(
                     }
                 }
 
-                val lastMsg = session.messages.lastOrNull()
-                val showStandaloneThinking = session.isStreaming &&
-                    session.pendingApproval == null &&
-                    session.pendingClarify == null &&
-                    (lastMsg == null || lastMsg.author != MessageAuthor.AGENT)
                 if (showStandaloneThinking) {
                     item(key = "streaming-thinking") {
                         Column(
@@ -1594,9 +1643,9 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            // Floating Jump-to-Bottom pill when scrolled up
+            // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom
             AnimatedVisibility(
-                visible = !isNearBottom && session.messages.size > 2,
+                visible = !isAtBottom && listState.layoutInfo.totalItemsCount > 0,
                 enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.86f),
                 exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.86f),
                 modifier = Modifier
@@ -1606,7 +1655,7 @@ fun ChatScreen(
                 val jumpInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
-                        .height(38.dp)
+                        .height(40.dp)
                         .tactilePress(jumpInteraction, 0.92f)
                         .clip(CircleShape)
                         .background(colors.surfaceElevated)
@@ -1616,10 +1665,13 @@ fun ChatScreen(
                             unreadWhileScrolledUp = 0
                             scope.launch {
                                 val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                listState.animateScrollToItem(lastIdx)
+                                listState.animateScrollToItem(lastIdx, 100_000)
+                                if (listState.canScrollForward) {
+                                    listState.scrollToItem(lastIdx, 100_000)
+                                }
                             }
                         }
-                        .padding(horizontal = if (unreadWhileScrolledUp > 0) 12.dp else 10.dp)
+                        .padding(horizontal = if (unreadWhileScrolledUp > 0) 12.dp else 11.dp)
                         .testTag("chat_jump_bottom_pill"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1637,76 +1689,6 @@ fun ChatScreen(
                         tint = colors.ink,
                         modifier = Modifier.size(18.dp),
                     )
-                }
-            }
-
-            // Long-press floating Tinta action pill (Copy · Quote · Share)
-            AnimatedVisibility(
-                visible = actionPillMessage != null,
-                enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
-                exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 14.dp),
-            ) {
-                val targetMsg = actionPillMessage
-                if (targetMsg != null) {
-                    val copyText = targetMsg.text.ifBlank { targetMsg.voiceNote?.transcript.orEmpty() }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.surfaceElevated)
-                            .border(0.75.dp, colors.hairlineStrong, CircleShape)
-                            .padding(horizontal = 6.dp, vertical = 5.dp)
-                            .testTag("message_action_pill"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        MessagePillAction(
-                            icon = Icons.Rounded.ContentCopy,
-                            label = "Copy",
-                            onClick = {
-                                MintHaptics.confirm(view)
-                                clipboardManager.setText(AnnotatedString(copyText))
-                                actionPillMessage = null
-                            },
-                        )
-                        MessagePillAction(
-                            icon = Icons.AutoMirrored.Rounded.Reply,
-                            label = "Quote",
-                            onClick = {
-                                MintHaptics.tap(view)
-                                quotedMessage = targetMsg.copy(text = copyText)
-                                actionPillMessage = null
-                            },
-                        )
-                        MessagePillAction(
-                            icon = Icons.Rounded.Share,
-                            label = "Share",
-                            onClick = {
-                                MintHaptics.tap(view)
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, copyText)
-                                }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(sendIntent, null))
-                                }
-                                actionPillMessage = null
-                            },
-                        )
-                        IconButton(
-                            onClick = { actionPillMessage = null },
-                            modifier = Modifier.size(30.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Dismiss actions",
-                                tint = colors.inkMuted,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -2427,7 +2409,6 @@ private fun AttachIconButton(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
@@ -2443,65 +2424,90 @@ private fun ChatMessageRow(
     onToggleVoiceNotePlay: (messageId: String, audioPath: String) -> Unit = { _, _ -> },
     onSeekVoiceNote: (messageId: String, audioPath: String, fraction: Float) -> Unit = { _, _, _ -> },
     onCycleVoiceNoteSpeed: () -> Unit = {},
-    onLongPressMessage: () -> Unit = {},
+    isActionMenuOpen: Boolean = false,
+    onToggleActionMenu: () -> Unit = {},
+    onCopyMessage: () -> Unit = {},
+    onQuoteMessage: () -> Unit = {},
+    onShareMessage: () -> Unit = {},
     onImageClick: (String) -> Unit = {},
 ) {
     val colors = Tinta.colors
+    val hasCopyableContent = !message.isStreaming &&
+        (message.text.isNotBlank() || !message.voiceNote?.transcript.isNullOrBlank())
+
     if (message.author == MessageAuthor.USER) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
-                    .background(colors.userBubble)
-                    .pointerInput(message.id) {
-                        detectTapGestures(onLongPress = { onLongPressMessage() })
-                    }
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.Bottom,
             ) {
-                if (message.isSteer) {
-                    Text(
-                        text = "Steer",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onUserBubble.copy(alpha = 0.72f),
-                    )
-                }
-                if (message.attachments.isNotEmpty()) {
-                    MessageAttachmentsView(
-                        attachments = message.attachments,
-                        onImageClick = onImageClick,
-                    )
-                }
-                val vn = message.voiceNote
-                if (vn != null) {
-                    VoiceNoteBubbleContent(
+                if (hasCopyableContent) {
+                    MessageMoreButton(
                         messageId = message.id,
-                        voiceNote = vn,
-                        playbackState = voicePlaybackState,
-                        onTogglePlay = { onToggleVoiceNotePlay(message.id, vn.localAudioPath) },
-                        onSeek = { frac -> onSeekVoiceNote(message.id, vn.localAudioPath, frac) },
-                        onCycleSpeed = onCycleVoiceNoteSpeed,
-                    )
-                } else if (message.text.isNotBlank()) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.onUserBubble,
+                        expanded = isActionMenuOpen,
+                        onClick = onToggleActionMenu,
+                        modifier = Modifier.padding(end = 4.dp, bottom = 2.dp),
                     )
                 }
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 310.dp)
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
+                        .background(colors.userBubble)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (message.isSteer) {
+                        Text(
+                            text = "Steer",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onUserBubble.copy(alpha = 0.72f),
+                        )
+                    }
+                    if (message.attachments.isNotEmpty()) {
+                        MessageAttachmentsView(
+                            attachments = message.attachments,
+                            onImageClick = onImageClick,
+                        )
+                    }
+                    val vn = message.voiceNote
+                    if (vn != null) {
+                        VoiceNoteBubbleContent(
+                            messageId = message.id,
+                            voiceNote = vn,
+                            playbackState = voicePlaybackState,
+                            onTogglePlay = { onToggleVoiceNotePlay(message.id, vn.localAudioPath) },
+                            onSeek = { frac -> onSeekVoiceNote(message.id, vn.localAudioPath, frac) },
+                            onCycleSpeed = onCycleVoiceNoteSpeed,
+                        )
+                    } else if (message.text.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                text = message.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onUserBubble,
+                            )
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(visible = isActionMenuOpen && hasCopyableContent) {
+                MessageActionInlinePill(
+                    onCopy = onCopyMessage,
+                    onQuote = onQuoteMessage,
+                    onShare = onShareMessage,
+                    onDismiss = onToggleActionMenu,
+                )
             }
         }
     } else {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(message.id) {
-                    detectTapGestures(onLongPress = { onLongPressMessage() })
-                },
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showTurnHeader) {
@@ -2588,12 +2594,107 @@ private fun ChatMessageRow(
             }
 
             if (message.text.isNotBlank()) {
-                RichMarkdown(
-                    markdown = message.text,
-                    modifier = Modifier.fillMaxWidth(),
-                    textColor = colors.ink,
-                )
+                SelectionContainer {
+                    RichMarkdown(
+                        markdown = message.text,
+                        modifier = Modifier.fillMaxWidth(),
+                        textColor = colors.ink,
+                    )
+                }
             }
+
+            if (hasCopyableContent) {
+                if (isActionMenuOpen) {
+                    MessageActionInlinePill(
+                        onCopy = onCopyMessage,
+                        onQuote = onQuoteMessage,
+                        onShare = onShareMessage,
+                        onDismiss = onToggleActionMenu,
+                    )
+                } else {
+                    MessageMoreButton(
+                        messageId = message.id,
+                        expanded = false,
+                        onClick = onToggleActionMenu,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageMoreButton(
+    messageId: String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .size(width = 34.dp, height = 28.dp)
+            .tactilePress(interaction, 0.90f)
+            .clip(CircleShape)
+            .background(if (expanded) colors.surfaceElevated else Color.Transparent)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .testTag("message_more_button_$messageId"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.MoreHoriz,
+            contentDescription = "Message actions",
+            tint = if (expanded) colors.ink else colors.inkMuted.copy(alpha = 0.72f),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun MessageActionInlinePill(
+    onCopy: () -> Unit,
+    onQuote: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(colors.surfaceElevated)
+            .border(0.75.dp, colors.hairlineStrong, CircleShape)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .testTag("message_action_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        MessagePillAction(
+            icon = Icons.Rounded.ContentCopy,
+            label = "Copy",
+            onClick = onCopy,
+        )
+        MessagePillAction(
+            icon = Icons.AutoMirrored.Rounded.Reply,
+            label = "Quote",
+            onClick = onQuote,
+        )
+        MessagePillAction(
+            icon = Icons.Rounded.Share,
+            label = "Share",
+            onClick = onShare,
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Dismiss actions",
+                tint = colors.inkMuted,
+                modifier = Modifier.size(15.dp),
+            )
         }
     }
 }

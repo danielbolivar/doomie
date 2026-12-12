@@ -169,6 +169,7 @@ class V040ExperienceUpgradeTest {
         composeRule.onNodeWithTag("notif_scope_default").performScrollTo().performClick()
         assertEquals(NotificationScope.DEFAULT_ONLY, selectedScope)
 
+        composeRule.onNodeWithTag("notif_custom_agent_dropdown").performScrollTo().performClick()
         composeRule.onNodeWithTag("notif_custom_agent_list").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("notif_agent_switch_research").performScrollTo().performClick()
         assertEquals("research", toggledAgentId)
@@ -270,5 +271,83 @@ class V040ExperienceUpgradeTest {
         composeRule.onNodeWithText("Check my calendar for tomorrow").assertIsDisplayed()
         composeRule.onNodeWithTag("voice_note_play_button").performClick()
         assertEquals("vn-1", playedMessageId)
+    }
+
+    @Test
+    fun `ChatScreen opens inline Copy Quote Share pill via 3-dot button without blocking selection`() {
+        val session = ChatSession(
+            id = "sess-more-1",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = listOf(
+                ChatMessage(
+                    id = "a1",
+                    author = MessageAuthor.AGENT,
+                    text = "Check https://example.com/status for details.",
+                    timestampLabel = "10:20",
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                ChatScreen(
+                    session = session,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("message_action_pill").assertDoesNotExist()
+        composeRule.onNodeWithTag("message_more_button_a1").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("message_action_pill").assertIsDisplayed()
+        composeRule.onNodeWithText("Quote").performClick()
+        composeRule.onNodeWithTag("quote_reply_bar").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ChatScreen preserves saved reading position and shows bottom jump arrow when scrolled up`() {
+        val manyMessages = List(24) { idx ->
+            ChatMessage(
+                id = "m-$idx",
+                author = if (idx % 2 == 0) MessageAuthor.USER else MessageAuthor.AGENT,
+                text = "Message #$idx with enough body text to fill multiple lines cleanly in the chat timeline.",
+                timestampLabel = "10:${idx.toString().padStart(2, '0')}",
+            )
+        }
+        val session = ChatSession(
+            id = "sess-scroll-1",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = manyMessages,
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                ChatScreen(
+                    session = session,
+                    savedScrollPosition = 0 to 0,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Saved position kept us near the top and jump-to-bottom arrow is visible
+        composeRule.onNodeWithTag("chat_jump_bottom_pill").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_jump_bottom_pill").assertDoesNotExist()
     }
 }

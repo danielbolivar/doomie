@@ -446,6 +446,8 @@ class HermesRepository(
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
+    private val chatScrollPositionsMap = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val lastBackgroundServiceTarget = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String?>?>(null)
     private val pendingPushPairAfterUnifiedPush = AtomicBoolean(false)
     private val appInForeground = AtomicBoolean(false)
     private val initialCanonicalSyncComplete = AtomicBoolean(false)
@@ -1693,10 +1695,26 @@ class HermesRepository(
             activeMood = BuddyMood.THINKING,
             lastSeq = if (isGroup) nextSeq else session.lastSeq,
         )
-        _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
-        persistSessionAsync(sessionKey, updated)
-        saveDraft(sessionKey, "")
+        val hadDraft = sessionKey in _state.value.settings.sessionDrafts
+        chatScrollPositionsMap.remove(sessionKey)
+        _state.update { st ->
+            val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
+                st.settings.copy(sessionDrafts = st.settings.sessionDrafts - sessionKey)
+            } else {
+                st.settings
+            }
+            st.copy(
+                settings = nextSettings,
+                sessions = st.sessions + (sessionKey to updated),
+            )
+        }
         syncBackgroundServiceState()
+        scope.launch(ioDispatcher) {
+            runCatching { localCache.saveSession(sessionKey, updated) }
+            if (hadDraft) {
+                runCatching { prefs.saveSessionDraft(sessionKey, "") }
+            }
+        }
 
         scope.launch(ioDispatcher) {
             val uploadedIds = mutableSetOf<String>()
@@ -2607,11 +2625,14 @@ class HermesRepository(
         }
     }
 
+    fun getChatScrollPosition(sessionKey: String): Pair<Int, Int>? =
+        chatScrollPositionsMap[sessionKey]
+
     fun saveChatScrollPosition(sessionKey: String, index: Int, offset: Int) {
-        val prev = _state.value.chatScrollPositions[sessionKey]
-        if (prev != null && prev.first == index && prev.second == offset) return
-        _state.update { st ->
-            st.copy(chatScrollPositions = st.chatScrollPositions + (sessionKey to (index to offset)))
+        if (index < 0) {
+            chatScrollPositionsMap.remove(sessionKey)
+        } else {
+            chatScrollPositionsMap[sessionKey] = index to offset
         }
     }
 
@@ -2870,23 +2891,29 @@ class HermesRepository(
         val connected = current.settings.serverUrl.isNotBlank() &&
             current.connectionState is ConnectionState.Connected
         val hasActiveStream = current.sessions.values.any { it.isStreaming }
+        val inForeground = appInForeground.get()
         val shouldRun = when (current.settings.backgroundSyncMode) {
-            BackgroundSyncMode.QUIET -> connected && hasActiveStream
+            BackgroundSyncMode.QUIET -> !inForeground && connected && hasActiveStream
             BackgroundSyncMode.LIVE -> connected && current.settings.privateNotificationsEnabled
         }
-        runCatching {
-            if (shouldRun) {
-                val status = if (hasActiveStream) {
-                    "Streaming reply from Hermes"
+        val status = if (shouldRun) {
+            if (hasActiveStream) "Streaming reply from Hermes" else "Live alerts active"
+        } else {
+            null
+        }
+        val target = shouldRun to status
+        if (lastBackgroundServiceTarget.getAndSet(target) == target) return
+
+        scope.launch(ioDispatcher) {
+            runCatching {
+                if (shouldRun) {
+                    HermesSessionService.startSync(
+                        context = context.applicationContext,
+                        statusText = status ?: "Live alerts active",
+                    )
                 } else {
-                    "Live alerts active"
+                    HermesSessionService.stop(context.applicationContext)
                 }
-                HermesSessionService.startSync(
-                    context = context.applicationContext,
-                    statusText = status,
-                )
-            } else {
-                HermesSessionService.stop(context.applicationContext)
             }
         }
     }

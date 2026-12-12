@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -110,12 +111,14 @@ fun RichMarkdown(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                Text(
-                                    text = "•",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.inkMuted,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                DisableSelection {
+                                    Text(
+                                        text = "•",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.inkMuted,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                                 Text(
                                     text = buildInlineAnnotatedString(itemSpans),
                                     style = MaterialTheme.typography.bodyLarge,
@@ -135,12 +138,14 @@ fun RichMarkdown(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                Text(
-                                    text = "$number.",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.inkMuted,
-                                    fontWeight = FontWeight.Medium,
-                                )
+                                DisableSelection {
+                                    Text(
+                                        text = "$number.",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.inkMuted,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                                 Text(
                                     text = buildInlineAnnotatedString(itemSpans),
                                     style = MaterialTheme.typography.bodyLarge,
@@ -222,43 +227,45 @@ private fun MarkdownCodeBlock(
             .clip(shape)
             .background(colors.surface),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surfaceElevated)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = language.ifBlank { "code" },
-                style = HermesMonoStyle.copy(fontSize = 12.sp),
-                color = colors.inkMuted,
-            )
+        DisableSelection {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(MintShapes.sm))
-                    .clickable {
-                        MintHaptics.tap(view)
-                        clipboard.setText(AnnotatedString(code))
-                        copied = true
-                    }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("copy_code_button"),
+                    .fillMaxWidth()
+                    .background(colors.surfaceElevated)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    contentDescription = if (copied) "Copied code" else "Copy code",
-                    tint = if (copied) colors.ink else colors.inkSecondary,
-                    modifier = Modifier.size(14.dp),
-                )
                 Text(
-                    text = if (copied) "Copied" else "Copy",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (copied) colors.ink else colors.inkSecondary,
+                    text = language.ifBlank { "code" },
+                    style = HermesMonoStyle.copy(fontSize = 12.sp),
+                    color = colors.inkMuted,
                 )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(MintShapes.sm))
+                        .clickable {
+                            MintHaptics.tap(view)
+                            clipboard.setText(AnnotatedString(code))
+                            copied = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("copy_code_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = if (copied) "Copied code" else "Copy code",
+                        tint = if (copied) colors.ink else colors.inkSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (copied) colors.ink else colors.inkSecondary,
+                    )
+                }
             }
         }
         Box(

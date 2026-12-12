@@ -487,7 +487,9 @@ fun HermesApp(
                                 onDraftChanged = { text ->
                                     repository.saveDraft(route.sessionKey, text)
                                 },
-                                savedScrollPosition = state.chatScrollPositions[route.sessionKey],
+                                savedScrollPosition = remember(route.sessionKey) {
+                                    repository.getChatScrollPosition(route.sessionKey)
+                                },
                                 onSaveScrollPosition = { index, offset ->
                                     repository.saveChatScrollPosition(route.sessionKey, index, offset)
                                 },
