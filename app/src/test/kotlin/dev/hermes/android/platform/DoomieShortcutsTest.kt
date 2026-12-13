@@ -1,6 +1,8 @@
 package dev.hermes.android.platform
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import androidx.core.content.ContextCompat
 import dev.hermes.android.DeepLinkTarget
 import dev.hermes.android.MainActivity
@@ -33,17 +35,35 @@ class DoomieShortcutsTest {
 
         var foundShortcutsRoot = false
         var foundNewChatShortcut = false
+        var shortcutTargetPackage: String? = null
+        var shortcutTargetClass: String? = null
+        var shortcutAction: String? = null
         context.resources.getXml(R.xml.shortcuts).use { parser ->
+            val androidNs = "http://schemas.android.com/apk/res/android"
             while (parser.eventType != XmlPullParser.END_DOCUMENT) {
                 if (parser.eventType == XmlPullParser.START_TAG) {
                     if (parser.name == "shortcuts") foundShortcutsRoot = true
                     if (parser.name == "shortcut") foundNewChatShortcut = true
+                    if (parser.name == "intent") {
+                        shortcutTargetPackage = parser.getAttributeValue(androidNs, "targetPackage")
+                        shortcutTargetClass = parser.getAttributeValue(androidNs, "targetClass")
+                        shortcutAction = parser.getAttributeValue(androidNs, "action")
+                    }
                 }
                 parser.next()
             }
         }
         assertTrue("Expected <shortcuts> root in shortcuts.xml", foundShortcutsRoot)
         assertTrue("Expected at least one static <shortcut> in shortcuts.xml", foundNewChatShortcut)
+        assertEquals(context.packageName, shortcutTargetPackage)
+        assertEquals(MainActivity::class.java.name, shortcutTargetClass)
+        assertEquals(DoomieDeepLinks.ACTION_NEW_CHAT, shortcutAction)
+
+        val resolvedStaticIntent = Intent(shortcutAction).apply {
+            component = ComponentName(shortcutTargetPackage!!, shortcutTargetClass!!)
+        }
+        assertNotNull(context.packageManager.resolveActivity(resolvedStaticIntent, 0))
+        assertEquals(DeepLinkTarget.NewChat(agentId = null), MainActivity.extractDeepLink(resolvedStaticIntent))
     }
 
     @Test

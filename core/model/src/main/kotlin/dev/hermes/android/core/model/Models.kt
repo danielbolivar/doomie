@@ -190,6 +190,8 @@ data class SensitivePromptRequest(
     val fieldLabel: String = "Secret",
 )
 
+const val DEFAULT_BUDDY_VISOR_HEX: Long = 0xFF09090BL
+
 @Serializable
 data class AgentProfile(
     val id: String,
@@ -211,6 +213,7 @@ data class AgentProfile(
     val canonicalSessionId: String? = null,
     val lastActiveIso: String? = null,
     val canonicalMessageCount: Int = 0,
+    val visorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
 )
 
 @Serializable
@@ -246,6 +249,15 @@ data class GroupMemberStatus(
     val accentHex: Long = 0xFF60A5FA,
     val mood: BuddyMood = BuddyMood.IDLE,
     val buddyShape: BuddyShape = BuddyShape.defaultFor(agentId),
+    val visorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
+)
+
+@Serializable
+data class GroupPendingRetryAction(
+    val kind: String = "retry",
+    val memberId: String,
+    val taskId: String,
+    val executionGeneration: Long = 1L,
 )
 
 @Serializable
@@ -262,6 +274,9 @@ data class GroupRoom(
     val authorityEpoch: String? = null,
     val driverStatus: String = "",
     val memberStatuses: List<GroupMemberStatus> = emptyList(),
+    val pausedDiscussionEventId: String? = null,
+    val pendingGroupRetries: List<GroupPendingRetryAction> = emptyList(),
+    val groupLastError: String? = null,
 )
 
 @Serializable
@@ -276,6 +291,9 @@ data class GroupRoomEvent(
     val actorKind: String = "",
     val actorDisplayName: String = "",
     val passed: Boolean = false,
+    val discussionEventId: String? = null,
+    val activityStatus: String? = null,
+    val reasonCode: String? = null,
 )
 
 @Serializable
@@ -478,6 +496,7 @@ data class ChatAttachment(
     val isImage: Boolean,
     val previewUri: String? = null,
     val stagedServerPath: String? = null,
+    val localFilePath: String? = null,
 )
 
 @Serializable
@@ -501,6 +520,9 @@ data class ChatSession(
     val pendingSensitivePrompt: SensitivePromptRequest? = null,
     val stagedAttachments: List<ChatAttachment> = emptyList(),
     val groupMembers: List<GroupMemberStatus> = emptyList(),
+    val pausedDiscussionEventId: String? = null,
+    val pendingGroupRetries: List<GroupPendingRetryAction> = emptyList(),
+    val groupLastError: String? = null,
 )
 
 @Serializable
@@ -511,6 +533,21 @@ enum class MessageAuthor {
 }
 
 @Serializable
+enum class OutboxStatus {
+    PENDING,
+    FAILED,
+    SENT,
+}
+
+@Serializable
+data class MessageUsage(
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val costUsd: Double? = null,
+    val durationSeconds: Double? = null,
+)
+
+@Serializable
 data class ToolStep(
     val id: String,
     val name: String,
@@ -519,6 +556,8 @@ data class ToolStep(
     val isRunning: Boolean = false,
     val durationSeconds: Double? = null,
     val riskFlagged: Boolean = false,
+    val inlineDiff: String? = null,
+    val imagePath: String? = null,
 )
 
 @Serializable
@@ -548,6 +587,9 @@ data class ChatMessage(
     val seq: Long = 0L,
     val voiceNote: VoiceNoteData? = null,
     val isPendingSend: Boolean = false,
+    val outboxStatus: OutboxStatus? = null,
+    val outboxError: String? = null,
+    val usage: MessageUsage? = null,
 )
 
 @Serializable
@@ -618,6 +660,19 @@ data class PhoneCapabilityConfig(
 )
 
 @Serializable
+data class ConnectionTestFeedback(
+    val message: String,
+    val isError: Boolean = false,
+)
+
+@Serializable
+data class SavedServerEntry(
+    val serverUrl: String,
+    val displayLabel: String = "",
+    val lastConnectedAtMillis: Long = 0L,
+)
+
+@Serializable
 sealed interface ConnectionState {
     @Serializable
     data object Disconnected : ConnectionState
@@ -659,6 +714,8 @@ data class HomeListItem(
     val secondaryBuddyShape: BuddyShape = BuddyShape.CIRCLE,
     val isMuted: Boolean = false,
     val draftPreview: String? = null,
+    val visorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
+    val secondaryVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
 )
 
 /**

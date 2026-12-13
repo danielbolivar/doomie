@@ -2,9 +2,11 @@ package dev.hermes.android.capabilities
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,11 +15,6 @@ import android.provider.AlarmClock
 import android.provider.CalendarContract
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.work.CoroutineWorker
-import androidx.work.Data
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.WorkerParameters
 import dev.hermes.android.R
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.protocol.DeviceRegistrationResponse
@@ -25,6 +22,7 @@ import dev.hermes.android.core.protocol.HermesHttpClient
 import dev.hermes.android.core.protocol.PendingDeviceRequestDto
 import dev.hermes.android.data.PreferencesStore
 import dev.hermes.android.notifications.NotificationChannels
+import dev.hermes.android.notifications.ReminderAlarmReceiver
 import dev.hermes.android.security.TinkTokenVault
 import dev.hermes.android.security.TokenVault
 import dev.hermes.android.security.VaultTokenProvider
@@ -40,7 +38,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import java.util.concurrent.TimeUnit
 
 data class CapabilityExecutionResult(
     val ok: Boolean,
@@ -68,6 +65,17 @@ interface CapabilityPlatformAdapter {
     fun launchActivity(context: Context, intent: Intent)
     fun postActionNotification(context: Context, notificationId: Int, title: String, body: String, pendingIntent: PendingIntent)
     fun scheduleReminder(context: Context, reminderId: String, title: String, body: String, delayMillis: Long)
+    fun scheduleReminder(
+        context: Context,
+        reminderId: String,
+        title: String,
+        body: String,
+        delayMillis: Long,
+        agentId: String? = null,
+        sessionKey: String? = null,
+    ) {
+        scheduleReminder(context, reminderId, title, body, delayMillis)
+    }
     fun queryCalendarEvents(context: Context, startMillis: Long, endMillis: Long, query: String?, limit: Int): List<CalendarEventRecord>
 }
 
@@ -194,16 +202,61 @@ class AndroidCapabilityPlatformAdapter : CapabilityPlatformAdapter {
         body: String,
         delayMillis: Long,
     ) {
-        val data = Data.Builder()
-            .putString(ReminderNotificationWorker.KEY_REMINDER_ID, reminderId)
-            .putString(ReminderNotificationWorker.KEY_TITLE, title)
-            .putString(ReminderNotificationWorker.KEY_BODY, body)
-            .build()
-        val request = OneTimeWorkRequestBuilder<ReminderNotificationWorker>()
-            .setInitialDelay(delayMillis.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
-            .setInputData(data)
-            .build()
-        WorkManager.getInstance(context.applicationContext).enqueue(request)
+        scheduleReminder(
+            context = context,
+            reminderId = reminderId,
+            title = title,
+            body = body,
+            delayMillis = delayMillis,
+            agentId = null,
+            sessionKey = null,
+        )
+    }
+
+    override fun scheduleReminder(
+        context: Context,
+        reminderId: String,
+        title: String,
+        body: String,
+        delayMillis: Long,
+        agentId: String?,
+        sessionKey: String?,
+    ) {
+        val appContext = context.applicationContext
+        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
+        val triggerAtMillis = System.currentTimeMillis() + delayMillis.coerceAtLeast(0L)
+        val alarmIntent = ReminderAlarmReceiver.buildAlarmIntent(
+            context = appContext,
+            reminderId = reminderId,
+            title = title,
+            body = body,
+            agentId = agentId,
+            sessionKey = sessionKey,
+        )
+        val pendingIntent = PendingIntent.getBroadcast(
+            appContext,
+            ReminderAlarmReceiver.notificationIdFor(reminderId),
+            alarmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val canScheduleExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+        if (canScheduleExact) {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAtMillis,
+                pendingIntent,
+            )
+        } else {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAtMillis,
+                pendingIntent,
+            )
+        }
     }
 
     override fun queryCalendarEvents(
@@ -213,46 +266,53 @@ class AndroidCapabilityPlatformAdapter : CapabilityPlatformAdapter {
         query: String?,
         limit: Int,
     ): List<CalendarEventRecord> {
+        val normalizedEnd = endMillis.coerceAtLeast(startMillis)
+        val instancesUriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(instancesUriBuilder, startMillis)
+        ContentUris.appendId(instancesUriBuilder, normalizedEnd)
+        val instancesUri = instancesUriBuilder.build()
+
         val projection = arrayOf(
-            CalendarContract.Events._ID,
-            CalendarContract.Events.TITLE,
-            CalendarContract.Events.DTSTART,
-            CalendarContract.Events.DTEND,
-            CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.EVENT_LOCATION,
         )
-        val selection = "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ?"
-        val selectionArgs = arrayOf(startMillis.toString(), endMillis.toString())
-        val sortOrder = "${CalendarContract.Events.DTSTART} ASC"
+        val sortOrder = "${CalendarContract.Instances.BEGIN} ASC"
 
         val results = mutableListOf<CalendarEventRecord>()
         context.contentResolver.query(
-            CalendarContract.Events.CONTENT_URI,
+            instancesUri,
             projection,
-            selection,
-            selectionArgs,
+            null,
+            null,
             sortOrder,
         )?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(CalendarContract.Events._ID)
-            val titleIdx = cursor.getColumnIndexOrThrow(CalendarContract.Events.TITLE)
-            val startIdx = cursor.getColumnIndexOrThrow(CalendarContract.Events.DTSTART)
-            val endIdx = cursor.getColumnIndexOrThrow(CalendarContract.Events.DTEND)
-            val locIdx = cursor.getColumnIndexOrThrow(CalendarContract.Events.EVENT_LOCATION)
+            val idIdx = cursor.getColumnIndex(CalendarContract.Instances.EVENT_ID)
+            val titleIdx = cursor.getColumnIndex(CalendarContract.Instances.TITLE)
+            val startIdx = cursor.getColumnIndex(CalendarContract.Instances.BEGIN)
+            val endIdx = cursor.getColumnIndex(CalendarContract.Instances.END)
+            val locIdx = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
             val filter = query?.trim()?.lowercase().orEmpty()
 
             while (cursor.moveToNext() && results.size < limit) {
-                val title = cursor.getString(titleIdx).orEmpty()
-                val location = cursor.getString(locIdx).orEmpty()
+                val title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else ""
+                val location = if (locIdx >= 0) cursor.getString(locIdx).orEmpty() else ""
                 if (filter.isNotEmpty() &&
                     !title.lowercase().contains(filter) &&
                     !location.lowercase().contains(filter)
                 ) {
                     continue
                 }
+                val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
+                val begin = if (startIdx >= 0) cursor.getLong(startIdx) else startMillis
+                val end = if (endIdx >= 0) cursor.getLong(endIdx) else begin
                 results += CalendarEventRecord(
-                    id = cursor.getLong(idIdx),
+                    id = id,
                     title = title,
-                    startMillis = cursor.getLong(startIdx),
-                    endMillis = cursor.getLong(endIdx),
+                    startMillis = begin,
+                    endMillis = end,
                     location = location,
                 )
             }
@@ -272,39 +332,6 @@ class AndroidCapabilityPlatformAdapter : CapabilityPlatformAdapter {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             manager.notify(id, notification)
         }
-    }
-}
-
-class ReminderNotificationWorker(
-    appContext: Context,
-    workerParams: WorkerParameters,
-) : CoroutineWorker(appContext, workerParams) {
-
-    override suspend fun doWork(): Result {
-        val reminderId = inputData.getString(KEY_REMINDER_ID) ?: "reminder"
-        val title = inputData.getString(KEY_TITLE) ?: "Doomie Reminder"
-        val body = inputData.getString(KEY_BODY) ?: "Scheduled reminder"
-
-        NotificationChannels.ensureCreated(applicationContext)
-        val notification = NotificationCompat.Builder(applicationContext, NotificationChannels.CHANNEL_REPLIES)
-            .setSmallIcon(R.drawable.ic_tile_talk)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
-        AndroidCapabilityPlatformAdapter.postSystemNotification(
-            applicationContext,
-            reminderId.hashCode(),
-            notification,
-        )
-        return Result.success()
-    }
-
-    companion object {
-        const val KEY_REMINDER_ID = "reminder_id"
-        const val KEY_TITLE = "title"
-        const val KEY_BODY = "body"
     }
 }
 
@@ -429,12 +456,16 @@ class PhoneCapabilitiesBridge(
             error = "Missing required 'hour' parameter",
         )
         val minutes = params.intField("minutes") ?: params.intField("minute") ?: 0
-        val message = params.stringField("message") ?: params.stringField("label") ?: "Doomie Alarm"
+        val message = params.stringField("message")
+            ?: params.stringField("label")
+            ?: context.getString(R.string.cap_alarm_default_label)
         val skipUi = params.booleanField("skip_ui") ?: true
 
+        val clampedHour = hour.coerceIn(0, 23)
+        val clampedMinutes = minutes.coerceIn(0, 59)
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-            putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
-            putExtra(AlarmClock.EXTRA_MINUTES, minutes.coerceIn(0, 59))
+            putExtra(AlarmClock.EXTRA_HOUR, clampedHour)
+            putExtra(AlarmClock.EXTRA_MINUTES, clampedMinutes)
             putExtra(AlarmClock.EXTRA_MESSAGE, message)
             putExtra(AlarmClock.EXTRA_SKIP_UI, skipUi)
         }
@@ -442,8 +473,8 @@ class PhoneCapabilitiesBridge(
         return dispatchClockIntent(
             intent = intent,
             notificationId = ("alarm:$hour:$minutes:$message").hashCode(),
-            notificationTitle = "Set alarm for %02d:%02d".format(hour.coerceIn(0, 23), minutes.coerceIn(0, 59)),
-            notificationBody = "Tap to confirm alarm: $message",
+            notificationTitle = context.getString(R.string.cap_alarm_prompt_title, clampedHour, clampedMinutes),
+            notificationBody = context.getString(R.string.cap_alarm_prompt_body, message),
         )
     }
 
@@ -455,11 +486,14 @@ class PhoneCapabilitiesBridge(
                 ok = false,
                 error = "Missing required 'seconds' parameter",
             )
-        val message = params.stringField("message") ?: params.stringField("label") ?: "Doomie Timer"
+        val message = params.stringField("message")
+            ?: params.stringField("label")
+            ?: context.getString(R.string.cap_timer_default_label)
         val skipUi = params.booleanField("skip_ui") ?: true
 
+        val clampedSeconds = seconds.coerceAtLeast(1)
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-            putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceAtLeast(1))
+            putExtra(AlarmClock.EXTRA_LENGTH, clampedSeconds)
             putExtra(AlarmClock.EXTRA_MESSAGE, message)
             putExtra(AlarmClock.EXTRA_SKIP_UI, skipUi)
         }
@@ -467,8 +501,8 @@ class PhoneCapabilitiesBridge(
         return dispatchClockIntent(
             intent = intent,
             notificationId = ("timer:$seconds:$message").hashCode(),
-            notificationTitle = "Start ${seconds}s timer",
-            notificationBody = "Tap to start timer: $message",
+            notificationTitle = context.getString(R.string.cap_timer_prompt_title, clampedSeconds),
+            notificationBody = context.getString(R.string.cap_timer_prompt_body, message),
         )
     }
 
@@ -539,13 +573,15 @@ class PhoneCapabilitiesBridge(
             )
         }
 
-        val title = params.stringField("title") ?: "Doomie Reminder"
+        val title = params.stringField("title") ?: context.getString(R.string.cap_reminder_default_title)
         val body = params.stringField("body") ?: params.stringField("message") ?: title
         val delayMs = params.longField("delay_ms")
             ?: params.longField("delay_seconds")?.times(1000L)
             ?: params.longField("trigger_at_epoch_ms")?.let { (it - System.currentTimeMillis()).coerceAtLeast(0L) }
             ?: 0L
         val reminderId = params.stringField("id") ?: "rem-${System.currentTimeMillis()}"
+        val agentId = params.stringField("agent_id") ?: params.stringField("profile")
+        val sessionKey = params.stringField("session_key") ?: params.stringField("session_id")
 
         platformAdapter.scheduleReminder(
             context = context,
@@ -553,6 +589,8 @@ class PhoneCapabilitiesBridge(
             title = title,
             body = body,
             delayMillis = delayMs,
+            agentId = agentId,
+            sessionKey = sessionKey,
         )
         return CapabilityExecutionResult(
             ok = true,

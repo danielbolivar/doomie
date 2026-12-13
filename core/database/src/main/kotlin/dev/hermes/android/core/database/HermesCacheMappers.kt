@@ -8,6 +8,7 @@ import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.GroupMemberStatus
+import dev.hermes.android.core.model.GroupPendingRetryAction
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.HermesRoutine
@@ -15,6 +16,8 @@ import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.MessageUsage
+import dev.hermes.android.core.model.OutboxStatus
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.RoutineRunRecord
 import dev.hermes.android.core.model.RoutineStatus
@@ -87,6 +90,9 @@ object HermesCacheMappers {
             authorityEpoch = authorityEpoch,
             driverStatus = driverStatus,
             memberStatusesJson = json.encodeToString(memberStatuses),
+            pausedDiscussionEventId = pausedDiscussionEventId,
+            pendingGroupRetriesJson = json.encodeToString(pendingGroupRetries),
+            groupLastError = groupLastError,
         )
 
     fun CachedGroupEntity.toDomain(): GroupRoom =
@@ -105,6 +111,11 @@ object HermesCacheMappers {
             memberStatuses = runCatching {
                 json.decodeFromString<List<GroupMemberStatus>>(memberStatusesJson)
             }.getOrDefault(emptyList()),
+            pausedDiscussionEventId = pausedDiscussionEventId,
+            pendingGroupRetries = runCatching {
+                json.decodeFromString<List<GroupPendingRetryAction>>(pendingGroupRetriesJson)
+            }.getOrDefault(emptyList()),
+            groupLastError = groupLastError,
         )
 
     fun HermesProject.toEntity(sortOrder: Int): CachedProjectEntity =
@@ -163,6 +174,9 @@ object HermesCacheMappers {
             pendingApprovalJson = pendingApproval?.let { json.encodeToString(it) },
             lastSeq = lastSeq,
             groupMembersJson = json.encodeToString(groupMembers),
+            pausedDiscussionEventId = pausedDiscussionEventId,
+            pendingGroupRetriesJson = json.encodeToString(pendingGroupRetries),
+            groupLastError = groupLastError,
         )
 
     fun ChatMessage.toEntity(sessionKey: String, sequenceOrder: Int): CachedMessageEntity =
@@ -183,10 +197,16 @@ object HermesCacheMappers {
             senderId = senderId,
             seq = seq,
             voiceNoteJson = voiceNote?.let { json.encodeToString(it) },
+            outboxStatusName = outboxStatus?.name ?: if (isPendingSend) OutboxStatus.PENDING.name else null,
+            outboxError = outboxError,
+            usageJson = usage?.let { json.encodeToString(it) },
         )
 
-    fun CachedMessageEntity.toDomain(): ChatMessage =
-        ChatMessage(
+    fun CachedMessageEntity.toDomain(): ChatMessage {
+        val resolvedOutboxStatus = outboxStatusName?.let { raw ->
+            runCatching { OutboxStatus.valueOf(raw) }.getOrNull()
+        }
+        return ChatMessage(
             id = id,
             author = runCatching { MessageAuthor.valueOf(authorName) }.getOrDefault(MessageAuthor.AGENT),
             senderName = senderName,
@@ -206,7 +226,14 @@ object HermesCacheMappers {
             voiceNote = voiceNoteJson?.let { raw ->
                 runCatching { json.decodeFromString<VoiceNoteData>(raw) }.getOrNull()
             },
+            isPendingSend = resolvedOutboxStatus == OutboxStatus.PENDING,
+            outboxStatus = resolvedOutboxStatus,
+            outboxError = outboxError,
+            usage = usageJson?.let { raw ->
+                runCatching { json.decodeFromString<MessageUsage>(raw) }.getOrNull()
+            },
         )
+    }
 
     fun CachedSessionEntity.toDomain(messages: List<CachedMessageEntity>): ChatSession =
         ChatSession(
@@ -228,6 +255,43 @@ object HermesCacheMappers {
             groupMembers = runCatching {
                 json.decodeFromString<List<GroupMemberStatus>>(groupMembersJson)
             }.getOrDefault(emptyList()),
+            pausedDiscussionEventId = pausedDiscussionEventId,
+            pendingGroupRetries = runCatching {
+                json.decodeFromString<List<GroupPendingRetryAction>>(pendingGroupRetriesJson)
+            }.getOrDefault(emptyList()),
+            groupLastError = groupLastError,
+        )
+
+    fun OutboxMessage.toEntity(): OutboxMessageEntity =
+        OutboxMessageEntity(
+            messageId = messageId,
+            sessionKey = sessionKey,
+            text = text,
+            mentionsJson = json.encodeToString(mentions),
+            voiceTurn = voiceTurn,
+            localAudioPath = localAudioPath,
+            attachmentsJson = json.encodeToString(attachments),
+            statusName = status.name,
+            errorMessage = errorMessage,
+            createdAtMillis = createdAtMillis,
+            attemptCount = attemptCount,
+        )
+
+    fun OutboxMessageEntity.toDomain(): OutboxMessage =
+        OutboxMessage(
+            messageId = messageId,
+            sessionKey = sessionKey,
+            text = text,
+            mentions = runCatching { json.decodeFromString<List<String>>(mentionsJson) }.getOrDefault(emptyList()),
+            voiceTurn = voiceTurn,
+            localAudioPath = localAudioPath,
+            attachments = runCatching {
+                json.decodeFromString<List<ChatAttachment>>(attachmentsJson)
+            }.getOrDefault(emptyList()),
+            status = runCatching { OutboxStatus.valueOf(statusName) }.getOrDefault(OutboxStatus.PENDING),
+            errorMessage = errorMessage,
+            createdAtMillis = createdAtMillis,
+            attemptCount = attemptCount,
         )
 
     fun PinnedEntry.toEntity(pinnedAtMillis: Long = System.currentTimeMillis()): PinnedEntryEntity =

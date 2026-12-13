@@ -2,21 +2,27 @@ package dev.hermes.android.data
 
 import android.content.Context
 import dev.hermes.android.BuildConfig
+import dev.hermes.android.R
 import dev.hermes.android.audio.AndroidAudioInputSource
 import dev.hermes.android.audio.AndroidAudioOutputSink
 import dev.hermes.android.audio.GatewayVoiceStreamTransport
 import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.audio.ParakeetOnDeviceStt
 import dev.hermes.android.audio.VoiceEngineState
+import dev.hermes.android.audio.VoiceNotePlayer
 import dev.hermes.android.audio.VoicePhase
+import dev.hermes.android.audio.RecordedVoiceClip
 import dev.hermes.android.audio.VoiceStreamEngine
 import dev.hermes.android.capabilities.HttpDeviceConnectorClient
 import dev.hermes.android.capabilities.PhoneCapabilitiesBridge
+import dev.hermes.android.core.database.CachedMessageSearchHit
 import dev.hermes.android.core.database.HermesLocalCache
+import dev.hermes.android.core.database.OutboxMessage
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.AgentSessionSummary
 import dev.hermes.android.core.model.ApprovalChoice
+import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.AuthSession
 import dev.hermes.android.core.model.BackgroundSyncMode
@@ -26,7 +32,9 @@ import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.ConnectionTestFeedback
 import dev.hermes.android.core.model.GroupMemberStatus
+import dev.hermes.android.core.model.GroupPendingRetryAction
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.HermesRoutine
@@ -37,6 +45,7 @@ import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.NotificationScope
+import dev.hermes.android.core.model.OutboxStatus
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.ProjectKanbanState
@@ -44,16 +53,19 @@ import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.RoutineRunRecord
 import dev.hermes.android.core.model.RoutineStatus
+import dev.hermes.android.core.model.SavedServerEntry
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.model.VoiceNoteData
 import dev.hermes.android.core.protocol.AuthProviderDto
+import dev.hermes.android.core.protocol.GroupPendingApprovalAction
 import dev.hermes.android.core.protocol.HermesGatewayClient
 import dev.hermes.android.core.protocol.HermesGatewayEvent
 import dev.hermes.android.core.protocol.HermesHttpClient
 import dev.hermes.android.core.protocol.HermesRoutinesKanbanParser
 import dev.hermes.android.core.protocol.ResumedMessageDto
 import dev.hermes.android.core.protocol.TokenProvider
+import dev.hermes.android.core.protocol.parseGroupState
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateCheckResult
@@ -61,6 +73,7 @@ import dev.hermes.android.core.updater.UpdateDownloadState
 import dev.hermes.android.notifications.HermesSessionService
 import dev.hermes.android.notifications.NotificationHandler
 import dev.hermes.android.notifications.ParsedPushNotification
+import dev.hermes.android.notifications.registerUnifiedPushIfAvailable
 import dev.hermes.android.security.ConnectorKeyBundle
 import dev.hermes.android.security.PkceAuthManager
 import dev.hermes.android.security.TinkTokenVault
@@ -83,12 +96,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import org.unifiedpush.android.connector.UnifiedPush
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -112,25 +130,32 @@ data class InAppAlertBanner(
     val isApproval: Boolean = false,
 )
 
+typealias HermesUiState = AppUiState
+
 data class AppUiState(
     val isHydrated: Boolean = false,
     val settings: StoredSettings = StoredSettings(),
     val connectionState: ConnectionState = ConnectionState.Disconnected,
+    val isReconnecting: Boolean = false,
     val connectionTestStatus: String? = null,
+    val connectionTestFeedback: ConnectionTestFeedback? = null,
     val isConnectingFlow: Boolean = false,
     val connectSteps: List<ConnectProgressStep> = emptyList(),
     val authProviders: List<AuthProviderDto> = emptyList(),
     val connectorAvailable: Boolean = false,
+    val savedServers: List<SavedServerEntry> = emptyList(),
     val agents: List<AgentProfile> = emptyList(),
     val profileDetails: Map<String, AgentProfileDetails> = emptyMap(),
     val agentSessions: Map<String, List<AgentSessionSummary>> = emptyMap(),
     val isLoadingAgentSessions: Boolean = false,
     val isSavingProfile: Boolean = false,
+    val profileSaveCounter: Int = 0,
     val groups: List<GroupRoom> = emptyList(),
     val projects: List<HermesProject> = emptyList(),
     val projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
     val routines: List<HermesRoutine> = emptyList(),
     val isLoadingRoutines: Boolean = false,
+    val runningRoutineIds: Set<String> = emptySet(),
     val projectKanban: Map<String, ProjectKanbanState> = emptyMap(),
     val kanbanBoards: List<KanbanBoardSummary> = emptyList(),
     val sessions: Map<String, ChatSession> = emptyMap(),
@@ -147,7 +172,10 @@ data class AppUiState(
     val chatScrollPositions: Map<String, Pair<Int, Int>> = emptyMap(),
 ) {
     val isOfflineBannerVisible: Boolean
-        get() = isHydrated && settings.serverUrl.isNotBlank() && connectionState !is ConnectionState.Connected
+        get() = isHydrated &&
+            settings.serverUrl.isNotBlank() &&
+            !isConnectingFlow &&
+            (connectionState is ConnectionState.Disconnected || connectionState is ConnectionState.Error)
 
     val defaultTalkAgent: AgentProfile
         get() = agents.firstOrNull { it.id == settings.defaultTalkAgentId }
@@ -186,11 +214,13 @@ data class AppUiState(
             }
             val isMuted = !settings.isAgentNotificationsAllowed(a.id, defaultTalkAgent.id)
             val draft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
+                ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
+                ?.takeIf { it.isNotBlank() }
             val rawPreview = livePreview ?: a.lastPreview
             val cleanPreview = if (isIntentionalSilenceText(rawPreview)) {
                 "Acknowledged silently"
             } else {
-                rawPreview
+                dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(rawPreview)
             }
             HomeListItem(
                 key = key,
@@ -204,6 +234,7 @@ data class AppUiState(
                 hasPendingApproval = hasPending,
                 mood = effectiveMood,
                 accentHex = a.accentHex,
+                visorHex = a.visorHex,
                 buddyShape = a.buddyShape,
                 isMuted = isMuted,
                 draftPreview = draft,
@@ -216,6 +247,8 @@ data class AppUiState(
             val secondAgent = agents.firstOrNull { it.id == g.memberIds.getOrNull(1) }
             val firstColor = firstAgent?.accentHex ?: 0xFF60A5FA
             val secondColor = secondAgent?.accentHex ?: 0xFFA78BFA
+            val firstVisor = firstAgent?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
+            val secondVisor = secondAgent?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
             val firstShape = firstAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(0) ?: g.id)
             val secondShape = secondAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(1) ?: "${g.id}:2")
             val hasApproval = live?.pendingApproval != null ||
@@ -230,11 +263,13 @@ data class AppUiState(
             val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
             val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
             val groupDraft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
+                ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
+                ?.takeIf { it.isNotBlank() }
             val rawGroupPreview = livePreview ?: g.lastPreview
             val cleanGroupPreview = if (isIntentionalSilenceText(rawGroupPreview)) {
                 "Acknowledged silently"
             } else {
-                rawGroupPreview
+                dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(rawGroupPreview)
             }
             HomeListItem(
                 key = key,
@@ -252,6 +287,8 @@ data class AppUiState(
                 mood = effectiveMood,
                 accentHex = firstColor,
                 secondaryAccentHex = secondColor,
+                visorHex = firstVisor,
+                secondaryVisorHex = secondVisor,
                 buddyShape = firstShape,
                 secondaryBuddyShape = secondShape,
                 draftPreview = groupDraft,
@@ -263,6 +300,7 @@ data class AppUiState(
             val kanban = if (settings.showKanban) projectKanban[p.id] else null
             val running = kanban?.runningCount ?: 0
             val blocked = kanban?.blockedCount ?: 0
+            val cleanProjLast = dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(p.lastPreview)
             val preview = buildString {
                 if (p.sessionCount > 0) {
                     append("${p.sessionCount} ${if (p.sessionCount == 1) "chat" else "chats"}")
@@ -276,9 +314,9 @@ data class AppUiState(
                     append("$blocked blocked")
                 }
                 if (isEmpty()) {
-                    append(p.lastPreview.ifBlank { "Workspace" })
-                } else if (running == 0 && blocked == 0 && p.lastPreview.isNotBlank()) {
-                    append(" · ${p.lastPreview}")
+                    append(cleanProjLast.ifBlank { "Workspace" })
+                } else if (running == 0 && blocked == 0 && cleanProjLast.isNotBlank()) {
+                    append(" · $cleanProjLast")
                 }
             }
             HomeListItem(
@@ -292,6 +330,7 @@ data class AppUiState(
                 unreadCount = p.unreadCount,
                 isPinned = key in pinned,
                 accentHex = p.accentHex,
+                visorHex = projAgent?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX,
                 buddyShape = projAgent?.buddyShape ?: BuddyShape.defaultFor(p.agentProfileId),
             )
         }
@@ -339,7 +378,7 @@ class HermesRepository(
     )
 
     private val voiceEngine: VoiceStreamEngine = voiceEngine ?: VoiceStreamEngine(
-        audioInput = AndroidAudioInputSource(),
+        audioInput = AndroidAudioInputSource(context),
         audioOutput = AndroidAudioOutputSink(context),
         transport = GatewayVoiceStreamTransport(
             httpClient = this.httpClient,
@@ -348,6 +387,7 @@ class HermesRepository(
         ),
         ioDispatcher = ioDispatcher,
         onDeviceTranscriber = this.parakeetStt::transcribePcm16,
+        context = context,
     )
 
     private val capabilitiesBridge: PhoneCapabilitiesBridge = capabilitiesBridge ?: PhoneCapabilitiesBridge(
@@ -363,16 +403,8 @@ class HermesRepository(
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
-    private data class QueuedOutgoingMessage(
-        val sessionKey: String,
-        val messageId: String,
-        val text: String,
-        val mentions: List<String>,
-        val voiceTurn: Boolean,
-    )
-
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
-    private val offlineOutbox = java.util.concurrent.CopyOnWriteArrayList<QueuedOutgoingMessage>()
+    private val outboxFlushMutex = Mutex()
     private val chatScrollPositionsMap = ConcurrentHashMap<String, Pair<Int, Int>>()
     private val lastBackgroundServiceTarget = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String?>?>(null)
     private val pendingPushPairAfterUnifiedPush = AtomicBoolean(false)
@@ -381,6 +413,8 @@ class HermesRepository(
     private val explicitlySelectedSessionIds = ConcurrentHashMap<String, String>()
     private val lastNotifiedSignatures = ConcurrentHashMap<String, String>()
     private val activeGroupPollJobs = ConcurrentHashMap<String, Job>()
+    private val pendingGroupApprovalsByRoom = ConcurrentHashMap<String, List<GroupPendingApprovalAction>>()
+    private val staleRefreshTimestamps = ConcurrentHashMap<String, Long>()
     private val directNotificationHandler: NotificationHandler by lazy {
         notificationHandler ?: NotificationHandler(context.applicationContext, tokenVault = tokenVault)
     }
@@ -393,6 +427,21 @@ class HermesRepository(
 
     @Volatile
     private var explicitConnectStarted: Boolean = false
+
+    @Volatile
+    private var manualDisconnectRequested: Boolean = false
+
+    @Volatile
+    private var hasConnectedOnce: Boolean = false
+
+    @Volatile
+    private var connectJob: Job? = null
+
+    @Volatile
+    private var inspectJob: Job? = null
+
+    @Volatile
+    private var updateDownloadJob: Job? = null
 
     @Volatile
     private var activeVoiceSpeakSessionId: String? = null
@@ -410,6 +459,9 @@ class HermesRepository(
             },
             onReconnectRehydrate = { _ ->
                 refreshCatalogInternal()
+                refreshOpenGroupSessionsInternal()
+                refreshActiveProjectsInternal()
+                flushOfflineOutbox()
             },
         )
 
@@ -418,7 +470,12 @@ class HermesRepository(
                 stored.lastNotifiedSignatures.forEach { (k, v) ->
                     lastNotifiedSignatures.putIfAbsent(k, v)
                 }
-                _state.update { it.copy(settings = stored) }
+                _state.update {
+                    it.copy(
+                        settings = stored,
+                        savedServers = stored.savedServers,
+                    )
+                }
                 syncBackgroundServiceState()
                 if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(stored.pushRelayUrl)) {
                     if (pendingPushPairAfterUnifiedPush.compareAndSet(true, false)) {
@@ -429,9 +486,26 @@ class HermesRepository(
         }
         scope.launch {
             this@HermesRepository.gateway.connectionState.collect { conn ->
-                _state.update { it.copy(connectionState = conn) }
+                val current = _state.value
+                val hasServer = current.settings.serverUrl.isNotBlank()
+                val reconnecting = when (conn) {
+                    is ConnectionState.Connected -> {
+                        hasConnectedOnce = true
+                        manualDisconnectRequested = false
+                        false
+                    }
+                    is ConnectionState.Disconnected -> false
+                    is ConnectionState.Connecting -> !current.isConnectingFlow && hasServer && hasConnectedOnce
+                    is ConnectionState.Error -> !current.isConnectingFlow && hasServer && hasConnectedOnce && !manualDisconnectRequested
+                }
+                _state.update {
+                    it.copy(
+                        connectionState = conn,
+                        isReconnecting = reconnecting,
+                    )
+                }
                 syncBackgroundServiceState()
-                if (conn is ConnectionState.Connected && offlineOutbox.isNotEmpty()) {
+                if (conn is ConnectionState.Connected) {
                     scope.launch(ioDispatcher) {
                         flushOfflineOutbox()
                     }
@@ -470,12 +544,41 @@ class HermesRepository(
                 this@HermesRepository.gateway.trackSession(s.id, s.agentProfileId)
             }
 
+            // Clean up orphaned voice-note WAV files and stale SENT outbox records
+            val activeVoicePaths = hydratedSessions.values
+                .flatMap { it.messages }
+                .mapNotNull { it.voiceNote?.localAudioPath?.takeIf { p -> p.isNotBlank() } }
+                .toSet()
+            runCatching {
+                VoiceNotePlayer.cleanupOrphanedWavFiles(
+                    cacheOrFilesDir = File(context.filesDir, "voice_notes"),
+                    activePaths = activeVoicePaths,
+                    nowMillis = nowMillis(),
+                )
+            }
+            runCatching {
+                localCache.pruneSentOutbox(nowMillis() - 7L * 24L * 60L * 60L * 1000L)
+            }
+
             _state.update { st ->
                 val currentSettings = if (st.settings.serverUrl.isNotBlank()) st.settings else initialPrefs
                 val mergedPins = snapshot?.pinnedKeys?.ifEmpty { currentSettings.pinnedKeys } ?: currentSettings.pinnedKeys
                 val hydratedAgents = snapshot?.agents.orEmpty().map { agent ->
                     val savedShape = currentSettings.agentBuddyShapes[agent.id]
-                    if (savedShape != null) agent.copy(buddyShape = savedShape) else agent
+                    val savedVisor = currentSettings.agentBuddyVisors[agent.id]
+                    agent.copy(
+                        buddyShape = savedShape ?: agent.buddyShape,
+                        visorHex = savedVisor ?: agent.visorHex,
+                    )
+                }
+                val hydratedGroups = snapshot?.groups.orEmpty().map { grp ->
+                    grp.copy(
+                        memberStatuses = recomputeGroupMemberStatuses(
+                            memberIds = grp.memberIds,
+                            agents = hydratedAgents,
+                            existingStatuses = grp.memberStatuses,
+                        ),
+                    )
                 }
                 val hydratedKanban = snapshot?.projectKanbanTasks.orEmpty().mapValues { (projId, tasks) ->
                     val slug = snapshot?.projects?.firstOrNull { it.id == projId }?.boardSlug.orEmpty()
@@ -484,8 +587,9 @@ class HermesRepository(
                 st.copy(
                     isHydrated = true,
                     settings = currentSettings.copy(pinnedKeys = mergedPins),
+                    savedServers = currentSettings.savedServers,
                     agents = if (st.agents.isNotEmpty()) st.agents else hydratedAgents,
-                    groups = if (st.groups.isNotEmpty()) st.groups else snapshot?.groups.orEmpty(),
+                    groups = if (st.groups.isNotEmpty()) st.groups else hydratedGroups,
                     projects = if (st.projects.isNotEmpty()) st.projects else snapshot?.projects.orEmpty(),
                     routines = if (st.routines.isNotEmpty()) st.routines else snapshot?.routines.orEmpty(),
                     projectKanban = if (st.projectKanban.isNotEmpty()) st.projectKanban else hydratedKanban,
@@ -511,13 +615,26 @@ class HermesRepository(
     fun inspectServer(url: String) {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) {
-            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            val feedback = ConnectionTestFeedback("Enter a server address", isError = true)
+            _state.update {
+                it.copy(
+                    connectionTestStatus = feedback.message,
+                    connectionTestFeedback = feedback,
+                )
+            }
             return
         }
-        scope.launch(ioDispatcher) {
+        inspectJob?.cancel()
+        inspectJob = scope.launch(ioDispatcher) {
             val candidates = buildCandidateServerUrls(trimmed)
             val primaryUrl = candidates.first()
-            _state.update { it.copy(connectionTestStatus = "Checking $primaryUrl...") }
+            val checkingFeedback = ConnectionTestFeedback("Checking $primaryUrl...", isError = false)
+            _state.update {
+                it.copy(
+                    connectionTestStatus = checkingFeedback.message,
+                    connectionTestFeedback = checkingFeedback,
+                )
+            }
             var lastError: Throwable? = null
             var resolved: Triple<List<AuthProviderDto>, Boolean, String>? = null
             for (candidateUrl in candidates) {
@@ -540,16 +657,25 @@ class HermesRepository(
             }
             if (resolved != null) {
                 val (providers, connectorOk, message) = resolved
+                val feedback = ConnectionTestFeedback(message, isError = false)
                 _state.update {
                     it.copy(
                         authProviders = providers,
                         connectorAvailable = connectorOk,
                         connectionTestStatus = message,
+                        connectionTestFeedback = feedback,
                     )
                 }
             } else {
+                // Never clear existing credentials or authProviders on transient test failure
+                val mapped = lastError?.let { UserErrorMapper.map(it, context).message }
+                    ?: "Could not reach server"
+                val feedback = ConnectionTestFeedback(mapped, isError = true)
                 _state.update {
-                    it.copy(connectionTestStatus = "Could not reach server: ${lastError?.message ?: "network error"}")
+                    it.copy(
+                        connectionTestStatus = mapped,
+                        connectionTestFeedback = feedback,
+                    )
                 }
             }
         }
@@ -559,14 +685,22 @@ class HermesRepository(
         val trimmedUrl = url.trim()
         val trimmedToken = token.trim()
         if (trimmedUrl.isEmpty()) {
-            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            val feedback = ConnectionTestFeedback("Enter a server address", isError = true)
+            _state.update {
+                it.copy(
+                    connectionTestStatus = feedback.message,
+                    connectionTestFeedback = feedback,
+                )
+            }
             return
         }
         explicitConnectStarted = true
-        scope.launch(ioDispatcher) {
+        manualDisconnectRequested = false
+        connectJob?.cancel()
+        connectJob = scope.launch(ioDispatcher) {
             val cleanUrl = resolveReachableServerUrl(trimmedUrl)
             beginConnectSteps("Server responds", "Signed in", "Catalog synced")
-            runCatching {
+            try {
                 httpClient.fetchHealth(cleanUrl)
                 markConnectStepDone(stepIndex = 0)
 
@@ -589,8 +723,10 @@ class HermesRepository(
                     cleanUrl = cleanUrl,
                     bearerToken = trimmedToken.takeIf { it.isNotBlank() },
                 )
-            }.onFailure { err ->
-                failConnectFlow(err.message ?: "Connection failed")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                failConnectFlow(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -598,14 +734,22 @@ class HermesRepository(
     fun connectWithPassword(url: String, username: String, password: String) {
         val trimmedUrl = url.trim()
         if (trimmedUrl.isEmpty()) {
-            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            val feedback = ConnectionTestFeedback("Enter a server address", isError = true)
+            _state.update {
+                it.copy(
+                    connectionTestStatus = feedback.message,
+                    connectionTestFeedback = feedback,
+                )
+            }
             return
         }
         explicitConnectStarted = true
-        scope.launch(ioDispatcher) {
+        manualDisconnectRequested = false
+        connectJob?.cancel()
+        connectJob = scope.launch(ioDispatcher) {
             val cleanUrl = resolveReachableServerUrl(trimmedUrl)
             beginConnectSteps("Server responds", "Signed in", "Catalog synced")
-            runCatching {
+            try {
                 httpClient.fetchHealth(cleanUrl)
                 markConnectStepDone(stepIndex = 0)
 
@@ -635,8 +779,10 @@ class HermesRepository(
                     cleanUrl = cleanUrl,
                     bearerToken = session.accessToken,
                 )
-            }.onFailure { err ->
-                failConnectFlow(err.message ?: "Sign-in failed")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                failConnectFlow(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -644,14 +790,22 @@ class HermesRepository(
     fun startPkceSignIn(context: Context, url: String, provider: String) {
         val trimmedUrl = url.trim()
         if (trimmedUrl.isEmpty()) {
-            _state.update { it.copy(connectionTestStatus = "Enter a server address") }
+            val feedback = ConnectionTestFeedback("Enter a server address", isError = true)
+            _state.update {
+                it.copy(
+                    connectionTestStatus = feedback.message,
+                    connectionTestFeedback = feedback,
+                )
+            }
             return
         }
         explicitConnectStarted = true
-        scope.launch(ioDispatcher) {
+        manualDisconnectRequested = false
+        connectJob?.cancel()
+        connectJob = scope.launch(ioDispatcher) {
             val cleanUrl = resolveReachableServerUrl(trimmedUrl)
             beginConnectSteps("Server responds", "Signed in", "Catalog synced")
-            runCatching {
+            try {
                 httpClient.fetchHealth(cleanUrl)
                 markConnectStepDone(stepIndex = 0)
 
@@ -667,29 +821,181 @@ class HermesRepository(
                     cleanUrl = cleanUrl,
                     bearerToken = session.accessToken,
                 )
-            }.onFailure { err ->
-                failConnectFlow(err.message ?: "OAuth sign-in failed")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                failConnectFlow(UserErrorMapper.map(err, context).message)
             }
         }
     }
 
-    fun cancelPkceSignIn() {
+    fun cancelConnecting() {
+        manualDisconnectRequested = true
+        connectJob?.cancel()
+        connectJob = null
         pkceAuthManager.cancelPendingAuth()
+        scope.launch(ioDispatcher) {
+            runCatching { gateway.disconnect() }
+        }
+        val feedback = ConnectionTestFeedback("Sign-in cancelled", isError = false)
         _state.update {
             it.copy(
                 isConnectingFlow = false,
+                isReconnecting = false,
                 connectSteps = emptyList(),
-                connectionTestStatus = "Sign-in cancelled",
+                connectionTestStatus = feedback.message,
+                connectionTestFeedback = feedback,
             )
         }
+    }
+
+    fun cancelPkceSignIn() {
+        cancelConnecting()
     }
 
     fun clearConnectProgress() {
         _state.update { it.copy(isConnectingFlow = false, connectSteps = emptyList()) }
     }
 
+    fun switchSavedServer(entry: SavedServerEntry) {
+        val rawUrl = entry.serverUrl.trim()
+        if (rawUrl.isBlank()) return
+        explicitConnectStarted = true
+        manualDisconnectRequested = false
+        connectJob?.cancel()
+        connectJob = scope.launch(ioDispatcher) {
+            val cleanUrl = resolveReachableServerUrl(rawUrl)
+            // Validate reachability BEFORE clearing authProviders, credentials, or local cache
+            val health = try {
+                httpClient.fetchHealth(cleanUrl)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val mapped = UserErrorMapper.map(err, context).message
+                val feedback = ConnectionTestFeedback(mapped, isError = true)
+                _state.update {
+                    it.copy(
+                        connectionTestStatus = mapped,
+                        connectionTestFeedback = feedback,
+                    )
+                }
+                showToast(mapped)
+                return@launch
+            }
+
+            val providers = runCatching { httpClient.fetchAuthProviders(cleanUrl).providers }
+                .getOrDefault(emptyList())
+            val connectorOk = runCatching { httpClient.fetchConnectorSetup(cleanUrl) }.isSuccess
+            val storedAuth = runCatching { tokenVault.getAuthSession() }.getOrNull()
+            val hasMatchingToken = storedAuth != null &&
+                HermesHttpClient.normalizeBaseUrl(storedAuth.serverUrl).equals(cleanUrl, ignoreCase = true) &&
+                storedAuth.accessToken.isNotBlank()
+
+            if (!hasMatchingToken && health.authRequired) {
+                val version = health.displayVersion.ifBlank { health.version.ifBlank { "1.0.x" } }
+                val feedback = ConnectionTestFeedback("Reachable: Hermes $version", isError = false)
+                _state.update {
+                    it.copy(
+                        authProviders = providers,
+                        connectorAvailable = connectorOk,
+                        connectionTestStatus = feedback.message,
+                        connectionTestFeedback = feedback,
+                    )
+                }
+                return@launch
+            }
+
+            beginConnectSteps("Server responds", "Signed in", "Catalog synced")
+            markConnectStepDone(stepIndex = 0)
+            try {
+                val mode = if (hasMatchingToken) storedAuth!!.mode else AuthMode.NONE
+                val token = if (hasMatchingToken) storedAuth!!.accessToken else null
+                prefs.saveServerConnection(cleanUrl, mode)
+                _state.update {
+                    it.copy(
+                        settings = it.settings.copy(serverUrl = cleanUrl, authMode = mode),
+                        authProviders = providers,
+                        connectorAvailable = connectorOk,
+                    )
+                }
+                connectGatewayAndSyncCatalog(cleanUrl = cleanUrl, bearerToken = token)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                failConnectFlow(UserErrorMapper.map(err, context).message)
+            }
+        }
+    }
+
+    fun reauthenticateServer(url: String, token: String) {
+        val trimmedUrl = url.trim()
+        val trimmedToken = token.trim()
+        if (trimmedUrl.isEmpty()) {
+            val feedback = ConnectionTestFeedback("Enter a server address", isError = true)
+            _state.update {
+                it.copy(
+                    connectionTestStatus = feedback.message,
+                    connectionTestFeedback = feedback,
+                )
+            }
+            return
+        }
+        explicitConnectStarted = true
+        manualDisconnectRequested = false
+        connectJob?.cancel()
+        connectJob = scope.launch(ioDispatcher) {
+            val cleanUrl = resolveReachableServerUrl(trimmedUrl)
+            beginConnectSteps("Server responds", "Signed in", "Catalog synced")
+            // Validate reachability BEFORE clearing or overwriting credentials
+            val health = try {
+                httpClient.fetchHealth(cleanUrl)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                failConnectFlow(UserErrorMapper.map(err, context).message)
+                return@launch
+            }
+            markConnectStepDone(stepIndex = 0)
+
+            try {
+                if (trimmedToken.isNotBlank()) {
+                    tokenVault.saveAuthSession(
+                        AuthSession(
+                            serverUrl = cleanUrl,
+                            mode = AuthMode.SESSION_TOKEN,
+                            accessToken = trimmedToken,
+                        ),
+                    )
+                    prefs.saveServerConnection(cleanUrl, AuthMode.SESSION_TOKEN)
+                    _state.update { it.copy(settings = it.settings.copy(serverUrl = cleanUrl, authMode = AuthMode.SESSION_TOKEN)) }
+                    connectGatewayAndSyncCatalog(cleanUrl = cleanUrl, bearerToken = trimmedToken)
+                } else if (!health.authRequired) {
+                    tokenVault.clearAuthSession()
+                    prefs.saveServerConnection(cleanUrl, AuthMode.NONE)
+                    _state.update { it.copy(settings = it.settings.copy(serverUrl = cleanUrl, authMode = AuthMode.NONE)) }
+                    connectGatewayAndSyncCatalog(cleanUrl = cleanUrl, bearerToken = null)
+                } else {
+                    failConnectFlow("Enter a valid session token")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                failConnectFlow(UserErrorMapper.map(err, context).message)
+            }
+        }
+    }
+
+    fun removeSavedServer(serverUrl: String) {
+        scope.launch(ioDispatcher) {
+            prefs.removeSavedServer(serverUrl)
+        }
+    }
+
     fun disconnectServer() {
         explicitConnectStarted = true
+        manualDisconnectRequested = true
+        connectJob?.cancel()
+        connectJob = null
         scope.launch(ioDispatcher) {
             runCatching { gateway.disconnect() }
             runCatching { tokenVault.clearAuthSession() }
@@ -697,15 +1003,19 @@ class HermesRepository(
             runCatching { prefs.clearConnectionSettings() }
             runCatching { localCache.clearForServerSwitch() }
             lastConnectedServerUrl = null
+            hasConnectedOnce = false
             activeVoiceSpeakSessionId = null
             initialCanonicalSyncComplete.set(false)
             explicitlySelectedSessionIds.clear()
             lastNotifiedSignatures.clear()
+            pendingGroupApprovalsByRoom.clear()
             stagedAttachmentBytes.clear()
             _state.update { st ->
                 st.copy(
                     connectionState = ConnectionState.Disconnected,
+                    isReconnecting = false,
                     connectionTestStatus = null,
+                    connectionTestFeedback = null,
                     isConnectingFlow = false,
                     connectSteps = emptyList(),
                     authProviders = emptyList(),
@@ -733,6 +1043,15 @@ class HermesRepository(
         result.onSuccess {
             val providers = runCatching { httpClient.fetchAuthProviders(cleanUrl).providers }.getOrDefault(emptyList())
             val connectorOk = runCatching { httpClient.fetchConnectorSetup(cleanUrl, bearerToken) }.isSuccess
+            runCatching {
+                prefs.saveServerEntry(
+                    SavedServerEntry(
+                        serverUrl = cleanUrl,
+                        displayLabel = deriveServerDisplayLabel(cleanUrl),
+                        lastConnectedAtMillis = nowMillis(),
+                    ),
+                )
+            }
             _state.update {
                 it.copy(
                     authProviders = providers,
@@ -771,25 +1090,41 @@ class HermesRepository(
 
         val providers = runCatching { httpClient.fetchAuthProviders(cleanUrl).providers }.getOrDefault(emptyList())
         val connectorOk = runCatching { httpClient.fetchConnectorSetup(cleanUrl, bearerToken) }.isSuccess
+        runCatching {
+            prefs.saveServerEntry(
+                SavedServerEntry(
+                    serverUrl = cleanUrl,
+                    displayLabel = deriveServerDisplayLabel(cleanUrl),
+                    lastConnectedAtMillis = nowMillis(),
+                ),
+            )
+        }
         refreshCatalogInternal()
         markConnectStepDone(stepIndex = 2)
 
         val version = health.displayVersion.ifBlank { health.version.ifBlank { "1.0.x" } }
+        val feedback = ConnectionTestFeedback("Connected to Hermes $version", isError = false)
         _state.update {
             it.copy(
                 isConnectingFlow = false,
                 authProviders = providers,
                 connectorAvailable = connectorOk,
-                connectionTestStatus = "Connected to Hermes $version",
+                connectionTestStatus = feedback.message,
+                connectionTestFeedback = feedback,
             )
         }
     }
 
+    private fun deriveServerDisplayLabel(serverUrl: String): String =
+        runCatching { java.net.URI(serverUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: serverUrl
+
     private fun beginConnectSteps(vararg labels: String) {
+        val feedback = ConnectionTestFeedback("Connecting...", isError = false)
         _state.update {
             it.copy(
                 isConnectingFlow = true,
-                connectionTestStatus = "Connecting...",
+                connectionTestStatus = feedback.message,
+                connectionTestFeedback = feedback,
                 connectSteps = labels.mapIndexed { idx, label ->
                     ConnectProgressStep(
                         id = "step-$idx",
@@ -817,6 +1152,7 @@ class HermesRepository(
     }
 
     private fun failConnectFlow(message: String) {
+        val feedback = ConnectionTestFeedback(message, isError = true)
         _state.update { st ->
             val updated = st.connectSteps.map { step ->
                 if (step.isActive) step.copy(isActive = false, error = message) else step
@@ -825,6 +1161,7 @@ class HermesRepository(
                 isConnectingFlow = false,
                 connectSteps = updated,
                 connectionTestStatus = message,
+                connectionTestFeedback = feedback,
             )
         }
     }
@@ -922,6 +1259,8 @@ class HermesRepository(
             val avatar = prof.avatarDataUrl ?: existing?.avatarDataUrl
             val savedLocalShape = currentState.settings.agentBuddyShapes[prof.id]
             val resolvedShape = savedLocalShape ?: prof.buddyShape
+            val savedLocalVisor = currentState.settings.agentBuddyVisors[prof.id]
+            val resolvedVisor = savedLocalVisor ?: prof.visorHex
 
             // Always bind agent:<id> to the canonical "Bot Chat" session unless the user
             // explicitly opened a different historical session from the session picker.
@@ -974,12 +1313,38 @@ class HermesRepository(
                 unreadCount = existing?.unreadCount ?: prof.unreadCount,
                 avatarDataUrl = avatar,
                 buddyShape = resolvedShape,
+                visorHex = resolvedVisor,
             )
         }
 
         val mergedGroups = groups.map { grp ->
             val existing = currentState.groups.firstOrNull { it.id == grp.id }
-            grp.copy(unreadCount = existing?.unreadCount ?: grp.unreadCount)
+            val recomputedStatuses = recomputeGroupMemberStatuses(
+                memberIds = grp.memberIds,
+                agents = mergedProfiles,
+                existingStatuses = existing?.memberStatuses.orEmpty().ifEmpty { grp.memberStatuses },
+            )
+            grp.copy(
+                unreadCount = existing?.unreadCount ?: grp.unreadCount,
+                memberNames = recomputedStatuses.map { it.displayName }.ifEmpty { grp.memberNames },
+                memberStatuses = recomputedStatuses,
+                pausedDiscussionEventId = existing?.pausedDiscussionEventId ?: grp.pausedDiscussionEventId,
+                pendingGroupRetries = existing?.pendingGroupRetries ?: grp.pendingGroupRetries,
+                groupLastError = existing?.groupLastError ?: grp.groupLastError,
+            )
+        }
+
+        val updatedGroupSessions = linkedMapOf<String, ChatSession>()
+        mergedGroups.forEach { grp ->
+            val gKey = PinnedEntry.keyFor(HomeItemKind.GROUP, grp.id)
+            val existingGroupSession = currentState.sessions[gKey]
+            if (existingGroupSession != null) {
+                updatedGroupSessions[gKey] = existingGroupSession.copy(
+                    title = grp.name,
+                    subtitle = "${grp.memberStatuses.size} agents",
+                    groupMembers = grp.memberStatuses,
+                )
+            }
         }
 
         runCatching {
@@ -987,11 +1352,7 @@ class HermesRepository(
         }
 
         _state.update { st ->
-            val nextSessions = if (sessionsToRebind.isEmpty()) {
-                st.sessions
-            } else {
-                st.sessions + sessionsToRebind
-            }
+            val nextSessions = st.sessions + updatedGroupSessions + sessionsToRebind
             st.copy(
                 agents = mergedProfiles,
                 groups = mergedGroups,
@@ -1000,6 +1361,7 @@ class HermesRepository(
             )
         }
         sessionsToRebind.forEach { (k, s) -> persistSessionAsync(k, s) }
+        updatedGroupSessions.forEach { (k, s) -> persistSessionAsync(k, s) }
 
         // Proactively subscribe to and hydrate canonical Bot Chats so full history is loaded
         // and the gateway streams new routines, briefs, and cross-device replies live.
@@ -1058,24 +1420,112 @@ class HermesRepository(
 
     fun openProject(projectId: String) {
         scope.launch(ioDispatcher) {
-            val project = _state.value.projects.firstOrNull { it.id == projectId }
-            val pinnedIds = _state.value.settings.pinnedKeys.toList()
-            launch {
-                val list = runCatching {
-                    gateway.getProjectSessionsList(
-                        projectId = projectId,
-                        profile = project?.agentProfileId,
-                        pinnedIds = pinnedIds,
-                    )
-                }.getOrNull() ?: return@launch
+            refreshProjectInternal(projectId)
+        }
+    }
 
-                _state.update { st ->
-                    st.copy(projectSessions = st.projectSessions + (projectId to list))
+    fun refreshProjectIfStale(
+        projectId: String,
+        force: Boolean = false,
+        staleThresholdMs: Long = SCREEN_ENTRY_STALE_MS,
+    ) {
+        if (_state.value.connectionState !is ConnectionState.Connected) return
+        val key = "project:$projectId"
+        val now = nowMillis()
+        val last = staleRefreshTimestamps[key] ?: 0L
+        if (!force && (now - last) < staleThresholdMs) return
+        staleRefreshTimestamps[key] = now
+        scope.launch(ioDispatcher) {
+            refreshProjectInternal(projectId)
+        }
+    }
+
+    fun refreshRoutineDetail(routineId: String, force: Boolean = false) {
+        if (_state.value.connectionState !is ConnectionState.Connected) return
+        val key = "routine:$routineId"
+        val now = nowMillis()
+        val last = staleRefreshTimestamps[key] ?: 0L
+        if (!force && (now - last) < SCREEN_ENTRY_STALE_MS) return
+        staleRefreshTimestamps[key] = now
+        scope.launch(ioDispatcher) {
+            refreshRoutinesInternal()
+            val serverUrl = _state.value.settings.serverUrl
+            if (serverUrl.isNotBlank()) {
+                val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+                val runs = runCatching {
+                    httpClient.fetchRoutineRuns(baseUrl = serverUrl, jobId = routineId, bearerToken = token)
+                }.getOrNull()
+                if (runs != null) {
+                    _state.update { st ->
+                        st.copy(routines = st.routines.map { r -> if (r.id == routineId) r.copy(recentRuns = runs) else r })
+                    }
+                    runCatching { localCache.replaceRoutines(_state.value.routines) }
                 }
             }
-            launch {
-                refreshProjectKanbanInternal(projectId)
+        }
+    }
+
+    fun refreshSessionIfStale(
+        sessionKey: String,
+        force: Boolean = false,
+        staleThresholdMs: Long = SCREEN_ENTRY_STALE_MS,
+    ) {
+        if (_state.value.connectionState !is ConnectionState.Connected) return
+        val session = _state.value.sessions[sessionKey] ?: return
+        val key = "session:$sessionKey"
+        val now = nowMillis()
+        val last = staleRefreshTimestamps[key] ?: 0L
+        if (!force && (now - last) < staleThresholdMs) return
+        staleRefreshTimestamps[key] = now
+        scope.launch(ioDispatcher) {
+            val groupId = session.groupId
+            if (session.kind == HomeItemKind.GROUP && !groupId.isNullOrBlank()) {
+                refreshGroupSessionInternal(groupId)
+            } else if (!session.id.startsWith("sess-")) {
+                resumeSessionInternal(sessionKey, session.id, session.agentProfileId)
             }
+        }
+    }
+
+    suspend fun searchCachedMessages(query: String): List<CachedMessageSearchHit> = withContext(ioDispatcher) {
+        runCatching { localCache.searchMessages(query) }.getOrDefault(emptyList())
+    }
+
+    private suspend fun refreshProjectInternal(projectId: String) {
+        val project = _state.value.projects.firstOrNull { it.id == projectId }
+        val pinnedIds = _state.value.settings.pinnedKeys.toList()
+        val sessionsDeferred = runCatching {
+            gateway.getProjectSessionsList(
+                projectId = projectId,
+                profile = project?.agentProfileId,
+                pinnedIds = pinnedIds,
+            )
+        }.getOrNull()
+        if (sessionsDeferred != null) {
+            _state.update { st ->
+                st.copy(projectSessions = st.projectSessions + (projectId to sessionsDeferred))
+            }
+        }
+        refreshProjectKanbanInternal(projectId)
+    }
+
+    private suspend fun refreshOpenGroupSessionsInternal() {
+        val openGroupIds = _state.value.sessions.values
+            .filter { it.kind == HomeItemKind.GROUP && !it.groupId.isNullOrBlank() }
+            .mapNotNull { it.groupId }
+            .distinct()
+        openGroupIds.forEach { roomId ->
+            val isWorking = refreshGroupSessionInternal(roomId)
+            if (isWorking) {
+                ensureGroupBackstopPolling(roomId, justSent = false)
+            }
+        }
+    }
+
+    private suspend fun refreshActiveProjectsInternal() {
+        val activeProjectIds = (_state.value.projectSessions.keys + _state.value.projectKanban.keys).distinct()
+        activeProjectIds.forEach { projectId ->
+            refreshProjectInternal(projectId)
         }
     }
 
@@ -1646,7 +2096,9 @@ class HermesRepository(
     }
 
     fun removeStagedAttachment(sessionKey: String, attachmentId: String) {
+        val removed = _state.value.sessions[sessionKey]?.stagedAttachments?.firstOrNull { it.id == attachmentId }
         stagedAttachmentBytes.remove(attachmentId)
+        removed?.localFilePath?.let { path -> runCatching { File(path).delete() } }
         _state.update { st ->
             val session = st.sessions[sessionKey] ?: return@update st
             st.copy(
@@ -1656,6 +2108,87 @@ class HermesRepository(
                     )
                 ),
             )
+        }
+    }
+
+    /**
+     * Stages inbound Share-to-Doomie / `ACTION_PROCESS_TEXT` content into the target conversation's
+     * draft and `stagedAttachments` WITHOUT ever auto-sending (`prompt.submit` / `groups.send`).
+     */
+    fun stageSharedContent(
+        sessionKey: String,
+        sharedText: String? = null,
+        sharedAttachments: List<ChatAttachment> = emptyList(),
+        attachmentBytes: Map<String, ByteArray> = emptyMap(),
+    ) {
+        if (sessionKey.isBlank()) return
+        attachmentBytes.forEach { (id, bytes) ->
+            stagedAttachmentBytes[id] = bytes
+        }
+        val cleanShared = sharedText?.trim()?.takeIf { it.isNotEmpty() }
+
+        // Ensure target session exists in state without dispatching any turn
+        if (_state.value.sessions[sessionKey] == null) {
+            when {
+                sessionKey.startsWith("agent:") -> {
+                    val agentId = sessionKey.removePrefix("agent:")
+                    if (agentId.isNotBlank()) {
+                        openAgentSession(agentId)
+                    }
+                }
+                sessionKey.startsWith("group:") -> {
+                    val groupId = sessionKey.removePrefix("group:")
+                    val grp = _state.value.groups.firstOrNull { it.id == groupId }
+                    if (groupId.isNotBlank()) {
+                        val created = ChatSession(
+                            id = groupId,
+                            kind = HomeItemKind.GROUP,
+                            targetId = groupId,
+                            title = grp?.name ?: groupId,
+                            subtitle = "${grp?.memberIds?.size ?: 0} agents",
+                            agentProfileId = grp?.memberIds?.firstOrNull() ?: "default",
+                            groupId = groupId,
+                            groupMembers = grp?.memberStatuses.orEmpty(),
+                        )
+                        _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to created)) }
+                        persistSessionAsync(sessionKey, created)
+                    }
+                }
+            }
+        }
+
+        var draftToPersist: String? = null
+        _state.update { st ->
+            val nextSettings = if (cleanShared != null) {
+                val existingDraft = st.settings.sessionDrafts[sessionKey].orEmpty()
+                val merged = if (existingDraft.isBlank()) {
+                    cleanShared
+                } else {
+                    "$existingDraft\n$cleanShared"
+                }.take(4000)
+                draftToPersist = merged
+                st.settings.copy(sessionDrafts = st.settings.sessionDrafts + (sessionKey to merged))
+            } else {
+                st.settings
+            }
+            val currentSession = st.sessions[sessionKey]
+            val nextSessions = if (currentSession != null && sharedAttachments.isNotEmpty()) {
+                val existingIds = currentSession.stagedAttachments.mapTo(HashSet()) { it.id }
+                val toAdd = sharedAttachments.filter { it.id !in existingIds }
+                st.sessions + (
+                    sessionKey to currentSession.copy(
+                        stagedAttachments = currentSession.stagedAttachments + toAdd,
+                    )
+                )
+            } else {
+                st.sessions
+            }
+            st.copy(settings = nextSettings, sessions = nextSessions)
+        }
+        draftToPersist?.let { draft ->
+            scope.launch(ioDispatcher) {
+                runCatching { prefs.saveSessionDraft(sessionKey, draft) }
+            }
         }
     }
 
@@ -1674,17 +2207,18 @@ class HermesRepository(
         val isGroup = session.kind == HomeItemKind.GROUP && session.groupId != null
         val nextSeq = session.lastSeq + 1L
         val isCurrentlyOffline = _state.value.connectionState !is ConnectionState.Connected &&
-            _state.value.settings.serverUrl.isNotBlank() &&
-            attachmentsToSend.isEmpty()
+            _state.value.settings.serverUrl.isNotBlank()
 
+        val persistedAttachments = persistOutboxAttachmentFiles(attachmentsToSend)
         val userMsg = ChatMessage(
             id = eventId,
             author = MessageAuthor.USER,
             text = clean,
             timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
-            attachments = attachmentsToSend,
+            attachments = persistedAttachments,
             seq = nextSeq,
             isPendingSend = isCurrentlyOffline,
+            outboxStatus = if (isCurrentlyOffline) OutboxStatus.PENDING else null,
         )
 
         val updated = session.copy(
@@ -1708,228 +2242,451 @@ class HermesRepository(
             )
         }
         syncBackgroundServiceState()
-        scope.launch(ioDispatcher) {
-            runCatching { localCache.saveSession(sessionKey, updated) }
-            if (hadDraft) {
-                runCatching { prefs.saveSessionDraft(sessionKey, "") }
-            }
-        }
+
+        val outboxEntry = OutboxMessage(
+            messageId = eventId,
+            sessionKey = sessionKey,
+            text = clean,
+            mentions = mentions,
+            voiceTurn = voiceTurn,
+            attachments = persistedAttachments,
+            status = OutboxStatus.PENDING,
+            createdAtMillis = nowMillis(),
+            attemptCount = 0,
+        )
 
         if (isCurrentlyOffline) {
-            offlineOutbox.add(
-                QueuedOutgoingMessage(
-                    sessionKey = sessionKey,
-                    messageId = eventId,
-                    text = clean,
-                    mentions = mentions,
-                    voiceTurn = voiceTurn,
-                ),
-            )
+            scope.launch(ioDispatcher) {
+                runCatching { localCache.saveSession(sessionKey, updated) }
+                runCatching { localCache.upsertOutbox(outboxEntry) }
+                if (hadDraft) {
+                    runCatching { prefs.saveSessionDraft(sessionKey, "") }
+                }
+            }
             ensureBackgroundConnected()
             return
         }
 
         scope.launch(ioDispatcher) {
-            val uploadedIds = mutableSetOf<String>()
-            try {
-                val activeSession = if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
-                    updated
-                } else {
-                    ensureSubscribedSession(sessionKey, updated)
-                }
+            runCatching { localCache.saveSession(sessionKey, updated) }
+            runCatching { localCache.upsertOutbox(outboxEntry) }
+            if (hadDraft) {
+                runCatching { prefs.saveSessionDraft(sessionKey, "") }
+            }
+            dispatchOutboxEntry(outboxEntry, isInitialOnlineSend = true)
+        }
+    }
 
-                val baseUrl = _state.value.settings.serverUrl
-                for (att in attachmentsToSend) {
-                    val rawBytes = stagedAttachmentBytes[att.id]
-                    if (rawBytes != null) {
-                        if (att.isImage) {
-                            gateway.attachImageBytes(
-                                sessionId = activeSession.id,
-                                profile = activeSession.agentProfileId,
-                                bytes = rawBytes,
-                                mimeType = att.mimeType,
-                                filename = att.name,
-                            )
-                            stagedAttachmentBytes.remove(att.id)
-                            uploadedIds += att.id
-                        } else if (baseUrl.isNotBlank()) {
-                            val uploaded = httpClient.uploadChatFile(
-                                baseUrl = baseUrl,
-                                fileName = att.name,
-                                mimeType = att.mimeType,
-                                bytes = rawBytes,
-                                profile = activeSession.agentProfileId,
-                            )
-                            gateway.attachFile(
-                                sessionId = activeSession.id,
-                                profile = activeSession.agentProfileId,
-                                stagedPath = uploaded.path,
-                                name = att.name,
-                                mimeType = att.mimeType,
-                            )
-                            stagedAttachmentBytes.remove(att.id)
-                            uploadedIds += att.id
-                        }
-                    }
-                }
-
-                val targetGroupId = activeSession.groupId
-                if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
-                    markGroupOptimisticallyWorking(targetGroupId, clean, mentions)
-                    gateway.sendGroupMessage(
-                        roomId = targetGroupId,
-                        text = clean,
-                        mentions = mentions,
-                        eventId = userMsg.id,
+    fun retryOutboxMessage(sessionKey: String, messageId: String) {
+        _state.update { st ->
+            val cur = st.sessions[sessionKey] ?: return@update st
+            val nextMsgs = cur.messages.map { m ->
+                if (m.id == messageId) {
+                    m.copy(
+                        isPendingSend = true,
+                        outboxStatus = OutboxStatus.PENDING,
+                        outboxError = null,
                     )
-                    ensureGroupBackstopPolling(targetGroupId, justSent = true)
                 } else {
-                    try {
-                        gateway.submitPrompt(
-                            sessionId = activeSession.id,
-                            profile = activeSession.agentProfileId,
-                            text = clean,
-                            voiceTurn = voiceTurn,
-                            submissionId = eventId,
-                        )
-                    } catch (submitErr: Throwable) {
-                        val msg = submitErr.message.orEmpty()
-                        if (msg.contains("permission_denied", ignoreCase = true) ||
-                            msg.contains("resume", ignoreCase = true) ||
-                            msg.contains("not_found", ignoreCase = true)
-                        ) {
-                            val recovered = ensureSubscribedSession(sessionKey, activeSession, forceResubscribe = true)
-                            gateway.submitPrompt(
-                                sessionId = recovered.id,
-                                profile = recovered.agentProfileId,
-                                text = clean,
-                                voiceTurn = voiceTurn,
-                                submissionId = eventId,
-                            )
-                        } else {
-                            throw submitErr
-                        }
-                    }
+                    m
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                val remaining = attachmentsToSend.filter {
-                    it.id !in uploadedIds && stagedAttachmentBytes.containsKey(it.id)
-                }
-                if (remaining.isNotEmpty()) {
-                    _state.update { st ->
-                        val current = st.sessions[sessionKey]
-                        if (current != null && current.id == session.id) {
-                            val existingIds = current.stagedAttachments.mapTo(HashSet()) { it.id }
-                            val toRestore = remaining.filter { it.id !in existingIds }
-                            st.copy(
-                                sessions = st.sessions + (
-                                    sessionKey to current.copy(stagedAttachments = current.stagedAttachments + toRestore)
-                                ),
-                            )
-                        } else {
-                            st
-                        }
-                    }
-                }
-                if (remaining.isEmpty() && attachmentsToSend.isEmpty()) {
-                    // Offline-first resilience: queue the message for automatic retry once reconnected
-                    offlineOutbox.add(
-                        QueuedOutgoingMessage(
+            }
+            st.copy(sessions = st.sessions + (sessionKey to cur.copy(messages = nextMsgs)))
+        }
+        scope.launch(ioDispatcher) {
+            val existingOutbox = runCatching { localCache.getOutboxMessage(messageId) }.getOrNull()
+            val msgInState = _state.value.sessions[sessionKey]?.messages?.firstOrNull { it.id == messageId }
+            if (existingOutbox != null) {
+                runCatching { localCache.markOutboxPending(messageId, existingOutbox.attemptCount) }
+            } else if (msgInState != null) {
+                val persistedAtts = persistOutboxAttachmentFiles(msgInState.attachments)
+                runCatching {
+                    localCache.upsertOutbox(
+                        OutboxMessage(
+                            messageId = messageId,
                             sessionKey = sessionKey,
-                            messageId = eventId,
-                            text = clean,
-                            mentions = mentions,
-                            voiceTurn = voiceTurn,
+                            text = msgInState.text,
+                            localAudioPath = msgInState.voiceNote?.localAudioPath,
+                            attachments = persistedAtts,
+                            status = OutboxStatus.PENDING,
+                            createdAtMillis = nowMillis(),
                         ),
                     )
-                    _state.update { st ->
-                        val cur = st.sessions[sessionKey] ?: return@update st
-                        val nextMsgs = cur.messages.map { m ->
-                            if (m.id == eventId) m.copy(isPendingSend = true) else m
-                        }
-                        st.copy(
-                            sessions = st.sessions + (
-                                sessionKey to cur.copy(
-                                    messages = nextMsgs,
-                                    isStreaming = false,
-                                    activeMood = BuddyMood.IDLE,
-                                )
-                            ),
-                        )
-                    }
-                    ensureBackgroundConnected()
-                } else {
-                    appendAgentMessage(sessionKey, "Connection error: ${err.message ?: "send failed"}")
                 }
-            } finally {
-                val currentSession = _state.value.sessions[sessionKey]
-                if (currentSession == null || currentSession.id != session.id) {
-                    attachmentsToSend.forEach { stagedAttachmentBytes.remove(it.id) }
+            }
+            _state.value.sessions[sessionKey]?.let { runCatching { localCache.saveSession(sessionKey, it) } }
+
+            if (_state.value.connectionState is ConnectionState.Connected) {
+                flushOfflineOutbox(targetMessageId = messageId)
+            } else {
+                ensureBackgroundConnected()
+            }
+        }
+    }
+
+    fun editFailedOutboxMessage(sessionKey: String, messageId: String): String {
+        val currentSession = _state.value.sessions[sessionKey] ?: return ""
+        val targetMsg = currentSession.messages.firstOrNull { it.id == messageId } ?: return ""
+        val recoveredText = targetMsg.text
+        val attachmentsToRestore = targetMsg.attachments
+
+        _state.update { st ->
+            val cur = st.sessions[sessionKey] ?: return@update st
+            val nextMsgs = cur.messages.filterNot { it.id == messageId }
+            val existingAttIds = cur.stagedAttachments.mapTo(HashSet()) { it.id }
+            val restoredAtts = attachmentsToRestore.filter { it.id !in existingAttIds }
+            val nextDrafts = if (recoveredText.isBlank()) {
+                st.settings.sessionDrafts - sessionKey
+            } else {
+                st.settings.sessionDrafts + (sessionKey to recoveredText.take(4000))
+            }
+            st.copy(
+                settings = st.settings.copy(sessionDrafts = nextDrafts),
+                sessions = st.sessions + (
+                    sessionKey to cur.copy(
+                        messages = nextMsgs,
+                        stagedAttachments = cur.stagedAttachments + restoredAtts,
+                    )
+                ),
+            )
+        }
+
+        scope.launch(ioDispatcher) {
+            attachmentsToRestore.forEach { att ->
+                val path = att.localFilePath
+                if (!path.isNullOrBlank() && !stagedAttachmentBytes.containsKey(att.id)) {
+                    runCatching {
+                        val file = File(path)
+                        if (file.isFile) {
+                            stagedAttachmentBytes[att.id] = file.readBytes()
+                        }
+                    }
+                }
+            }
+            runCatching { localCache.deleteOutbox(messageId) }
+            _state.value.sessions[sessionKey]?.let { runCatching { localCache.saveSession(sessionKey, it) } }
+            runCatching { prefs.saveSessionDraft(sessionKey, recoveredText) }
+        }
+        return recoveredText
+    }
+
+    fun cancelOutboxMessage(sessionKey: String, messageId: String) {
+        val targetMsg = _state.value.sessions[sessionKey]?.messages?.firstOrNull { it.id == messageId }
+        _state.update { st ->
+            val cur = st.sessions[sessionKey] ?: return@update st
+            val nextMsgs = cur.messages.filterNot { it.id == messageId }
+            st.copy(sessions = st.sessions + (sessionKey to cur.copy(messages = nextMsgs)))
+        }
+        scope.launch(ioDispatcher) {
+            val outboxEntry = runCatching { localCache.getOutboxMessage(messageId) }.getOrNull()
+            cleanupOutboxAttachmentFiles(targetMsg?.attachments.orEmpty() + outboxEntry?.attachments.orEmpty())
+            runCatching { localCache.deleteOutbox(messageId) }
+            _state.value.sessions[sessionKey]?.let { runCatching { localCache.saveSession(sessionKey, it) } }
+        }
+    }
+
+    private suspend fun flushOfflineOutbox(targetMessageId: String? = null) {
+        outboxFlushMutex.withLock {
+            val allEntries = runCatching { localCache.loadPendingOutbox() }.getOrDefault(emptyList())
+            val pending = allEntries.filter { entry ->
+                entry.status == OutboxStatus.PENDING ||
+                    (targetMessageId == null && entry.status == OutboxStatus.FAILED && entry.attemptCount < 3) ||
+                    (targetMessageId != null && entry.messageId == targetMessageId)
+            }
+            if (pending.isEmpty()) return
+            for (queued in pending) {
+                if (_state.value.connectionState !is ConnectionState.Connected) break
+                val dispatched = dispatchOutboxEntry(queued, isInitialOnlineSend = false)
+                if (!dispatched && _state.value.connectionState !is ConnectionState.Connected) {
+                    break
                 }
             }
         }
     }
 
-    private suspend fun flushOfflineOutbox() {
-        val pending = offlineOutbox.toList()
-        if (pending.isEmpty()) return
-        for (queued in pending) {
-            if (_state.value.connectionState !is ConnectionState.Connected) break
-            val session = _state.value.sessions[queued.sessionKey]
-            if (session == null) {
-                offlineOutbox.remove(queued)
-                continue
+    private suspend fun dispatchOutboxEntry(
+        queued: OutboxMessage,
+        isInitialOnlineSend: Boolean,
+    ): Boolean {
+        val session = _state.value.sessions[queued.sessionKey]
+        if (session == null) {
+            runCatching { localCache.deleteOutbox(queued.messageId) }
+            cleanupOutboxAttachmentFiles(queued.attachments)
+            return false
+        }
+
+        val result = runCatching {
+            val activeSession = if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
+                session
+            } else {
+                ensureSubscribedSession(queued.sessionKey, session)
             }
-            val result = runCatching {
-                val activeSession = if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
-                    session
-                } else {
-                    ensureSubscribedSession(queued.sessionKey, session)
+
+            // If this is a queued/failed voice note whose transcription didn't finish yet,
+            // re-transcribe the saved local WAV clip before submitting.
+            var effectiveText = queued.text
+            if (queued.voiceTurn && effectiveText.isBlank()) {
+                val voiceMsg = activeSession.messages.firstOrNull { it.id == queued.messageId }
+                val vn = voiceMsg?.voiceNote
+                val wavPath = queued.localAudioPath?.takeIf { it.isNotBlank() }
+                    ?: vn?.localAudioPath?.takeIf { it.isNotBlank() }
+                val wavFile = wavPath?.let { File(it) }
+                if (wavFile == null || !wavFile.isFile) {
+                    throw IllegalStateException("Voice note audio file unavailable")
                 }
-                val targetGroupId = activeSession.groupId
-                if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
-                    markGroupOptimisticallyWorking(targetGroupId, queued.text, queued.mentions)
-                    gateway.sendGroupMessage(
-                        roomId = targetGroupId,
-                        text = queued.text,
-                        mentions = queued.mentions,
-                        eventId = queued.messageId,
-                    )
-                    ensureGroupBackstopPolling(targetGroupId, justSent = true)
-                } else {
+                val wavBytes = wavFile.readBytes()
+                val pcmBytes = if (wavBytes.size > 44) wavBytes.copyOfRange(44, wavBytes.size) else ByteArray(0)
+                val settingsNow = _state.value.settings
+                val useLocalStt = settingsNow.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET &&
+                    parakeetStt.modelState.value is ParakeetModelState.Ready
+                val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+                val clip = RecordedVoiceClip(
+                    pcmBytes = pcmBytes,
+                    wavBytes = wavBytes,
+                    durationSeconds = vn?.durationSeconds ?: 0,
+                    waveformBars = vn?.waveformBars ?: emptyList(),
+                    useOnDeviceStt = useLocalStt,
+                    baseUrl = settingsNow.serverUrl,
+                    profile = activeSession.agentProfileId,
+                    bearerToken = token,
+                )
+                val transcribed = voiceEngine.transcribeVoiceClip(clip).getOrThrow().trim()
+                if (transcribed.isEmpty()) {
+                    throw IllegalStateException("No speech detected in voice note")
+                }
+                effectiveText = transcribed
+                runCatching { localCache.upsertOutbox(queued.copy(text = transcribed)) }
+                _state.update { st ->
+                    val cur = st.sessions[queued.sessionKey] ?: return@update st
+                    val updatedMsgs = cur.messages.map { m ->
+                        if (m.id == queued.messageId) {
+                            m.copy(
+                                text = transcribed,
+                                voiceNote = m.voiceNote?.copy(
+                                    isTranscribing = false,
+                                    transcript = transcribed,
+                                ),
+                            )
+                        } else {
+                            m
+                        }
+                    }
+                    st.copy(sessions = st.sessions + (queued.sessionKey to cur.copy(messages = updatedMsgs)))
+                }
+            }
+
+            val baseUrl = _state.value.settings.serverUrl
+            for (att in queued.attachments) {
+                val rawBytes = stagedAttachmentBytes[att.id]
+                    ?: att.localFilePath?.let { path ->
+                        runCatching { File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+                    }
+                if (rawBytes != null) {
+                    if (att.isImage) {
+                        gateway.attachImageBytes(
+                            sessionId = activeSession.id,
+                            profile = activeSession.agentProfileId,
+                            bytes = rawBytes,
+                            mimeType = att.mimeType,
+                            filename = att.name,
+                        )
+                    } else if (baseUrl.isNotBlank()) {
+                        val uploaded = httpClient.uploadChatFile(
+                            baseUrl = baseUrl,
+                            fileName = att.name,
+                            mimeType = att.mimeType,
+                            bytes = rawBytes,
+                            profile = activeSession.agentProfileId,
+                        )
+                        gateway.attachFile(
+                            sessionId = activeSession.id,
+                            profile = activeSession.agentProfileId,
+                            stagedPath = uploaded.path,
+                            name = att.name,
+                            mimeType = att.mimeType,
+                        )
+                    }
+                }
+            }
+
+            val targetGroupId = activeSession.groupId
+            if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
+                markGroupOptimisticallyWorking(targetGroupId, effectiveText, queued.mentions)
+                gateway.sendGroupMessage(
+                    roomId = targetGroupId,
+                    text = effectiveText,
+                    mentions = queued.mentions,
+                    eventId = queued.messageId,
+                )
+                ensureGroupBackstopPolling(targetGroupId, justSent = true)
+            } else {
+                try {
                     gateway.submitPrompt(
                         sessionId = activeSession.id,
                         profile = activeSession.agentProfileId,
-                        text = queued.text,
+                        text = effectiveText,
                         voiceTurn = queued.voiceTurn,
                         submissionId = queued.messageId,
                     )
-                }
-            }
-            if (result.isSuccess) {
-                offlineOutbox.remove(queued)
-                _state.update { st ->
-                    val cur = st.sessions[queued.sessionKey] ?: return@update st
-                    val nextMsgs = cur.messages.map { m ->
-                        if (m.id == queued.messageId) m.copy(isPendingSend = false) else m
+                } catch (submitErr: Throwable) {
+                    val msg = submitErr.message.orEmpty()
+                    if (msg.contains("permission_denied", ignoreCase = true) ||
+                        msg.contains("resume", ignoreCase = true) ||
+                        msg.contains("not_found", ignoreCase = true)
+                    ) {
+                        val recovered = ensureSubscribedSession(queued.sessionKey, activeSession, forceResubscribe = true)
+                        gateway.submitPrompt(
+                            sessionId = recovered.id,
+                            profile = recovered.agentProfileId,
+                            text = effectiveText,
+                            voiceTurn = queued.voiceTurn,
+                            submissionId = queued.messageId,
+                        )
+                    } else {
+                        throw submitErr
                     }
-                    st.copy(
-                        sessions = st.sessions + (
-                            queued.sessionKey to cur.copy(
-                                messages = nextMsgs,
-                                isStreaming = true,
-                                activeMood = BuddyMood.THINKING,
-                            )
-                        ),
-                    )
                 }
-            } else {
-                // Connection dropped again; keep remaining items in outbox for next reconnect
-                break
             }
         }
+
+        if (result.isSuccess) {
+            runCatching { localCache.markOutboxSent(queued.messageId) }
+            cleanupOutboxAttachmentFiles(queued.attachments)
+            var updatedSession: ChatSession? = null
+            _state.update { st ->
+                val cur = st.sessions[queued.sessionKey] ?: return@update st
+                val nextMsgs = cur.messages.map { m ->
+                    if (m.id == queued.messageId) {
+                        m.copy(
+                            isPendingSend = false,
+                            outboxStatus = null,
+                            outboxError = null,
+                        )
+                    } else {
+                        m
+                    }
+                }
+                val next = cur.copy(
+                    messages = nextMsgs,
+                    isStreaming = true,
+                    activeMood = BuddyMood.THINKING,
+                )
+                updatedSession = next
+                st.copy(sessions = st.sessions + (queued.sessionKey to next))
+            }
+            updatedSession?.let { runCatching { localCache.saveSession(queued.sessionKey, it) } }
+            return true
+        }
+
+        val err = result.exceptionOrNull()!!
+        if (err is CancellationException) throw err
+
+        val isOfflineOrTransient = _state.value.connectionState !is ConnectionState.Connected ||
+            isTransientTransportError(err)
+
+        if (isOfflineOrTransient) {
+            runCatching { localCache.markOutboxPending(queued.messageId, queued.attemptCount + 1) }
+            var updatedSession: ChatSession? = null
+            _state.update { st ->
+                val cur = st.sessions[queued.sessionKey] ?: return@update st
+                val nextMsgs = cur.messages.map { m ->
+                    if (m.id == queued.messageId) {
+                        m.copy(
+                            isPendingSend = true,
+                            outboxStatus = OutboxStatus.PENDING,
+                            outboxError = null,
+                        )
+                    } else {
+                        m
+                    }
+                }
+                val next = cur.copy(
+                    messages = nextMsgs,
+                    isStreaming = false,
+                    activeMood = BuddyMood.IDLE,
+                )
+                updatedSession = next
+                st.copy(sessions = st.sessions + (queued.sessionKey to next))
+            }
+            updatedSession?.let { runCatching { localCache.saveSession(queued.sessionKey, it) } }
+            if (isInitialOnlineSend) {
+                ensureBackgroundConnected()
+            }
+        } else {
+            val mappedErr = UserErrorMapper.map(err, context).message
+            runCatching { localCache.markOutboxFailed(queued.messageId, mappedErr, queued.attemptCount + 1) }
+            var updatedSession: ChatSession? = null
+            _state.update { st ->
+                val cur = st.sessions[queued.sessionKey] ?: return@update st
+                val nextMsgs = cur.messages.map { m ->
+                    if (m.id == queued.messageId) {
+                        m.copy(
+                            isPendingSend = false,
+                            outboxStatus = OutboxStatus.FAILED,
+                            outboxError = mappedErr,
+                        )
+                    } else {
+                        m
+                    }
+                }
+                val next = cur.copy(
+                    messages = nextMsgs,
+                    isStreaming = false,
+                    activeMood = BuddyMood.IDLE,
+                )
+                updatedSession = next
+                st.copy(sessions = st.sessions + (queued.sessionKey to next))
+            }
+            updatedSession?.let { runCatching { localCache.saveSession(queued.sessionKey, it) } }
+            showToast(mappedErr)
+        }
+        return false
+    }
+
+    private fun outboxAttachmentsDir(): File =
+        File(context.filesDir, "outbox_attachments").apply { mkdirs() }
+
+    private fun persistOutboxAttachmentFiles(attachments: List<ChatAttachment>): List<ChatAttachment> {
+        if (attachments.isEmpty()) return emptyList()
+        val dir = outboxAttachmentsDir()
+        return attachments.map { att ->
+            val existingPath = att.localFilePath
+            if (!existingPath.isNullOrBlank() && File(existingPath).isFile) {
+                att
+            } else {
+                val bytes = stagedAttachmentBytes[att.id]
+                if (bytes != null) {
+                    val file = File(dir, att.id)
+                    val written = runCatching {
+                        file.writeBytes(bytes)
+                        file.absolutePath
+                    }.getOrNull()
+                    if (written != null) att.copy(localFilePath = written) else att
+                } else {
+                    att
+                }
+            }
+        }
+    }
+
+    private fun cleanupOutboxAttachmentFiles(attachments: List<ChatAttachment>) {
+        attachments.forEach { att ->
+            stagedAttachmentBytes.remove(att.id)
+            att.localFilePath?.let { path ->
+                runCatching { File(path).delete() }
+            }
+        }
+    }
+
+    private fun isTransientTransportError(err: Throwable): Boolean {
+        val msg = err.message.orEmpty().lowercase()
+        return err is java.io.IOException ||
+            "not connected" in msg ||
+            "connection closed" in msg ||
+            "broken pipe" in msg ||
+            "reset by peer" in msg ||
+            "timed out" in msg ||
+            "timeout" in msg
     }
 
     private suspend fun ensureSubscribedSession(
@@ -2099,13 +2856,36 @@ class HermesRepository(
                 val groupId = session.groupId
                 val memberId = approval.memberId
                 if (memberId != null && groupId != null) {
+                    var pendingList = pendingGroupApprovalsByRoom[groupId].orEmpty()
+                    var matchedApproval = findMatchingGroupApproval(pendingList, approval, memberId)
+                    if (matchedApproval == null) {
+                        val freshSnapshot = runCatching { gateway.getGroupStateSnapshot(groupId) }.getOrNull()
+                        if (freshSnapshot != null) {
+                            pendingList = freshSnapshot.pendingApprovals
+                            if (pendingList.isNotEmpty()) {
+                                pendingGroupApprovalsByRoom[groupId] = pendingList
+                            } else {
+                                pendingGroupApprovalsByRoom.remove(groupId)
+                            }
+                            matchedApproval = findMatchingGroupApproval(pendingList, approval, memberId)
+                        }
+                    }
+                    val resolvedTaskId = matchedApproval?.taskId?.takeIf { it.isNotBlank() } ?: approval.requestId
+                    val rawGen = matchedApproval?.executionGeneration ?: 1L
+                    val resolvedExecutionGen = if (rawGen < 1L) 1L else rawGen
+                    val resolvedRequestId = matchedApproval?.requestId?.takeIf { it.isNotBlank() } ?: approval.requestId
+                    val groupChoice = if (effectiveChoice == ApprovalChoice.DENY) {
+                        ApprovalChoice.DENY
+                    } else {
+                        ApprovalChoice.ONCE
+                    }
                     gateway.approveGroupMember(
                         roomId = groupId,
                         memberId = memberId,
-                        taskId = approval.requestId,
-                        executionGeneration = 0L,
-                        choice = effectiveChoice,
-                        requestId = approval.requestId,
+                        taskId = resolvedTaskId,
+                        executionGeneration = resolvedExecutionGen,
+                        choice = groupChoice,
+                        requestId = resolvedRequestId,
                     )
                 } else {
                     gateway.respondApproval(
@@ -2332,11 +3112,19 @@ class HermesRepository(
                 }
             }
             st.copy(
+                groups = st.groups.map { g ->
+                    if (g.id == groupId) {
+                        g.copy(pausedDiscussionEventId = null)
+                    } else {
+                        g
+                    }
+                },
                 sessions = st.sessions + (
                     sessionKey to cur.copy(
                         isStreaming = true,
                         activeMood = BuddyMood.THINKING,
                         groupMembers = nextMembers,
+                        pausedDiscussionEventId = null,
                     )
                 ),
             )
@@ -2407,43 +3195,48 @@ class HermesRepository(
     ): Boolean {
         val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
         val existing = _state.value.sessions[sessionKey]
+        val existingGroup = _state.value.groups.firstOrNull { it.id == groupId }
         // Only use incremental sinceSeq if we already hold server-synced messages;
         // self-heals automatically if an earlier fetch couldn't decode events.
         val hasSyncedMessages = existing?.messages?.any { it.seq > 0L } == true
         val sinceSeq = if (hasSyncedMessages) existing?.lastSeq?.takeIf { it > 0L } else null
 
         val groupStateEl = runCatching { gateway.getGroupState(groupId) }.getOrNull()
+        val groupSnapshot = groupStateEl?.let { runCatching { parseGroupState(it) }.getOrNull() }
         val logEvents = runCatching { gateway.getGroupLog(groupId, sinceSeq = sinceSeq) }
             .getOrDefault(emptyList())
 
         val stateObj = groupStateEl as? JsonObject
         val roomObj = (stateObj?.get("room") as? JsonObject) ?: stateObj
-        val driverObj = stateObj?.get("driver_status") as? JsonObject
-        val legacyDriverStatus = (stateObj?.get("driver_status") as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val isWorking = (driverObj?.get("working") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
-            ?: (legacyDriverStatus.equals("working", ignoreCase = true) || legacyDriverStatus.equals("running", ignoreCase = true))
-        val isBlocked = (driverObj?.get("blocked") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        val isWorking = groupSnapshot?.working ?: false
+        val isBlocked = groupSnapshot?.blocked ?: false
+        val pendingRetries = groupSnapshot?.pendingRetries.orEmpty()
+        val groupLastError = groupSnapshot?.lastError
 
         val memberActivity = mutableMapOf<String, Pair<String, String?>>()
-        (driverObj?.get("member_activity") as? JsonArray)?.forEach { item ->
-            val actObj = item as? JsonObject ?: return@forEach
-            val mid = (actObj["member_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return@forEach
-            val stStr = (actObj["status"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
-            val toolStr = (actObj["tool"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            memberActivity[mid.lowercase()] = stStr to toolStr
+        groupSnapshot?.memberActivity?.forEach { act ->
+            memberActivity[act.memberId.lowercase()] = act.status to act.tool
         }
-        (driverObj?.get("pending_actions") as? JsonArray)?.forEach { item ->
-            val actObj = item as? JsonObject ?: return@forEach
-            val kindStr = (actObj["kind"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
-            val mid = (actObj["member_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            if (kindStr == "approval" && mid != null) {
-                memberActivity[mid.lowercase()] = "waiting_approval" to null
-            }
+        val pendingApprovals = groupSnapshot?.pendingApprovals.orEmpty()
+        if (pendingApprovals.isNotEmpty()) {
+            pendingGroupApprovalsByRoom[groupId] = pendingApprovals
+        } else if (groupSnapshot != null) {
+            pendingGroupApprovalsByRoom.remove(groupId)
+        }
+        pendingApprovals.forEach { ap ->
+            memberActivity[ap.memberId.lowercase()] = "waiting_approval" to null
         }
         val activeToolLabel = memberActivity.values.firstNotNullOfOrNull { it.second }
 
         val parsedMembers = parseGroupMembersFromState(roomObj, memberActivity)
+        val resolvedPausedDiscussionId = resolvePausedDiscussionEventId(
+            events = logEvents,
+            initialPausedId = if (sinceSeq == null) {
+                null
+            } else {
+                existing?.pausedDiscussionEventId ?: existingGroup?.pausedDiscussionEventId
+            },
+        )
 
         val currentAgents = _state.value.agents
         val incomingMsgs = logEvents.mapNotNull { ev ->
@@ -2492,19 +3285,26 @@ class HermesRepository(
         val groupObj = _state.value.groups.firstOrNull { it.id == groupId }
         val serverMembers = parsedMembers.ifEmpty {
             groupObj?.memberStatuses.orEmpty().map { m ->
+                val ag = currentAgents.firstOrNull { it.id.equals(m.agentId, ignoreCase = true) }
                 val act = memberActivity[m.agentId.lowercase()]
                 val liveMood = moodFromGroupActivity(act?.first, act?.second)
-                m.copy(mood = liveMood)
+                m.copy(
+                    displayName = ag?.displayName ?: m.displayName,
+                    accentHex = ag?.accentHex ?: m.accentHex,
+                    buddyShape = ag?.buddyShape ?: m.buddyShape,
+                    mood = liveMood,
+                )
             }.ifEmpty {
                 groupObj?.memberIds.orEmpty().mapIndexed { idx, id ->
-                    val ag = currentAgents.firstOrNull { it.id == id }
+                    val ag = currentAgents.firstOrNull { it.id.equals(id, ignoreCase = true) }
                     val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
                     val act = memberActivity[id.lowercase()]
                     GroupMemberStatus(
-                        agentId = id,
+                        agentId = ag?.id ?: id,
                         displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
                         accentHex = ag?.accentHex ?: accents[idx % accents.size],
                         mood = moodFromGroupActivity(act?.first, act?.second),
+                        buddyShape = ag?.buddyShape ?: BuddyShape.defaultFor(id),
                     )
                 }
             }
@@ -2555,7 +3355,11 @@ class HermesRepository(
                     !trimmed.equals("[SILENT]", ignoreCase = true) &&
                     !trimmed.equals("NO_REPLY", ignoreCase = true)
             }
+            val resolvedTitle = (roomObj?.get("name") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: groupObj?.name?.takeIf { it.isNotBlank() }
+                ?: base.title
             val next = base.copy(
+                title = resolvedTitle,
                 messages = mergedMsgs,
                 groupMembers = resolvedMembers,
                 lastSeq = maxSeq,
@@ -2567,20 +3371,29 @@ class HermesRepository(
                     else -> BuddyMood.IDLE
                 },
                 activeToolLabel = if (effectiveWorking) activeToolLabel else null,
+                pausedDiscussionEventId = resolvedPausedDiscussionId,
+                pendingGroupRetries = pendingRetries,
+                groupLastError = groupLastError,
             )
             toPersist = next
             st.copy(
                 groups = st.groups.map { g ->
                     if (g.id == groupId) {
                         g.copy(
+                            name = resolvedTitle,
                             driverStatus = if (effectiveWorking) "working" else "idle",
                             isActive = effectiveWorking,
+                            memberIds = if (resolvedMembers.isNotEmpty()) resolvedMembers.map { it.agentId } else g.memberIds,
+                            memberNames = if (resolvedMembers.isNotEmpty()) resolvedMembers.map { it.displayName } else g.memberNames,
                             memberStatuses = resolvedMembers.ifEmpty { g.memberStatuses },
                             latestSeq = maxOf(g.latestSeq, maxSeq),
                             lastPreview = latestPreviewMsg?.let { m ->
                                 if (m.author == MessageAuthor.AGENT) "${m.senderName}: ${m.text.take(80)}"
                                 else m.text.take(80)
                             } ?: g.lastPreview,
+                            pausedDiscussionEventId = resolvedPausedDiscussionId,
+                            pendingGroupRetries = pendingRetries,
+                            groupLastError = groupLastError,
                         )
                     } else {
                         g
@@ -2590,7 +3403,42 @@ class HermesRepository(
             )
         }
         toPersist?.let { persistSessionAsync(sessionKey, it) }
+        persistCatalogAsync()
         return serverWorking
+    }
+
+    private fun resolvePausedDiscussionEventId(
+        events: List<dev.hermes.android.core.model.GroupRoomEvent>,
+        initialPausedId: String? = null,
+    ): String? {
+        var pausedId: String? = initialPausedId?.takeIf { it.isNotBlank() }
+        var lastUserEventId: String? = null
+        for (ev in events.sortedBy { it.seq }) {
+            val kindLower = ev.kind.trim().lowercase()
+            when {
+                kindLower == "message.user" -> {
+                    lastUserEventId = ev.eventId.takeIf { it.isNotBlank() } ?: lastUserEventId
+                    pausedId = null
+                }
+                kindLower == "room.continued" ||
+                    kindLower == "room.stop_requested" ||
+                    kindLower == "room.members_changed" -> {
+                    pausedId = null
+                }
+                kindLower == "room.activity" -> {
+                    val statusLower = ev.activityStatus?.trim()?.lowercase().orEmpty()
+                    val reasonLower = ev.reasonCode?.trim()?.lowercase().orEmpty()
+                    if (statusLower == "bounded" || reasonLower == "bounded") {
+                        pausedId = ev.discussionEventId?.takeIf { it.isNotBlank() }
+                            ?: lastUserEventId
+                            ?: pausedId
+                    } else if (statusLower == "settled" || statusLower == "idle" || statusLower == "running") {
+                        pausedId = null
+                    }
+                }
+            }
+        }
+        return pausedId
     }
 
     fun createGroup(name: String, memberIds: List<String>, context: String? = null) {
@@ -2621,13 +3469,38 @@ class HermesRepository(
                     context = context,
                     memberDisplayNames = displayNames,
                 )
+                val enrichedStatuses = recomputeGroupMemberStatuses(
+                    memberIds = created.memberIds.ifEmpty { cleanMembers },
+                    agents = _state.value.agents,
+                    existingStatuses = created.memberStatuses,
+                )
+                val enrichedGroup = created.copy(
+                    memberIds = enrichedStatuses.map { it.agentId },
+                    memberNames = enrichedStatuses.map { it.displayName },
+                    memberStatuses = enrichedStatuses,
+                )
+                val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, enrichedGroup.id)
                 _state.update { st ->
-                    val nextGroups = listOf(created) + st.groups.filterNot { it.id == created.id }
-                    st.copy(groups = nextGroups)
+                    val nextGroups = listOf(enrichedGroup) + st.groups.filterNot { it.id == enrichedGroup.id }
+                    val existingSession = st.sessions[sessionKey]
+                    val nextSessions = if (existingSession != null) {
+                        st.sessions + (
+                            sessionKey to existingSession.copy(
+                                title = enrichedGroup.name,
+                                subtitle = "${enrichedStatuses.size} agents",
+                                groupMembers = enrichedStatuses,
+                            )
+                        )
+                    } else {
+                        st.sessions
+                    }
+                    st.copy(groups = nextGroups, sessions = nextSessions)
                 }
                 persistCatalogAsync()
+                refreshCatalogInternal()
+                refreshGroupSessionInternal(enrichedGroup.id)
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to create group")
+                showToast(UserErrorMapper.map(err, this@HermesRepository.context).message)
             }
         }
     }
@@ -2635,34 +3508,186 @@ class HermesRepository(
     fun renameGroup(roomId: String, name: String) {
         val clean = name.trim()
         if (clean.isEmpty()) return
+        val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+        val prevGroups = _state.value.groups
+        val prevSession = _state.value.sessions[sessionKey]
+        _state.update { st ->
+            st.copy(
+                groups = st.groups.map { if (it.id == roomId) it.copy(name = clean) else it },
+                sessions = st.sessions[sessionKey]?.let { s ->
+                    st.sessions + (sessionKey to s.copy(title = clean))
+                } ?: st.sessions,
+            )
+        }
         scope.launch(ioDispatcher) {
             runCatching {
                 gateway.renameGroup(roomId, clean)
-                val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+                persistCatalogAsync()
+                _state.value.sessions[sessionKey]?.let { persistSessionAsync(sessionKey, it) }
+                refreshCatalogInternal()
+                refreshGroupSessionInternal(roomId)
+            }.onFailure { err ->
                 _state.update { st ->
                     st.copy(
-                        groups = st.groups.map { if (it.id == roomId) it.copy(name = clean) else it },
-                        sessions = st.sessions[sessionKey]?.let { s ->
-                            st.sessions + (sessionKey to s.copy(title = clean))
-                        } ?: st.sessions,
+                        groups = prevGroups,
+                        sessions = if (prevSession != null) st.sessions + (sessionKey to prevSession) else st.sessions,
                     )
                 }
-                persistCatalogAsync()
-            }.onFailure { err ->
-                showToast(err.message ?: "Failed to rename group")
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
 
     fun updateGroupMembers(roomId: String, memberIds: List<String>) {
-        if (memberIds.isEmpty()) return
+        val uniqueMembers = linkedMapOf<String, String>()
+        memberIds.forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isNotEmpty()) {
+                uniqueMembers.putIfAbsent(trimmed.lowercase(), trimmed)
+            }
+        }
+        val cleanMembers = uniqueMembers.values.toList()
+        if (cleanMembers.size < HermesGatewayClient.MIN_GROUP_MEMBERS) {
+            showToast("Select at least ${HermesGatewayClient.MIN_GROUP_MEMBERS} agents for a group")
+            return
+        }
+        if (cleanMembers.size > HermesGatewayClient.MAX_GROUP_MEMBERS) {
+            showToast("Groups support up to ${HermesGatewayClient.MAX_GROUP_MEMBERS} agents")
+            return
+        }
+
+        val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+        val prevGroups = _state.value.groups
+        val prevSession = _state.value.sessions[sessionKey]
+        val existingStatuses = prevSession?.groupMembers.orEmpty()
+            .ifEmpty { prevGroups.firstOrNull { it.id == roomId }?.memberStatuses.orEmpty() }
+        val optimisticStatuses = recomputeGroupMemberStatuses(
+            memberIds = cleanMembers,
+            agents = _state.value.agents,
+            existingStatuses = existingStatuses,
+        )
+        val optimisticSubtitle = "${optimisticStatuses.size} agents"
+        var updatedSessionToPersist: ChatSession? = null
+
+        _state.update { st ->
+            val nextGroups = st.groups.map { g ->
+                if (g.id == roomId) {
+                    g.copy(
+                        memberIds = optimisticStatuses.map { it.agentId },
+                        memberNames = optimisticStatuses.map { it.displayName },
+                        memberStatuses = optimisticStatuses,
+                    )
+                } else {
+                    g
+                }
+            }
+            val nextSessions = st.sessions[sessionKey]?.let { s ->
+                val updated = s.copy(
+                    groupMembers = optimisticStatuses,
+                    subtitle = optimisticSubtitle,
+                )
+                updatedSessionToPersist = updated
+                st.sessions + (sessionKey to updated)
+            } ?: st.sessions
+            st.copy(groups = nextGroups, sessions = nextSessions)
+        }
+
+        val displayNames = _state.value.agents.associate { it.id to it.displayName }
         scope.launch(ioDispatcher) {
             runCatching {
-                gateway.updateGroupMembers(roomId, memberIds)
-                refreshCatalogInternal()
-                openGroupSession(roomId)
+                localCache.replaceCatalog(_state.value.agents, _state.value.groups, _state.value.projects)
+                updatedSessionToPersist?.let { localCache.saveSession(sessionKey, it) }
+            }
+            runCatching {
+                gateway.updateGroupMembers(
+                    roomId = roomId,
+                    members = cleanMembers,
+                    memberDisplayNames = displayNames,
+                )
+                val serverGroups = runCatching { gateway.listGroups() }.getOrNull()
+                if (serverGroups != null) {
+                    val agentsNow = _state.value.agents
+                    val merged = serverGroups.map { grp ->
+                        val prev = _state.value.groups.firstOrNull { it.id == grp.id }
+                        val ids = if (grp.id == roomId && grp.memberIds.isEmpty()) cleanMembers else grp.memberIds
+                        val statuses = recomputeGroupMemberStatuses(
+                            memberIds = ids,
+                            agents = agentsNow,
+                            existingStatuses = prev?.memberStatuses.orEmpty().ifEmpty { grp.memberStatuses },
+                        )
+                        grp.copy(
+                            unreadCount = prev?.unreadCount ?: grp.unreadCount,
+                            memberIds = statuses.map { it.agentId },
+                            memberNames = statuses.map { it.displayName },
+                            memberStatuses = statuses,
+                            pausedDiscussionEventId = prev?.pausedDiscussionEventId,
+                            pendingGroupRetries = prev?.pendingGroupRetries.orEmpty(),
+                            groupLastError = prev?.groupLastError,
+                        )
+                    }
+                    _state.update { st ->
+                        val refreshedGroup = merged.firstOrNull { it.id == roomId }
+                        val curSession = st.sessions[sessionKey]
+                        val nextSessions = if (curSession != null && refreshedGroup != null) {
+                            st.sessions + (
+                                sessionKey to curSession.copy(
+                                    title = refreshedGroup.name,
+                                    subtitle = "${refreshedGroup.memberStatuses.size} agents",
+                                    groupMembers = refreshedGroup.memberStatuses,
+                                )
+                            )
+                        } else {
+                            st.sessions
+                        }
+                        st.copy(groups = merged, sessions = nextSessions)
+                    }
+                    runCatching { localCache.replaceCatalog(_state.value.agents, _state.value.groups, _state.value.projects) }
+                    _state.value.sessions[sessionKey]?.let { runCatching { localCache.saveSession(sessionKey, it) } }
+                }
+                refreshGroupSessionInternal(roomId)
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to update group members")
+                _state.update { st ->
+                    st.copy(
+                        groups = prevGroups,
+                        sessions = if (prevSession != null) st.sessions + (sessionKey to prevSession) else st.sessions,
+                    )
+                }
+                showToast(UserErrorMapper.map(err, context).message)
+            }
+        }
+    }
+
+    fun disbandGroup(roomId: String) {
+        activeGroupPollJobs.remove(roomId)?.cancel()
+        val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+        val prevGroups = _state.value.groups
+        val prevSession = _state.value.sessions[sessionKey]
+        _state.update { st ->
+            st.copy(
+                groups = st.groups.filterNot { it.id == roomId },
+                sessions = st.sessions - sessionKey,
+            )
+        }
+        scope.launch(ioDispatcher) {
+            runCatching {
+                localCache.replaceCatalog(_state.value.agents, _state.value.groups, _state.value.projects)
+            }
+            if (_state.value.connectionState is ConnectionState.Connected) {
+                runCatching {
+                    gateway.callRpc(
+                        method = "groups.disband",
+                        params = buildJsonObject { put("room_id", roomId) },
+                    )
+                    refreshCatalogInternal()
+                }.onFailure { err ->
+                    _state.update { st ->
+                        st.copy(
+                            groups = prevGroups,
+                            sessions = if (prevSession != null) st.sessions + (sessionKey to prevSession) else st.sessions,
+                        )
+                    }
+                    showToast(UserErrorMapper.map(err, context).message)
+                }
             }
         }
     }
@@ -2679,6 +3704,7 @@ class HermesRepository(
                             driverStatus = "idle",
                             isActive = false,
                             memberStatuses = g.memberStatuses.map { it.copy(mood = BuddyMood.IDLE) },
+                            pausedDiscussionEventId = null,
                         )
                     } else {
                         g
@@ -2691,6 +3717,7 @@ class HermesRepository(
                             activeMood = BuddyMood.IDLE,
                             activeToolLabel = null,
                             groupMembers = cur.groupMembers.map { it.copy(mood = BuddyMood.IDLE) },
+                            pausedDiscussionEventId = null,
                         )
                     )
                 } else {
@@ -2700,28 +3727,109 @@ class HermesRepository(
         }
         scope.launch(ioDispatcher) {
             runCatching { gateway.stopGroup(roomId) }
-                .onFailure { err -> showToast(err.message ?: "Failed to stop group") }
+                .onFailure { err -> showToast(UserErrorMapper.map(err, context).message) }
             refreshGroupSessionInternal(roomId)
         }
     }
 
     fun continueGroup(roomId: String) {
         scope.launch(ioDispatcher) {
+            val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+            var discussionEventId = _state.value.sessions[sessionKey]?.pausedDiscussionEventId
+                ?.takeIf { it.isNotBlank() }
+                ?: _state.value.groups.firstOrNull { it.id == roomId }?.pausedDiscussionEventId
+                    ?.takeIf { it.isNotBlank() }
+
+            if (discussionEventId == null) {
+                runCatching { gateway.getGroupStateSnapshot(roomId) }
+                val fullLog = runCatching { gateway.getGroupLog(roomId, sinceSeq = null) }.getOrDefault(emptyList())
+                discussionEventId = resolvePausedDiscussionEventId(fullLog, initialPausedId = null)
+            }
+
+            if (discussionEventId.isNullOrBlank()) {
+                showToast(context.getString(R.string.group_no_paused_discussion))
+                return@launch
+            }
+
             runCatching {
-                gateway.continueGroup(roomId)
+                gateway.continueGroup(roomId = roomId, discussionEventId = discussionEventId)
+                _state.update { st ->
+                    val cur = st.sessions[sessionKey]
+                    st.copy(
+                        groups = st.groups.map { g ->
+                            if (g.id == roomId) g.copy(pausedDiscussionEventId = null) else g
+                        },
+                        sessions = if (cur != null) {
+                            st.sessions + (sessionKey to cur.copy(pausedDiscussionEventId = null))
+                        } else {
+                            st.sessions
+                        },
+                    )
+                }
                 refreshGroupSessionInternal(roomId)
                 ensureGroupBackstopPolling(roomId)
-            }.onFailure { err -> showToast(err.message ?: "Failed to continue group") }
+            }.onFailure { err ->
+                showToast(UserErrorMapper.map(err, context).message)
+            }
         }
     }
 
-    fun retryGroup(roomId: String) {
+    fun retryGroup(roomId: String, action: GroupPendingRetryAction? = null) {
         scope.launch(ioDispatcher) {
+            val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+            var targetAction = action
+                ?: _state.value.sessions[sessionKey]?.pendingGroupRetries?.firstOrNull()
+                ?: _state.value.groups.firstOrNull { it.id == roomId }?.pendingGroupRetries?.firstOrNull()
+
+            if (targetAction == null) {
+                val snapshot = runCatching { gateway.getGroupStateSnapshot(roomId) }.getOrNull()
+                if (snapshot != null) {
+                    _state.update { st ->
+                        val cur = st.sessions[sessionKey]
+                        st.copy(
+                            groups = st.groups.map { g ->
+                                if (g.id == roomId) {
+                                    g.copy(
+                                        pendingGroupRetries = snapshot.pendingRetries,
+                                        groupLastError = snapshot.lastError,
+                                    )
+                                } else {
+                                    g
+                                }
+                            },
+                            sessions = if (cur != null) {
+                                st.sessions + (
+                                    sessionKey to cur.copy(
+                                        pendingGroupRetries = snapshot.pendingRetries,
+                                        groupLastError = snapshot.lastError,
+                                    )
+                                )
+                            } else {
+                                st.sessions
+                            },
+                        )
+                    }
+                    targetAction = snapshot.pendingRetries.firstOrNull()
+                }
+            }
+
+            if (targetAction == null || targetAction.memberId.isBlank() || targetAction.taskId.isBlank()) {
+                showToast(context.getString(R.string.group_nothing_pending_retry))
+                return@launch
+            }
+
             runCatching {
-                gateway.retryGroup(roomId)
+                gateway.retryGroup(
+                    roomId = roomId,
+                    memberId = targetAction.memberId,
+                    taskId = targetAction.taskId,
+                    executionGeneration = targetAction.executionGeneration.coerceAtLeast(1L),
+                )
                 refreshGroupSessionInternal(roomId)
                 ensureGroupBackstopPolling(roomId)
-            }.onFailure { err -> showToast(err.message ?: "Failed to retry group") }
+            }.onFailure { err ->
+                showToast(UserErrorMapper.map(err, context).message)
+            }
         }
     }
 
@@ -2746,8 +3854,10 @@ class HermesRepository(
                     st.copy(projects = nextProjects)
                 }
                 persistCatalogAsync()
+                refreshCatalogInternal()
+                refreshProjectKanbanInternal(created.id)
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to create project")
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -2757,25 +3867,30 @@ class HermesRepository(
         name: String? = null,
         description: String? = null,
     ) {
+        val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
+        val prevProjects = _state.value.projects
+        if (cleanName != null) {
+            _state.update { st ->
+                st.copy(
+                    projects = st.projects.map {
+                        if (it.id == projectId) it.copy(label = cleanName) else it
+                    },
+                )
+            }
+        }
         scope.launch(ioDispatcher) {
             runCatching {
                 gateway.updateProject(
                     projectId = projectId,
-                    name = name?.trim()?.takeIf { it.isNotEmpty() },
+                    name = cleanName,
                     description = description,
                 )
-                if (!name.isNullOrBlank()) {
-                    _state.update { st ->
-                        st.copy(
-                            projects = st.projects.map {
-                                if (it.id == projectId) it.copy(label = name.trim()) else it
-                            },
-                        )
-                    }
-                    persistCatalogAsync()
-                }
+                persistCatalogAsync()
+                refreshCatalogInternal()
+                refreshProjectKanbanInternal(projectId)
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to update project")
+                _state.update { it.copy(projects = prevProjects) }
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -2903,6 +4018,7 @@ class HermesRepository(
         val prev = _state.value.routines
         _state.update { st ->
             st.copy(
+                runningRoutineIds = st.runningRoutineIds + routineId,
                 routines = st.routines.map { r ->
                     if (r.id == routineId) {
                         r.copy(
@@ -2918,14 +4034,24 @@ class HermesRepository(
         }
         scope.launch(ioDispatcher) {
             val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
-            runCatching {
+            try {
                 httpClient.runRoutineNow(baseUrl = serverUrl, jobId = routineId, bearerToken = token)
                 showToast("Routine triggered")
                 refreshRoutinesInternal()
                 loadRoutineRuns(routineId)
-            }.onFailure { err ->
+                // Follow-up refresh after ~2s to capture newly recorded run history
+                scope.launch(ioDispatcher) {
+                    delay(2_000L)
+                    refreshRoutinesInternal()
+                    loadRoutineRuns(routineId)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 _state.update { it.copy(routines = prev) }
-                showToast(err.message ?: "Failed to run routine")
+                showToast(UserErrorMapper.map(err, context).message)
+            } finally {
+                _state.update { st -> st.copy(runningRoutineIds = st.runningRoutineIds - routineId) }
             }
         }
     }
@@ -3390,11 +4516,71 @@ class HermesRepository(
                 )
                 runCatching { localCache.replaceProjectKanbanTasks(projectId, optimisticTasks) }
                 showToast("Moved to ${targetStage.label}")
+                refreshProjectKanbanInternal(projectId)
             }.onFailure { err ->
                 _state.update { st ->
                     st.copy(projectKanban = st.projectKanban + (projectId to prevState))
                 }
-                showToast(err.message ?: "Failed to move task")
+                showToast(UserErrorMapper.map(err, context).message)
+            }
+        }
+    }
+
+    fun updateKanbanTask(
+        projectId: String,
+        taskId: String,
+        title: String? = null,
+        description: String? = null,
+        stage: KanbanStage? = null,
+        assignee: String? = null,
+        branch: String? = null,
+        priority: String? = null,
+    ) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val prevState = _state.value.projectKanban[projectId] ?: return
+        val slug = prevState.boardSlug.takeIf { it.isNotBlank() }
+            ?: resolveBoardSlugForProject(_state.value.projects.firstOrNull { it.id == projectId })
+        val optimisticTasks = prevState.tasks.map { t ->
+            if (t.id == taskId) {
+                t.copy(
+                    title = title?.trim()?.takeIf { it.isNotEmpty() } ?: t.title,
+                    description = description?.trim() ?: t.description,
+                    stage = stage ?: t.stage,
+                    agentProfileId = assignee?.trim()?.takeIf { it.isNotEmpty() } ?: t.agentProfileId,
+                    branch = branch?.trim() ?: t.branch,
+                    priority = priority?.trim() ?: t.priority,
+                )
+            } else {
+                t
+            }
+        }
+        _state.update { st ->
+            st.copy(projectKanban = st.projectKanban + (projectId to prevState.copy(tasks = optimisticTasks)))
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.updateKanbanTask(
+                    baseUrl = serverUrl,
+                    taskId = taskId,
+                    boardSlug = slug,
+                    stage = stage,
+                    title = title?.trim()?.takeIf { it.isNotEmpty() },
+                    description = description?.trim(),
+                    assignee = assignee?.trim(),
+                    branch = branch?.trim(),
+                    priority = priority?.trim(),
+                    bearerToken = token,
+                )
+                runCatching { localCache.replaceProjectKanbanTasks(projectId, optimisticTasks) }
+                showToast("Updated task")
+                refreshProjectKanbanInternal(projectId)
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(projectKanban = st.projectKanban + (projectId to prevState))
+                }
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -3423,13 +4609,24 @@ class HermesRepository(
                 )
                 runCatching { localCache.replaceProjectKanbanTasks(projectId, nextTasks) }
                 showToast("Deleted task")
+                refreshProjectKanbanInternal(projectId)
             }.onFailure { err ->
                 _state.update { st ->
                     st.copy(projectKanban = st.projectKanban + (projectId to prevState))
                 }
-                showToast(err.message ?: "Failed to delete task")
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
+    }
+
+    fun dispatchKanbanTask(projectId: String, taskId: String? = null) {
+        if (taskId != null) {
+            val currentTask = _state.value.projectKanban[projectId]?.tasks?.firstOrNull { it.id == taskId }
+            if (currentTask != null && currentTask.stage == KanbanStage.TODO) {
+                moveKanbanTask(projectId, taskId, KanbanStage.READY)
+            }
+        }
+        dispatchProjectKanban(projectId)
     }
 
     fun dispatchProjectKanban(projectId: String) {
@@ -3445,7 +4642,7 @@ class HermesRepository(
                 showToast("Dispatcher triggered")
                 refreshProjectKanbanInternal(projectId)
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to trigger dispatcher")
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -3772,28 +4969,63 @@ class HermesRepository(
             val transcriptResult = voiceEngine.transcribeVoiceClip(clip)
             val transcript = transcriptResult.getOrNull()?.trim().orEmpty()
             if (transcript.isEmpty()) {
-                val errMsg = transcriptResult.exceptionOrNull()?.message
+                val err = transcriptResult.exceptionOrNull()
+                val isOfflineOrTransient = err != null && (
+                    _state.value.connectionState !is ConnectionState.Connected ||
+                        isTransientTransportError(err)
+                    )
+                val mappedErr = if (err != null) {
+                    UserErrorMapper.map(err, context).message
+                } else {
+                    "No speech detected in voice note"
+                }
+                val nextStatus = if (isOfflineOrTransient) OutboxStatus.PENDING else OutboxStatus.FAILED
+                val outboxEntry = OutboxMessage(
+                    messageId = msgId,
+                    sessionKey = sessionKey,
+                    text = "",
+                    mentions = emptyList(),
+                    voiceTurn = true,
+                    localAudioPath = wavFile.absolutePath,
+                    attachments = emptyList(),
+                    status = nextStatus,
+                    errorMessage = if (nextStatus == OutboxStatus.FAILED) mappedErr else null,
+                    createdAtMillis = nowMillis(),
+                    attemptCount = if (nextStatus == OutboxStatus.FAILED) 1 else 0,
+                )
+                runCatching { localCache.upsertOutbox(outboxEntry) }
+                var persistedFailedSession: ChatSession? = null
                 _state.update { st ->
                     val cur = st.sessions[sessionKey] ?: return@update st
                     val updatedMsgs = cur.messages.map { m ->
                         if (m.id == msgId) {
                             m.copy(
+                                isPendingSend = nextStatus == OutboxStatus.PENDING,
+                                outboxStatus = nextStatus,
+                                outboxError = if (nextStatus == OutboxStatus.FAILED) mappedErr else null,
                                 voiceNote = m.voiceNote?.copy(
                                     isTranscribing = false,
-                                    transcript = if (errMsg != null) null else "",
+                                    transcript = null,
                                 ),
                             )
                         } else {
                             m
                         }
                     }
-                    st.copy(sessions = st.sessions + (sessionKey to cur.copy(messages = updatedMsgs)))
+                    val updated = cur.copy(messages = updatedMsgs)
+                    persistedFailedSession = updated
+                    st.copy(sessions = st.sessions + (sessionKey to updated))
                 }
-                showToast(errMsg ?: "No speech detected in voice note")
+                persistedFailedSession?.let { persistSessionAsync(sessionKey, it) }
+                if (isOfflineOrTransient) {
+                    ensureBackgroundConnected()
+                } else {
+                    showToast(mappedErr)
+                }
                 return@launch
             }
 
-            // Update bubble with transcript and kick off agent streaming or live voice steer
+            val isCurrentlyOffline = _state.value.connectionState !is ConnectionState.Connected
             val stillStreamingNow = _state.value.sessions[sessionKey]?.isStreaming == true && !isGroup
             val shouldDispatchAsSteer = wasStreamingAtRecord && stillStreamingNow
             var sessionToDispatch: ChatSession? = null
@@ -3804,6 +5036,9 @@ class HermesRepository(
                         m.copy(
                             text = transcript,
                             isSteer = shouldDispatchAsSteer,
+                            isPendingSend = isCurrentlyOffline && !shouldDispatchAsSteer,
+                            outboxStatus = if (isCurrentlyOffline && !shouldDispatchAsSteer) OutboxStatus.PENDING else null,
+                            outboxError = null,
                             voiceNote = m.voiceNote?.copy(
                                 isTranscribing = false,
                                 transcript = transcript,
@@ -3815,8 +5050,12 @@ class HermesRepository(
                 }
                 val updated = cur.copy(
                     messages = updatedMsgs,
-                    isStreaming = true,
-                    activeMood = if (shouldDispatchAsSteer) cur.activeMood else BuddyMood.THINKING,
+                    isStreaming = !isCurrentlyOffline,
+                    activeMood = when {
+                        isCurrentlyOffline -> BuddyMood.IDLE
+                        shouldDispatchAsSteer -> cur.activeMood
+                        else -> BuddyMood.THINKING
+                    },
                 )
                 sessionToDispatch = updated
                 st.copy(sessions = st.sessions + (sessionKey to updated))
@@ -3825,61 +5064,92 @@ class HermesRepository(
             persistSessionAsync(sessionKey, dispatchSession)
             syncBackgroundServiceState()
 
-            runCatching {
-                val activeSession = if (dispatchSession.kind == HomeItemKind.GROUP && dispatchSession.groupId != null) {
-                    dispatchSession
-                } else {
-                    ensureSubscribedSession(sessionKey, dispatchSession)
-                }
-                val targetGroupId = activeSession.groupId
-                if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
-                    markGroupOptimisticallyWorking(targetGroupId, transcript, emptyList())
-                    gateway.sendGroupMessage(
-                        roomId = targetGroupId,
+            if (shouldDispatchAsSteer) {
+                runCatching {
+                    val activeSession = ensureSubscribedSession(sessionKey, dispatchSession)
+                    gateway.steerSession(activeSession.id, transcript)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    val outboxEntry = OutboxMessage(
+                        messageId = msgId,
+                        sessionKey = sessionKey,
                         text = transcript,
                         mentions = emptyList(),
-                        eventId = msgId,
+                        voiceTurn = true,
+                        attachments = emptyList(),
+                        status = OutboxStatus.PENDING,
+                        createdAtMillis = nowMillis(),
+                        attemptCount = 0,
                     )
-                    ensureGroupBackstopPolling(targetGroupId, justSent = true)
-                } else if (shouldDispatchAsSteer) {
-                    gateway.steerSession(activeSession.id, transcript)
-                } else {
-                    try {
-                        gateway.submitPrompt(
-                            sessionId = activeSession.id,
-                            profile = activeSession.agentProfileId,
-                            text = transcript,
-                            voiceTurn = true,
-                            submissionId = msgId,
-                        )
-                    } catch (submitErr: Throwable) {
-                        val msg = submitErr.message.orEmpty()
-                        if (msg.contains("permission_denied", ignoreCase = true) ||
-                            msg.contains("resume", ignoreCase = true) ||
-                            msg.contains("not_found", ignoreCase = true)
-                        ) {
-                            val recovered = ensureSubscribedSession(sessionKey, activeSession, forceResubscribe = true)
-                            gateway.submitPrompt(
-                                sessionId = recovered.id,
-                                profile = recovered.agentProfileId,
-                                text = transcript,
-                                voiceTurn = true,
-                                submissionId = msgId,
+                    runCatching { localCache.upsertOutbox(outboxEntry) }
+                    val isTransient = _state.value.connectionState !is ConnectionState.Connected ||
+                        isTransientTransportError(err)
+                    if (isTransient) {
+                        runCatching { localCache.markOutboxPending(msgId, 1) }
+                        _state.update { st ->
+                            val cur = st.sessions[sessionKey] ?: return@update st
+                            val next = cur.copy(
+                                messages = cur.messages.map { m ->
+                                    if (m.id == msgId) {
+                                        m.copy(isPendingSend = true, outboxStatus = OutboxStatus.PENDING, outboxError = null)
+                                    } else {
+                                        m
+                                    }
+                                },
+                                isStreaming = false,
+                                activeMood = BuddyMood.IDLE,
                             )
-                        } else {
-                            throw submitErr
+                            st.copy(sessions = st.sessions + (sessionKey to next))
                         }
+                        ensureBackgroundConnected()
+                    } else {
+                        val mappedErr = UserErrorMapper.map(err, context).message
+                        runCatching { localCache.markOutboxFailed(msgId, mappedErr, 1) }
+                        _state.update { st ->
+                            val cur = st.sessions[sessionKey] ?: return@update st
+                            val next = cur.copy(
+                                messages = cur.messages.map { m ->
+                                    if (m.id == msgId) {
+                                        m.copy(isPendingSend = false, outboxStatus = OutboxStatus.FAILED, outboxError = mappedErr)
+                                    } else {
+                                        m
+                                    }
+                                },
+                                isStreaming = false,
+                                activeMood = BuddyMood.IDLE,
+                            )
+                            st.copy(sessions = st.sessions + (sessionKey to next))
+                        }
+                        showToast(mappedErr)
                     }
                 }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                appendAgentMessage(sessionKey, "Connection error: ${err.message ?: "send failed"}")
+                return@launch
             }
+
+            val outboxEntry = OutboxMessage(
+                messageId = msgId,
+                sessionKey = sessionKey,
+                text = transcript,
+                mentions = emptyList(),
+                voiceTurn = true,
+                attachments = emptyList(),
+                status = OutboxStatus.PENDING,
+                createdAtMillis = nowMillis(),
+                attemptCount = 0,
+            )
+            runCatching { localCache.upsertOutbox(outboxEntry) }
+            if (isCurrentlyOffline) {
+                ensureBackgroundConnected()
+                return@launch
+            }
+            dispatchOutboxEntry(outboxEntry, isInitialOnlineSend = true)
         }
     }
 
-    fun downloadParakeetModel() {
-        parakeetStt.startDownload()
+    fun isParakeetMeteredNetwork(): Boolean = parakeetStt.isMeteredNetwork()
+
+    fun downloadParakeetModel(allowMetered: Boolean = false) {
+        parakeetStt.startDownload(allowMetered = allowMetered)
     }
 
     fun cancelParakeetDownload() {
@@ -3952,10 +5222,11 @@ class HermesRepository(
         }
     }
 
-    fun setDefaultTalkAgent(agentId: String) {
+    fun setDefaultTalkAgent(agentId: String, displayName: String? = null) {
         scope.launch(ioDispatcher) {
-            val agentName = _state.value.agents.firstOrNull { it.id == agentId }?.displayName.orEmpty()
-            prefs.setDefaultTalkAgent(agentId, agentName)
+            val resolvedName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: _state.value.agents.firstOrNull { it.id == agentId }?.displayName.orEmpty()
+            prefs.setDefaultTalkAgent(agentId, resolvedName)
             runCatching { DoomieTalkWidget.refreshAll(context) }
         }
     }
@@ -3967,6 +5238,10 @@ class HermesRepository(
             if (_state.value.connectionState is ConnectionState.Connected) {
                 scope.launch(ioDispatcher) {
                     refreshCatalogInternal(notifyOnDetectedUpdates = false)
+                    refreshRoutinesInternal()
+                    refreshOpenGroupSessionsInternal()
+                    refreshActiveProjectsInternal()
+                    flushOfflineOutbox()
                 }
             } else if (_state.value.settings.serverUrl.isNotBlank()) {
                 ensureBackgroundConnected()
@@ -4048,9 +5323,12 @@ class HermesRepository(
             showToast("Push relay URL must start with https:// (no query or spaces)")
             return
         }
+        _state.update { it.copy(settings = it.settings.copy(pushRelayUrl = trimmed, pushEnabled = true)) }
         scope.launch(ioDispatcher) {
             prefs.savePushRelayUrl(trimmed)
+            prefs.setPushEnabled(true)
         }
+        runCatching { registerUnifiedPushIfAvailable(context) }
         togglePrivateNotifications(enabled = true, relayUrl = trimmed)
     }
 
@@ -4063,6 +5341,7 @@ class HermesRepository(
                 pendingPushPairAfterUnifiedPush.set(false)
                 runCatching { UnifiedPush.unregister(context) }
                 prefs.setPrivateNotificationsEnabled(false)
+                prefs.setPushEnabled(false)
                 runCatching { HermesSessionService.stop(context.applicationContext) }
                 return@launch
             }
@@ -4074,8 +5353,12 @@ class HermesRepository(
 
             // Enable native direct background notifications over the Hermes ↔ Doomie connection by default.
             prefs.setPrivateNotificationsEnabled(true)
-            _state.update { it.copy(settings = it.settings.copy(privateNotificationsEnabled = true)) }
+            prefs.setPushEnabled(true)
+            _state.update {
+                it.copy(settings = it.settings.copy(privateNotificationsEnabled = true, pushEnabled = true))
+            }
             syncBackgroundServiceState()
+            runCatching { registerUnifiedPushIfAvailable(context) }
 
             // Optional: if a valid UnifiedPush relay URL is configured, also pair the connector plugin.
             val cleanRelay = relayUrl.trim()
@@ -4143,6 +5426,7 @@ class HermesRepository(
         description: String,
         soul: String? = null,
         buddyShape: BuddyShape? = null,
+        visorHex: Long? = null,
     ) {
         val cleanName = displayName.trim().ifBlank {
             if (profileId.equals("default", ignoreCase = true)) "Hermes" else profileId.replaceFirstChar { it.uppercase() }
@@ -4153,6 +5437,9 @@ class HermesRepository(
             if (buddyShape != null) {
                 runCatching { prefs.saveAgentBuddyShape(profileId, buddyShape) }
             }
+            if (visorHex != null) {
+                runCatching { prefs.saveAgentBuddyVisor(profileId, visorHex) }
+            }
             runCatching {
                 gateway.configureProfile(
                     name = profileId,
@@ -4161,15 +5448,18 @@ class HermesRepository(
                     description = cleanDesc,
                     soul = soul,
                     buddyShape = buddyShape,
+                    visorHex = visorHex,
                 )
             }.onSuccess {
-                val key = PinnedEntry.keyFor(HomeItemKind.AGENT, profileId)
+                val agentKey = PinnedEntry.keyFor(HomeItemKind.AGENT, profileId)
+                val updatedSessionsToPersist = mutableListOf<Pair<String, ChatSession>>()
                 _state.update { st ->
                     val updatedAgents = st.agents.map { agent ->
                         if (agent.id == profileId) {
                             agent.copy(
                                 displayName = cleanName,
                                 accentHex = accentHex,
+                                visorHex = visorHex ?: agent.visorHex,
                                 description = cleanDesc,
                                 buddyShape = buddyShape ?: agent.buddyShape,
                             )
@@ -4177,10 +5467,68 @@ class HermesRepository(
                             agent
                         }
                     }
-                    val updatedSessions = st.sessions.toMutableMap().apply {
-                        val existing = this[key]
-                        if (existing != null) {
-                            this[key] = existing.copy(title = cleanName)
+                    val updatedGroups = st.groups.map { group ->
+                        if (group.memberIds.any { it.equals(profileId, ignoreCase = true) } ||
+                            group.memberStatuses.any { it.agentId.equals(profileId, ignoreCase = true) }
+                        ) {
+                            val memberStatuses = recomputeGroupMemberStatuses(
+                                memberIds = group.memberIds,
+                                existingStatuses = group.memberStatuses,
+                                agents = updatedAgents,
+                            )
+                            group.copy(
+                                memberNames = memberStatuses.map { it.displayName },
+                                memberStatuses = memberStatuses,
+                            )
+                        } else {
+                            group
+                        }
+                    }
+                    val updatedSessions = st.sessions.mapValues { (sKey, existing) ->
+                        when {
+                            sKey == agentKey || (existing.kind == HomeItemKind.AGENT && existing.agentProfileId == profileId) -> {
+                                existing.copy(title = cleanName).also {
+                                    updatedSessionsToPersist += sKey to it
+                                }
+                            }
+                            existing.kind == HomeItemKind.GROUP -> {
+                                val matchingGroup = updatedGroups.firstOrNull { it.id == existing.groupId }
+                                val existingIds = existing.groupMembers.map { it.agentId }.ifEmpty {
+                                    matchingGroup?.memberIds.orEmpty()
+                                }
+                                val touchesMember = existingIds.any { it.equals(profileId, ignoreCase = true) } ||
+                                    existing.messages.any { it.senderId.equals(profileId, ignoreCase = true) }
+                                if (touchesMember) {
+                                    val memberStatuses = recomputeGroupMemberStatuses(
+                                        memberIds = existingIds,
+                                        existingStatuses = existing.groupMembers.ifEmpty { matchingGroup?.memberStatuses.orEmpty() },
+                                        agents = updatedAgents,
+                                    )
+                                    val updatedMsgs = existing.messages.map { msg ->
+                                        if (msg.senderId.equals(profileId, ignoreCase = true)) {
+                                            msg.copy(senderName = cleanName, senderAccentHex = accentHex)
+                                        } else {
+                                            msg
+                                        }
+                                    }
+                                    existing.copy(
+                                        groupMembers = memberStatuses,
+                                        messages = updatedMsgs,
+                                    ).also {
+                                        updatedSessionsToPersist += sKey to it
+                                    }
+                                } else {
+                                    existing
+                                }
+                            }
+                            else -> existing
+                        }
+                    }
+                    val updatedProjects = st.projects.map { proj ->
+                        if (proj.agentProfileId.equals(profileId, ignoreCase = true)) {
+                            proj.copy(accentHex = accentHex)
+                        } else {
+                            proj
                         }
                     }
                     val updatedDetails = st.profileDetails[profileId]?.let { det ->
@@ -4196,18 +5544,29 @@ class HermesRepository(
                     } else {
                         st.settings.agentBuddyShapes
                     }
+                    val updatedVisors = if (visorHex != null) {
+                        st.settings.agentBuddyVisors + (profileId to visorHex)
+                    } else {
+                        st.settings.agentBuddyVisors
+                    }
                     st.copy(
-                        settings = st.settings.copy(agentBuddyShapes = updatedShapes),
+                        settings = st.settings.copy(
+                            agentBuddyShapes = updatedShapes,
+                            agentBuddyVisors = updatedVisors,
+                        ),
                         agents = updatedAgents,
+                        groups = updatedGroups,
+                        projects = updatedProjects,
                         sessions = updatedSessions,
                         profileDetails = updatedDetails,
                         isSavingProfile = false,
+                        profileSaveCounter = st.profileSaveCounter + 1,
                     )
                 }
                 if (_state.value.settings.defaultTalkAgentId == profileId) {
-                    prefs.setDefaultTalkAgent(profileId, cleanName)
-                    runCatching { DoomieTalkWidget.refreshAll(context) }
+                    runCatching { prefs.setDefaultTalkAgent(profileId, cleanName) }
                 }
+                runCatching { DoomieTalkWidget.refreshAll(context) }
                 runCatching {
                     localCache.replaceCatalog(
                         _state.value.agents,
@@ -4215,10 +5574,14 @@ class HermesRepository(
                         _state.value.projects,
                     )
                 }
+                updatedSessionsToPersist.forEach { (sKey, session) ->
+                    runCatching { localCache.saveSession(sKey, session) }
+                }
+                refreshCatalogInternal(notifyOnDetectedUpdates = false)
                 showToast("Saved $cleanName")
             }.onFailure { err ->
                 _state.update { it.copy(isSavingProfile = false) }
-                showToast(err.message ?: "Could not save profile")
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -4234,20 +5597,23 @@ class HermesRepository(
                 gateway.setProfileAvatar(name = profileId, dataUrl = dataUrl, clear = clear)
             }.onSuccess {
                 _state.update { st ->
+                    val updatedAgents = st.agents.map { agent ->
+                        if (agent.id == profileId) {
+                            agent.copy(
+                                hasAvatar = !clear && !dataUrl.isNullOrBlank(),
+                                avatarDataUrl = if (clear) null else dataUrl,
+                            )
+                        } else {
+                            agent
+                        }
+                    }
                     st.copy(
-                        agents = st.agents.map { agent ->
-                            if (agent.id == profileId) {
-                                agent.copy(
-                                    hasAvatar = !clear && !dataUrl.isNullOrBlank(),
-                                    avatarDataUrl = if (clear) null else dataUrl,
-                                )
-                            } else {
-                                agent
-                            }
-                        },
+                        agents = updatedAgents,
                         isSavingProfile = false,
+                        profileSaveCounter = st.profileSaveCounter + 1,
                     )
                 }
+                runCatching { DoomieTalkWidget.refreshAll(context) }
                 runCatching {
                     localCache.replaceCatalog(
                         _state.value.agents,
@@ -4255,10 +5621,11 @@ class HermesRepository(
                         _state.value.projects,
                     )
                 }
+                refreshCatalogInternal(notifyOnDetectedUpdates = false)
                 showToast(if (clear) "Reset to buddy icon" else "Updated avatar")
             }.onFailure { err ->
                 _state.update { it.copy(isSavingProfile = false) }
-                showToast(err.message ?: "Could not update avatar")
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -4269,6 +5636,7 @@ class HermesRepository(
         soul: String? = null,
         buddyShape: BuddyShape? = null,
         accentHex: Long? = null,
+        visorHex: Long? = null,
     ) {
         val slug = name.trim()
             .lowercase()
@@ -4280,8 +5648,12 @@ class HermesRepository(
             return
         }
         scope.launch(ioDispatcher) {
+            _state.update { it.copy(isSavingProfile = true) }
             if (buddyShape != null) {
                 runCatching { prefs.saveAgentBuddyShape(slug, buddyShape) }
+            }
+            if (visorHex != null) {
+                runCatching { prefs.saveAgentBuddyVisor(slug, visorHex) }
             }
             runCatching {
                 gateway.createProfile(
@@ -4292,7 +5664,8 @@ class HermesRepository(
                 val trimmedDisplay = name.trim()
                 val needsConfigure = !trimmedDisplay.equals(slug, ignoreCase = true) ||
                     buddyShape != null ||
-                    accentHex != null
+                    accentHex != null ||
+                    visorHex != null
                 if (needsConfigure) {
                     runCatching {
                         gateway.configureProfile(
@@ -4300,14 +5673,42 @@ class HermesRepository(
                             displayName = trimmedDisplay,
                             accentHex = accentHex,
                             buddyShape = buddyShape,
+                            visorHex = visorHex,
                         )
                     }
                 }
             }.onSuccess {
-                refreshCatalogInternal()
+                _state.update { st ->
+                    val updatedVisors = if (visorHex != null) {
+                        st.settings.agentBuddyVisors + (slug to visorHex)
+                    } else {
+                        st.settings.agentBuddyVisors
+                    }
+                    val optimistic = if (st.agents.none { it.id == slug }) {
+                        st.agents + AgentProfile(
+                            id = slug,
+                            displayName = name.trim().ifBlank { slug },
+                            accentHex = accentHex ?: 0xFF60A5FA,
+                            visorHex = visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX,
+                            buddyShape = buddyShape ?: BuddyShape.defaultFor(slug),
+                            description = description?.trim().orEmpty(),
+                        )
+                    } else {
+                        st.agents
+                    }
+                    st.copy(
+                        settings = st.settings.copy(agentBuddyVisors = updatedVisors),
+                        agents = optimistic,
+                        isSavingProfile = false,
+                        profileSaveCounter = st.profileSaveCounter + 1,
+                    )
+                }
+                refreshCatalogInternal(notifyOnDetectedUpdates = false)
+                runCatching { DoomieTalkWidget.refreshAll(context) }
                 showToast("Created $name")
             }.onFailure { err ->
-                showToast(err.message ?: "Could not create agent")
+                _state.update { it.copy(isSavingProfile = false) }
+                showToast(UserErrorMapper.map(err, context).message)
             }
         }
     }
@@ -4389,39 +5790,54 @@ class HermesRepository(
     }
 
     fun downloadUpdate(release: ReleaseInfo) {
-        scope.launch(ioDispatcher) {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = scope.launch(ioDispatcher) {
             _state.update { it.copy(updateDownloadState = UpdateDownloadState.Downloading(0f)) }
             val updatesDir = java.io.File(context.cacheDir, "updates")
-            val result = updater.downloadAndVerify(
-                release = release,
-                updatesDir = updatesDir,
-                onProgress = { pct ->
-                    _state.update { it.copy(updateDownloadState = UpdateDownloadState.Downloading(pct)) }
-                },
-            )
-            result.onSuccess { (file, sha) ->
-                _state.update {
-                    it.copy(
-                        updateDownloadState = UpdateDownloadState.ReadyToInstall(
-                            apkPath = file.absolutePath,
-                            verifiedSha256 = sha,
-                        ),
-                    )
+            try {
+                val result = updater.downloadAndVerify(
+                    release = release,
+                    updatesDir = updatesDir,
+                    onProgress = { pct ->
+                        _state.update { it.copy(updateDownloadState = UpdateDownloadState.Downloading(pct)) }
+                    },
+                    onVerifying = {
+                        _state.update { it.copy(updateDownloadState = UpdateDownloadState.VerifyingChecksum) }
+                    },
+                )
+                result.onSuccess { (file, sha) ->
+                    _state.update {
+                        it.copy(
+                            updateDownloadState = UpdateDownloadState.ReadyToInstall(
+                                apkPath = file.absolutePath,
+                                verifiedSha256 = sha,
+                            ),
+                        )
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _state.update {
+                        it.copy(
+                            updateDownloadState = UpdateDownloadState.Failed(
+                                err.message ?: "Download or verification failed",
+                            ),
+                        )
+                    }
                 }
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(
-                        updateDownloadState = UpdateDownloadState.Failed(
-                            err.message ?: "Download or verification failed",
-                        ),
-                    )
-                }
+            } catch (_: CancellationException) {
+                _state.update { it.copy(updateDownloadState = UpdateDownloadState.Idle) }
             }
         }
     }
 
-    fun resetUpdateDownloadState() {
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
         _state.update { it.copy(updateDownloadState = UpdateDownloadState.Idle) }
+    }
+
+    fun resetUpdateDownloadState() {
+        cancelUpdateDownload()
     }
 
     fun clearToast() {
@@ -4553,12 +5969,16 @@ class HermesRepository(
                                     if (errorSuffix != null && base.isBlank()) "Error: $errorSuffix" else base
                                 }
                                 finalPreviewText = resolvedText
+                                val resolvedThinking = session.activeThinkingText.takeIf { it.isNotBlank() }
+                                    ?: event.reasoning?.takeIf { it.isNotBlank() }
+                                    ?: msg.thinkingText
                                 val doneMsg = msg.copy(
                                     text = resolvedText,
-                                    thinkingText = session.activeThinkingText.takeIf { it.isNotBlank() } ?: msg.thinkingText,
+                                    thinkingText = resolvedThinking,
                                     toolSteps = msg.toolSteps.map { it.copy(isRunning = false) },
                                     isStreaming = false,
                                     seq = event.seq ?: msg.seq,
+                                    usage = event.usage ?: msg.usage,
                                 )
                                 completedFinalMessage = doneMsg
                                 doneMsg
@@ -4569,15 +5989,18 @@ class HermesRepository(
                     } else if (event.text.isNotBlank() || errorSuffix != null) {
                         val resolvedText = event.text.ifBlank { "Error: $errorSuffix" }
                         finalPreviewText = resolvedText
+                        val resolvedThinking = session.activeThinkingText.takeIf { it.isNotBlank() }
+                            ?: event.reasoning?.takeIf { it.isNotBlank() }
                         val doneMsg = ChatMessage(
                             id = "done-${nowMillis()}",
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = resolvedText,
                             timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
-                            thinkingText = session.activeThinkingText.takeIf { it.isNotBlank() },
+                            thinkingText = resolvedThinking,
                             isStreaming = false,
                             seq = event.seq ?: 0L,
+                            usage = event.usage,
                         )
                         completedFinalMessage = doneMsg
                         session.messages + doneMsg
@@ -4704,6 +6127,8 @@ class HermesRepository(
                                         isRunning = false,
                                         summary = event.summary.ifBlank { step.summary },
                                         durationSeconds = event.durationSeconds,
+                                        inlineDiff = event.inlineDiff ?: step.inlineDiff,
+                                        imagePath = event.imagePath ?: step.imagePath,
                                     )
                                 } else {
                                     step
@@ -4803,6 +6228,13 @@ class HermesRepository(
                 var persistedPair: Pair<String, ChatSession>? = null
                 _state.update { st ->
                     val match = st.sessions.entries.firstOrNull { it.value.id == event.request.sessionId }
+                        ?: st.sessions.entries.firstOrNull { entry ->
+                            val gid = entry.value.groupId ?: return@firstOrNull false
+                            pendingGroupApprovalsByRoom[gid]?.any { ap ->
+                                (event.request.sessionId.isNotBlank() && ap.sessionId == event.request.sessionId) ||
+                                    (event.request.requestId.isNotBlank() && ap.requestId == event.request.requestId)
+                            } == true
+                        }
                     val targetId = match?.value?.targetId ?: event.request.memberId
                     val nextSessions = if (match != null) {
                         val next = match.value.copy(
@@ -4851,6 +6283,13 @@ class HermesRepository(
                 var persistedPair: Pair<String, ChatSession>? = null
                 _state.update { st ->
                     val match = st.sessions.entries.firstOrNull { it.value.id == event.request.sessionId }
+                        ?: st.sessions.entries.firstOrNull { entry ->
+                            val gid = entry.value.groupId ?: return@firstOrNull false
+                            pendingGroupApprovalsByRoom[gid]?.any { ap ->
+                                (event.request.sessionId.isNotBlank() && ap.sessionId == event.request.sessionId) ||
+                                    (event.request.requestId.isNotBlank() && ap.requestId == event.request.requestId)
+                            } == true
+                        }
                     val targetId = match?.value?.targetId
                     val nextSessions = if (match != null) {
                         val next = match.value.copy(
@@ -5044,6 +6483,8 @@ class HermesRepository(
                         _state.update { it.copy(projects = projects) }
                         persistCatalogAsync()
                     }
+                    refreshKanbanBoardsInternal()
+                    refreshActiveProjectsInternal()
                 }
             }
 
@@ -5051,14 +6492,72 @@ class HermesRepository(
                 scope.launch(ioDispatcher) {
                     val groups = runCatching { gateway.listGroups() }.getOrNull()
                     if (groups != null) {
-                        _state.update { it.copy(groups = groups) }
+                        _state.update { st ->
+                            val existingAgents = st.agents
+                            val prevById = st.groups.associateBy { it.id }
+                            val enrichedGroups = groups.map { g ->
+                                val prev = prevById[g.id]
+                                val statuses = recomputeGroupMemberStatuses(
+                                    memberIds = g.memberIds.ifEmpty { prev?.memberIds.orEmpty() },
+                                    existingStatuses = prev?.memberStatuses.orEmpty().ifEmpty { g.memberStatuses },
+                                    agents = existingAgents,
+                                )
+                                g.copy(
+                                    unreadCount = prev?.unreadCount ?: g.unreadCount,
+                                    memberIds = statuses.map { it.agentId }.ifEmpty { g.memberIds },
+                                    memberNames = statuses.map { it.displayName }.ifEmpty { g.memberNames },
+                                    memberStatuses = statuses,
+                                    pausedDiscussionEventId = prev?.pausedDiscussionEventId ?: g.pausedDiscussionEventId,
+                                    pendingGroupRetries = prev?.pendingGroupRetries?.takeIf { it.isNotEmpty() } ?: g.pendingGroupRetries,
+                                    groupLastError = prev?.groupLastError ?: g.groupLastError,
+                                )
+                            }
+                            st.copy(groups = enrichedGroups)
+                        }
                         persistCatalogAsync()
                     }
-                    val openRoomIds = event.roomIds.filter { roomId ->
-                        _state.value.sessions.containsKey(PinnedEntry.keyFor(HomeItemKind.GROUP, roomId))
+                    val openGroupIds = _state.value.sessions.values
+                        .filter { it.kind == HomeItemKind.GROUP && !it.groupId.isNullOrBlank() }
+                        .mapNotNull { it.groupId }
+                        .distinct()
+                    val targetRoomIds = if (event.roomIds.isEmpty()) {
+                        openGroupIds
+                    } else {
+                        event.roomIds.filter { roomId ->
+                            _state.value.sessions.containsKey(PinnedEntry.keyFor(HomeItemKind.GROUP, roomId))
+                        }
                     }
-                    openRoomIds.forEach { openGroupSession(it) }
+                    targetRoomIds.forEach { roomId ->
+                        refreshGroupSessionInternal(roomId)
+                    }
                 }
+            }
+
+            is HermesGatewayEvent.CronChanged -> {
+                scope.launch(ioDispatcher) {
+                    refreshRoutinesInternal()
+                    val profileFilter = event.profile?.trim()?.takeIf { it.isNotEmpty() }
+                    val targetJobIds = _state.value.routines
+                        .filter { r ->
+                            r.recentRuns.isNotEmpty() ||
+                                (profileFilter != null && r.agentProfileId.equals(profileFilter, ignoreCase = true))
+                        }
+                        .map { it.id }
+                    targetJobIds.forEach { jobId ->
+                        loadRoutineRuns(jobId)
+                    }
+                }
+            }
+
+            is HermesGatewayEvent.SkillsChanged -> {
+                scope.launch(ioDispatcher) {
+                    refreshCatalogInternal(notifyOnDetectedUpdates = false)
+                }
+            }
+
+            is HermesGatewayEvent.SkinChanged -> {
+                // Handled gracefully as a reconcile/no-op so active state remains consistent
+                Unit
             }
 
             is HermesGatewayEvent.Unknown -> Unit
@@ -5173,6 +6672,41 @@ class HermesRepository(
         }
     }
 
+    private fun findMatchingGroupApproval(
+        pendingList: List<GroupPendingApprovalAction>,
+        approval: ApprovalRequest,
+        memberId: String,
+    ): GroupPendingApprovalAction? =
+        pendingList.firstOrNull { ap ->
+            (approval.requestId.isNotBlank() && ap.requestId == approval.requestId)
+        } ?: pendingList.firstOrNull { ap ->
+            (approval.sessionId.isNotBlank() && ap.sessionId == approval.sessionId)
+        } ?: pendingList.firstOrNull { ap ->
+            ap.memberId.equals(memberId, ignoreCase = true)
+        }
+
+    private fun recomputeGroupMemberStatuses(
+        memberIds: List<String>,
+        existingStatuses: List<GroupMemberStatus> = emptyList(),
+        agents: List<AgentProfile> = _state.value.agents,
+    ): List<GroupMemberStatus> {
+        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
+        val priorById = existingStatuses.associateBy { it.agentId.lowercase() }
+        return memberIds.distinct().mapIndexed { idx, id ->
+            val ag = agents.firstOrNull { it.id.equals(id, ignoreCase = true) }
+            val prior = priorById[id.lowercase()]
+            val resolvedId = ag?.id ?: prior?.agentId ?: id
+            GroupMemberStatus(
+                agentId = resolvedId,
+                displayName = ag?.displayName ?: prior?.displayName ?: id.replaceFirstChar { it.uppercase() },
+                accentHex = ag?.accentHex ?: prior?.accentHex ?: accents[idx % accents.size],
+                visorHex = ag?.visorHex ?: prior?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX,
+                mood = prior?.mood ?: ag?.mood ?: BuddyMood.IDLE,
+                buddyShape = ag?.buddyShape ?: prior?.buddyShape ?: BuddyShape.defaultFor(resolvedId),
+            )
+        }
+    }
+
     private fun parseGroupMembersFromState(
         obj: JsonObject?,
         memberActivity: Map<String, Pair<String, String?>> = emptyMap(),
@@ -5191,7 +6725,9 @@ class HermesRepository(
                         agentId = id,
                         displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
                         accentHex = ag?.accentHex ?: accents[idx % accents.size],
+                        visorHex = ag?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX,
                         mood = moodFromGroupActivity(act?.first, act?.second),
+                        buddyShape = ag?.buddyShape ?: BuddyShape.defaultFor(id),
                     )
                 }
                 is JsonObject -> {
@@ -5203,9 +6739,9 @@ class HermesRepository(
                     val ag = currentAgents.firstOrNull {
                         it.id.equals(profileId, ignoreCase = true) || it.id.equals(memberKey, ignoreCase = true)
                     }
-                    val displayName = listOf("display_name", "displayName", "name")
-                        .firstNotNullOfOrNull { k -> (elem[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
-                        ?: ag?.displayName
+                    val displayName = ag?.displayName?.takeIf { it.isNotBlank() }
+                        ?: listOf("display_name", "displayName", "name")
+                            .firstNotNullOfOrNull { k -> (elem[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
                         ?: profileId.replaceFirstChar { it.uppercase() }
                     val act = memberActivity[memberKey.lowercase()] ?: memberActivity[profileId.lowercase()]
                     val fallbackMoodRaw = (elem["mood"] as? JsonPrimitive)?.contentOrNull
@@ -5217,11 +6753,14 @@ class HermesRepository(
                     } else {
                         BuddyMood.IDLE
                     }
+                    val resolvedId = ag?.id ?: profileId
                     GroupMemberStatus(
-                        agentId = ag?.id ?: profileId,
+                        agentId = resolvedId,
                         displayName = displayName,
                         accentHex = ag?.accentHex ?: accents[idx % accents.size],
+                        visorHex = ag?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX,
                         mood = mood,
+                        buddyShape = ag?.buddyShape ?: BuddyShape.defaultFor(resolvedId),
                     )
                 }
                 else -> null
@@ -5269,13 +6808,13 @@ class HermesRepository(
 
             val body = dto.text.ifBlank { dto.content.orEmpty() }.trim()
             val reasoning = dto.reasoning?.trim()?.takeIf { it.isNotEmpty() }
-            if (roleLower == "assistant" && body.isEmpty()) {
+            if (roleLower == "assistant" && body.isEmpty() && dto.attachments.isEmpty()) {
                 if (reasoning != null) {
                     pendingReasoning = if (pendingReasoning.isNullOrBlank()) reasoning else "$pendingReasoning\n$reasoning"
                 }
                 return@forEachIndexed
             }
-            if (body.isEmpty()) {
+            if (body.isEmpty() && dto.attachments.isEmpty()) {
                 return@forEachIndexed
             }
 
@@ -5307,6 +6846,7 @@ class HermesRepository(
                 timestampLabel = formatMessageTimestamp(dto.createdAt),
                 thinkingText = attachedThinking,
                 toolSteps = attachedTools,
+                attachments = dto.attachments,
                 senderId = dto.senderId,
                 seq = dto.seq,
             )
@@ -5375,6 +6915,7 @@ class HermesRepository(
 
     companion object {
         const val UPDATE_CHECK_THROTTLE_MS = 43_200_000L // 12 hours
+        const val SCREEN_ENTRY_STALE_MS = 10_000L
 
         fun projectSessionKey(projectId: String, sessionId: String): String =
             "project:$projectId:$sessionId"
@@ -5443,8 +6984,12 @@ class HermesRepository(
 
             val optimisticTail = mutableListOf<ChatMessage>()
             for (msg in local) {
+                val hasActiveOutbox = msg.outboxStatus == OutboxStatus.PENDING ||
+                    msg.outboxStatus == OutboxStatus.FAILED ||
+                    msg.isPendingSend
                 val isOptimisticUser = msg.author == MessageAuthor.USER && (
-                    msg.id.startsWith("u-") ||
+                    hasActiveOutbox ||
+                        msg.id.startsWith("u-") ||
                         msg.id.startsWith("vn-") ||
                         msg.id.startsWith("steer-") ||
                         msg.voiceNote?.isTranscribing == true
@@ -5455,7 +7000,7 @@ class HermesRepository(
                 if (isOptimisticUser) {
                     if (msg.id in serverIds || msg.id in matchedLocalVoiceIds) continue
                     val norm = msg.text.trim()
-                    if (norm.isNotEmpty() && msg.voiceNote?.isTranscribing != true) {
+                    if (!hasActiveOutbox && norm.isNotEmpty() && msg.voiceNote?.isTranscribing != true) {
                         val matchIdx = recentServerUserTexts.indexOf(norm)
                         if (matchIdx >= 0) {
                             recentServerUserTexts.removeAt(matchIdx)

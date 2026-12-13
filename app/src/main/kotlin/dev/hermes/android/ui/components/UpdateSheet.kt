@@ -1,15 +1,19 @@
 package dev.hermes.android.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -20,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
@@ -43,13 +48,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import dev.hermes.android.R
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.updater.ApkInstallStatus
 import dev.hermes.android.core.updater.ApkInstaller
@@ -60,7 +73,6 @@ import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
-import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -71,6 +83,7 @@ fun UpdateBottomSheet(
     downloadState: UpdateDownloadState,
     onDismiss: () -> Unit,
     onDownload: () -> Unit,
+    onCancelDownload: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -104,7 +117,12 @@ fun UpdateBottomSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (downloadState is UpdateDownloadState.Downloading) {
+                onCancelDownload()
+            }
+            onDismiss()
+        },
         sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.ink,
@@ -131,7 +149,7 @@ fun UpdateBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "Version ${release.versionTag} is ready",
+                    text = stringResource(R.string.updater_version_ready, release.versionTag),
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.ink,
                     textAlign = TextAlign.Center,
@@ -144,6 +162,40 @@ fun UpdateBottomSheet(
                         color = colors.inkMuted,
                         textAlign = TextAlign.Center,
                     )
+                }
+                if (release.releaseHtmlUrl.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = MintTouch.icon)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) {
+                                MintHaptics.tap(view)
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(release.releaseHtmlUrl))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 12.dp)
+                            .testTag("updater_view_on_github"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.updater_view_on_github),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                textDecoration = TextDecoration.Underline,
+                            ),
+                            color = colors.accent,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
 
@@ -176,7 +228,11 @@ fun UpdateBottomSheet(
                 }
             }
 
-            if (!canInstallPackages) {
+            val showInstallPermissionGate = !canInstallPackages &&
+                downloadState !is UpdateDownloadState.Downloading &&
+                downloadState !is UpdateDownloadState.VerifyingChecksum &&
+                downloadState !is UpdateDownloadState.Failed
+            if (showInstallPermissionGate) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -194,12 +250,12 @@ fun UpdateBottomSheet(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Android needs one permission",
+                            text = stringResource(R.string.updater_permission_title),
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.ink,
                         )
                         Text(
-                            text = "So the app can update itself. You only grant it once.",
+                            text = stringResource(R.string.updater_permission_body),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -226,11 +282,11 @@ fun UpdateBottomSheet(
                             contentColor = colors.onPrimary,
                         ),
                     ) {
-                        Text("Open permission", style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(R.string.updater_open_permission), style = MaterialTheme.typography.labelLarge)
                     }
 
                     SecondarySheetButton(
-                        label = "Not now",
+                        label = stringResource(R.string.action_not_now),
                         onClick = {
                             MintHaptics.tap(view)
                             onDismiss()
@@ -258,10 +314,10 @@ fun UpdateBottomSheet(
                                     contentColor = colors.onPrimary,
                                 ),
                             ) {
-                                Text("Update now", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.updater_update_now), style = MaterialTheme.typography.labelLarge)
                             }
                             SecondarySheetButton(
-                                label = "Not now",
+                                label = stringResource(R.string.action_not_now),
                                 onClick = {
                                     MintHaptics.tap(view)
                                     onDismiss()
@@ -269,7 +325,7 @@ fun UpdateBottomSheet(
                             )
                         }
                         Text(
-                            text = "We check the package signature before installing.",
+                            text = stringResource(R.string.updater_signature_note),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted,
                             textAlign = TextAlign.Center,
@@ -284,36 +340,77 @@ fun UpdateBottomSheet(
                             label = "updateDownloadProgress",
                         )
                         val percent = (clampedProgress * 100f).roundToInt()
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(MintTouch.std)
-                                .clip(CircleShape)
-                                .background(colors.surfaceElevated),
-                            contentAlignment = Alignment.Center,
+                        val downloadingLabel = stringResource(R.string.updater_downloading)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .fillMaxWidth(animatedProgress)
-                                    .fillMaxHeight()
-                                    .background(colors.accent),
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    .fillMaxWidth()
+                                    .height(MintTouch.std)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceElevated)
+                                    .border(0.75.dp, colors.hairline, CircleShape),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = "Downloading ·",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (animatedProgress > 0.55f) colors.onAccent else colors.ink,
-                                )
-                                RollingCounterText(
-                                    text = "$percent%",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (animatedProgress > 0.55f) colors.onAccent else colors.ink,
-                                )
+                                // Unfilled track layer: colors.ink over colors.surfaceElevated
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = downloadingLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.ink,
+                                    )
+                                    RollingCounterText(
+                                        text = "$percent%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.ink,
+                                    )
+                                }
+                                // Filled clip layer: colors.onAccent over colors.accent for 100% WCAG contrast at 0%-100%
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clearAndSetSemantics {}
+                                        .drawWithContent {
+                                            val fillRight = (size.width * animatedProgress).coerceIn(0f, size.width)
+                                            if (fillRight > 0f) {
+                                                clipRect(right = fillRight) {
+                                                    this@drawWithContent.drawContent()
+                                                }
+                                            }
+                                        }
+                                        .background(colors.accent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = downloadingLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.onAccent,
+                                        )
+                                        Text(
+                                            text = "$percent%",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                            color = colors.onAccent,
+                                        )
+                                    }
+                                }
                             }
+                            SecondarySheetButton(
+                                label = stringResource(R.string.updater_cancel_download),
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    onCancelDownload()
+                                },
+                                modifier = Modifier.testTag("updater_cancel_button"),
+                            )
                         }
                     }
 
@@ -337,14 +434,14 @@ fun UpdateBottomSheet(
                                     color = colors.onPrimary,
                                 )
                                 Text(
-                                    text = "Checking the package",
+                                    text = stringResource(R.string.updater_verifying_checksum),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.onPrimary,
                                 )
                             }
                         }
                         Text(
-                            text = "Verifying package signature",
+                            text = stringResource(R.string.updater_checking_package),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted,
                             textAlign = TextAlign.Center,
@@ -367,7 +464,7 @@ fun UpdateBottomSheet(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Package verified ·",
+                                text = stringResource(R.string.updater_package_verified),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.inkSecondary,
                             )
@@ -400,6 +497,7 @@ fun UpdateBottomSheet(
                                 )
                             }
                         }
+                        val installerErrorFallback = stringResource(R.string.updater_installer_error)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -413,7 +511,7 @@ fun UpdateBottomSheet(
                                             .onSuccess { ApkInstaller.onInstallStatus(ApkInstallStatus.AwaitingUserConfirmation) }
                                             .onFailure { err ->
                                                 ApkInstaller.onInstallStatus(
-                                                    ApkInstallStatus.Failed(err.message ?: "Unable to open package installer"),
+                                                    ApkInstallStatus.Failed(err.message ?: installerErrorFallback),
                                                 )
                                             }
                                     } else {
@@ -444,9 +542,9 @@ fun UpdateBottomSheet(
                                         )
                                         Text(
                                             text = if (installStatus is ApkInstallStatus.AwaitingUserConfirmation) {
-                                                "Opening installer"
+                                                stringResource(R.string.updater_opening_installer)
                                             } else {
-                                                "Installing"
+                                                stringResource(R.string.updater_installing)
                                             },
                                             style = MaterialTheme.typography.labelLarge,
                                         )
@@ -454,9 +552,9 @@ fun UpdateBottomSheet(
                                 } else {
                                     Text(
                                         text = if (installFailure != null) {
-                                            "Retry install ${release.versionTag}"
+                                            stringResource(R.string.updater_retry_install, release.versionTag)
                                         } else {
-                                            "Install ${release.versionTag}"
+                                            stringResource(R.string.updater_install_version, release.versionTag)
                                         },
                                         style = MaterialTheme.typography.labelLarge,
                                     )
@@ -464,7 +562,7 @@ fun UpdateBottomSheet(
                             }
                             if (installFailure != null) {
                                 SecondarySheetButton(
-                                    label = "Download again",
+                                    label = stringResource(R.string.updater_download_again),
                                     onClick = {
                                         MintHaptics.tap(view)
                                         ApkInstaller.resetInstallStatus()
@@ -473,7 +571,7 @@ fun UpdateBottomSheet(
                                 )
                             }
                             SecondarySheetButton(
-                                label = "Not now",
+                                label = stringResource(R.string.action_not_now),
                                 onClick = {
                                     MintHaptics.tap(view)
                                     ApkInstaller.resetInstallStatus()
@@ -523,10 +621,10 @@ fun UpdateBottomSheet(
                                     contentColor = colors.onPrimary,
                                 ),
                             ) {
-                                Text("Try again", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
                             }
                             SecondarySheetButton(
-                                label = "Not now",
+                                label = stringResource(R.string.action_not_now),
                                 onClick = {
                                     MintHaptics.tap(view)
                                     onDismiss()
@@ -544,11 +642,12 @@ fun UpdateBottomSheet(
 private fun SecondarySheetButton(
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Tinta.colors
     Button(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(MintTouch.std),
         shape = CircleShape,

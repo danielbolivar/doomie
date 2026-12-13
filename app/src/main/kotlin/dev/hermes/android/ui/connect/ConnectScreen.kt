@@ -1,9 +1,12 @@
 package dev.hermes.android.ui.connect
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Edit
@@ -61,9 +65,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -74,6 +80,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,8 +90,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -96,16 +105,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import dev.hermes.android.R
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.ConnectionTestFeedback
 import dev.hermes.android.core.model.NotificationScope
+import dev.hermes.android.core.model.SavedServerEntry
 import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.protocol.AuthProviderDto
 import dev.hermes.android.data.ConnectProgressStep
+import dev.hermes.android.data.ErrorCtaAction
 import dev.hermes.android.data.StoredSettings
+import dev.hermes.android.data.UserErrorMapper
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
@@ -145,28 +160,63 @@ fun ConnectScreen(
     onSetNotificationScope: (NotificationScope) -> Unit = {},
     onDisconnect: () -> Unit = {},
     onSeeChats: () -> Unit,
+    connectionTestFeedback: ConnectionTestFeedback? = null,
+    savedServers: List<SavedServerEntry> = emptyList(),
+    onCancelConnecting: () -> Unit = onCancelConnect,
+    onSelectSavedServer: (SavedServerEntry) -> Unit = {},
+    onRemoveSavedServer: (String) -> Unit = {},
+    onReauthenticate: (String, String?) -> Unit = { _, _ -> },
 ) {
+    val context = LocalContext.current
     val view = LocalView.current
     val colors = Tinta.colors
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
 
-    var showManualSheet by remember { mutableStateOf(false) }
-    var showSwitchServerFlow by remember { mutableStateOf(false) }
+    var showManualSheet by rememberSaveable { mutableStateOf(false) }
+    var showSwitchServerFlow by rememberSaveable { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
     var copiedUrlFeedback by remember { mutableStateOf(false) }
-    var lastAttemptedUrl by remember { mutableStateOf<String?>(null) }
-    var manualUrl by remember(settings.serverUrl) {
+    var lastAttemptedUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var manualUrl by rememberSaveable(settings.serverUrl) {
         mutableStateOf(settings.serverUrl)
     }
 
-    var authTargetUrl by remember { mutableStateOf<String?>(null) }
-    var authSheetMode by remember { mutableStateOf(AuthSheetMode.CHOOSER) }
-    var tokenInput by remember { mutableStateOf("") }
+    var authTargetUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var authSheetMode by rememberSaveable { mutableStateOf(AuthSheetMode.CHOOSER) }
+    var isReauthFlow by rememberSaveable { mutableStateOf(false) }
+    var tokenInput by rememberSaveable { mutableStateOf("") }
     var showTokenSecret by remember { mutableStateOf(false) }
-    var usernameInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
+    var usernameInput by rememberSaveable { mutableStateOf("") }
+    var passwordInput by rememberSaveable { mutableStateOf("") }
     var showPasswordSecret by remember { mutableStateOf(false) }
+
+    val effectiveSavedServers = remember(savedServers, settings.savedServers) {
+        if (savedServers.isNotEmpty()) savedServers else settings.savedServers
+    }
+
+    val resolvedFeedback: ConnectionTestFeedback? = remember(
+        connectionTestFeedback,
+        connectionTestStatus,
+        connectionState,
+    ) {
+        when {
+            connectionTestFeedback != null -> connectionTestFeedback
+            !connectionTestStatus.isNullOrBlank() -> {
+                val lower = connectionTestStatus.lowercase()
+                val looksLikeError = listOf(
+                    "fail", "error", "unable", "timeout", "timed out", "refused",
+                    "could not", "can't", "unauthorized", "forbidden", "unreachable",
+                    "enter a", "401", "403", "404", "500", "502", "503",
+                ).any { it in lower }
+                ConnectionTestFeedback(connectionTestStatus, isError = looksLikeError)
+            }
+            connectionState is ConnectionState.Error -> {
+                ConnectionTestFeedback(connectionState.message, isError = true)
+            }
+            else -> null
+        }
+    }
 
     LaunchedEffect(copiedUrlFeedback) {
         if (copiedUrlFeedback) {
@@ -180,6 +230,35 @@ fun ConnectScreen(
         canNavigateBack &&
         !showSwitchServerFlow &&
         !showConnectingSheet
+
+    BackHandler(
+        enabled = showDisconnectConfirm ||
+            showConnectingSheet ||
+            authTargetUrl != null ||
+            showManualSheet ||
+            (showSwitchServerFlow && settings.serverUrl.isNotBlank()),
+    ) {
+        when {
+            showDisconnectConfirm -> showDisconnectConfirm = false
+            showConnectingSheet -> {
+                if (isConnectingFlow) {
+                    onCancelConnecting()
+                }
+                showConnectingSheet = false
+            }
+            authTargetUrl != null -> {
+                if (authSheetMode != AuthSheetMode.CHOOSER && !isReauthFlow) {
+                    authSheetMode = AuthSheetMode.CHOOSER
+                } else {
+                    authTargetUrl = null
+                    authSheetMode = AuthSheetMode.CHOOSER
+                    isReauthFlow = false
+                }
+            }
+            showManualSheet -> showManualSheet = false
+            showSwitchServerFlow && settings.serverUrl.isNotBlank() -> showSwitchServerFlow = false
+        }
+    }
 
     // Smart auth auto-skip: if server exposes only a single auth method, jump straight to it
     LaunchedEffect(authTargetUrl, authProviders) {
@@ -269,13 +348,13 @@ fun ConnectScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.cd_back),
                             tint = colors.ink,
                         )
                     }
                     if (isConnectedManageMode) {
                         Text(
-                            text = "Server",
+                            text = stringResource(R.string.connect_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.ink,
                         )
@@ -295,14 +374,14 @@ fun ConnectScreen(
             val statusDotColor = when (connectionState) {
                 is ConnectionState.Connected -> connectedAccent
                 ConnectionState.Connecting -> colors.inkSecondary
-                is ConnectionState.Error -> colors.amber
+                is ConnectionState.Error -> colors.danger
                 ConnectionState.Disconnected -> colors.inkMuted
             }
             val statusLabel = when (connectionState) {
-                is ConnectionState.Connected -> "Connected"
-                ConnectionState.Connecting -> "Connecting…"
-                is ConnectionState.Error -> "Can't reach server"
-                ConnectionState.Disconnected -> "Offline"
+                is ConnectionState.Connected -> stringResource(R.string.connect_status_connected)
+                ConnectionState.Connecting -> stringResource(R.string.connect_status_connecting)
+                is ConnectionState.Error -> stringResource(R.string.connect_status_cant_reach)
+                ConnectionState.Disconnected -> stringResource(R.string.connect_status_offline)
             }
             Column(
                 modifier = Modifier
@@ -313,13 +392,13 @@ fun ConnectScreen(
                     .padding(top = 12.dp, bottom = 28.dp)
                     .testTag("connected_server_manage_view"),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 MidnightMintBuddy(
                     mood = if (isOnline) BuddyMood.HAPPY else BuddyMood.IDLE,
-                    size = 86.dp,
+                    size = 72.dp,
                     showDisc = false,
-                    contentDescription = "Hermes server status",
+                    contentDescription = stringResource(R.string.connect_hermes_status_cd),
                 )
 
                 Column(
@@ -345,7 +424,7 @@ fun ConnectScreen(
 
                     Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
+                            .tintaMinTouchTarget()
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 MintHaptics.confirm(view)
@@ -357,7 +436,7 @@ fun ConnectScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (copiedUrlFeedback) "Copied server URL" else activeUrl,
+                            text = if (copiedUrlFeedback) stringResource(R.string.connect_copied_server_url) else activeUrl,
                             style = if (copiedUrlFeedback) {
                                 MaterialTheme.typography.labelMedium
                             } else {
@@ -369,7 +448,7 @@ fun ConnectScreen(
                         )
                         Icon(
                             imageVector = if (copiedUrlFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy server URL",
+                            contentDescription = stringResource(R.string.connect_copy_server_url),
                             tint = if (copiedUrlFeedback) colors.accent else colors.inkMuted,
                             modifier = Modifier.size(14.dp),
                         )
@@ -378,8 +457,10 @@ fun ConnectScreen(
                     val metaParts = buildList {
                         (connectionState as? ConnectionState.Connected)?.serverVersion
                             ?.takeIf { it.isNotBlank() }
-                            ?.let { add("Hermes $it") }
-                        if (agents.isNotEmpty()) add("${agents.size} agents synced")
+                            ?.let { add(stringResource(R.string.connect_hermes_version, it)) }
+                        if (agents.isNotEmpty()) {
+                            add(stringResource(R.string.connect_agents_synced, agents.size))
+                        }
                     }
                     if (metaParts.isNotEmpty()) {
                         Text(
@@ -389,15 +470,38 @@ fun ConnectScreen(
                         )
                     }
 
-                    if (!connectionTestStatus.isNullOrBlank()) {
-                        Text(
-                            text = connectionTestStatus,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = connectedAccent,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 4.dp),
+                    if (resolvedFeedback != null) {
+                        ConnectFeedbackBanner(
+                            feedback = resolvedFeedback,
+                            onAction = { action ->
+                                when (action) {
+                                    ErrorCtaAction.RETRY -> onInspectServer(activeUrl)
+                                    ErrorCtaAction.REAUTHENTICATE -> {
+                                        isReauthFlow = true
+                                        authTargetUrl = activeUrl
+                                        authSheetMode = AuthSheetMode.TOKEN
+                                        onReauthenticate(activeUrl, null)
+                                    }
+                                    ErrorCtaAction.CHECK_SERVER -> showSwitchServerFlow = true
+                                }
+                            },
                         )
                     }
+                }
+
+                if (effectiveSavedServers.isNotEmpty()) {
+                    SavedServersChipsSection(
+                        servers = effectiveSavedServers,
+                        activeUrl = activeUrl,
+                        onSelect = { entry ->
+                            MintHaptics.tap(view)
+                            onSelectSavedServer(entry)
+                        },
+                        onRemove = { url ->
+                            MintHaptics.tap(view)
+                            onRemoveSavedServer(url)
+                        },
+                    )
                 }
 
                 // Clean flat server actions card
@@ -409,8 +513,8 @@ fun ConnectScreen(
                 ) {
                     ConnectedServerActionRow(
                         icon = Icons.Rounded.Refresh,
-                        title = "Test connection",
-                        subtitle = "Verify gateway health & latency",
+                        title = stringResource(R.string.connect_test_connection),
+                        subtitle = stringResource(R.string.connect_test_connection_subtitle),
                         tint = colors.ink,
                         testTag = "manage_test_connection_row",
                         onClick = {
@@ -424,9 +528,28 @@ fun ConnectScreen(
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                     ConnectedServerActionRow(
+                        icon = Icons.Rounded.Key,
+                        title = stringResource(R.string.connect_reauthenticate),
+                        subtitle = stringResource(R.string.connect_reauthenticate_subtitle),
+                        tint = colors.ink,
+                        testTag = "manage_reauthenticate_row",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            isReauthFlow = true
+                            authTargetUrl = activeUrl
+                            authSheetMode = AuthSheetMode.TOKEN
+                            onReauthenticate(activeUrl, null)
+                        },
+                    )
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = colors.hairline,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    ConnectedServerActionRow(
                         icon = Icons.Rounded.SwapHoriz,
-                        title = "Switch server",
-                        subtitle = "Discover on Wi-Fi / Tailscale or enter address",
+                        title = stringResource(R.string.connect_switch_server),
+                        subtitle = stringResource(R.string.connect_switch_server_subtitle),
                         tint = colors.ink,
                         testTag = "manage_switch_server_row",
                         onClick = {
@@ -441,8 +564,8 @@ fun ConnectScreen(
                     )
                     ConnectedServerActionRow(
                         icon = Icons.Rounded.QrCodeScanner,
-                        title = "Scan new QR code",
-                        subtitle = "Re-pair with Hermes Desktop or CLI",
+                        title = stringResource(R.string.connect_scan_new_qr),
+                        subtitle = stringResource(R.string.connect_scan_new_qr_subtitle),
                         tint = colors.ink,
                         testTag = "manage_scan_qr_row",
                         onClick = {
@@ -457,8 +580,8 @@ fun ConnectScreen(
                     )
                     ConnectedServerActionRow(
                         icon = Icons.Rounded.LinkOff,
-                        title = "Disconnect",
-                        subtitle = "Sign out and unlink this server",
+                        title = stringResource(R.string.connect_disconnect),
+                        subtitle = stringResource(R.string.connect_disconnect_subtitle),
                         tint = colors.danger,
                         testTag = "manage_disconnect_row",
                         onClick = {
@@ -505,14 +628,14 @@ fun ConnectScreen(
                 mood = heroMood,
                 size = 104.dp,
                 showDisc = false,
-                contentDescription = "Doomie buddy ready to connect",
+                contentDescription = stringResource(R.string.connect_buddy_ready_cd),
             )
 
             Spacer(modifier = Modifier.height(16.dp))
 
             if (!canNavigateBack) {
                 Text(
-                    text = "Welcome to Doomie",
+                    text = stringResource(R.string.connect_welcome_title),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.inkMuted,
                 )
@@ -520,7 +643,7 @@ fun ConnectScreen(
             }
 
             Text(
-                text = "Connect your Hermes server",
+                text = stringResource(R.string.connect_connect_title),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.ink,
                 textAlign = TextAlign.Center,
@@ -530,9 +653,9 @@ fun ConnectScreen(
 
             Text(
                 text = if (canNavigateBack) {
-                    "Switch servers or pair a new Hermes gateway."
+                    stringResource(R.string.connect_switch_subtitle)
                 } else {
-                    "Pair with your Hermes server in one tap. You only do this once."
+                    stringResource(R.string.connect_pair_subtitle)
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkMuted,
@@ -564,7 +687,7 @@ fun ConnectScreen(
                 )
                 Spacer(modifier = Modifier.size(10.dp))
                 Text(
-                    text = "Scan QR code",
+                    text = stringResource(R.string.connect_scan_qr),
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
@@ -572,7 +695,7 @@ fun ConnectScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Open Hermes Desktop → Mobile, or run hermes mobile pair",
+                text = stringResource(R.string.connect_scan_qr_hint),
                 style = HermesMonoStyle.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                 color = colors.inkMuted,
                 textAlign = TextAlign.Center,
@@ -603,8 +726,50 @@ fun ConnectScreen(
                 )
                 Spacer(modifier = Modifier.size(10.dp))
                 Text(
-                    text = "Enter address manually",
+                    text = stringResource(R.string.connect_enter_manually),
                     style = MaterialTheme.typography.labelLarge,
+                )
+            }
+
+            if (effectiveSavedServers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(18.dp))
+                SavedServersChipsSection(
+                    servers = effectiveSavedServers,
+                    activeUrl = settings.serverUrl,
+                    onSelect = { entry ->
+                        MintHaptics.tap(view)
+                        onSelectSavedServer(entry)
+                    },
+                    onRemove = { url ->
+                        MintHaptics.tap(view)
+                        onRemoveSavedServer(url)
+                    },
+                )
+            }
+
+            if (resolvedFeedback != null && !showManualSheet && authTargetUrl == null && !showConnectingSheet) {
+                Spacer(modifier = Modifier.height(14.dp))
+                ConnectFeedbackBanner(
+                    feedback = resolvedFeedback,
+                    onAction = { action ->
+                        val target = lastAttemptedUrl?.takeIf { it.isNotBlank() }
+                            ?: settings.serverUrl.takeIf { it.isNotBlank() }
+                        when (action) {
+                            ErrorCtaAction.RETRY -> {
+                                if (target != null) onInspectServer(target) else showManualSheet = true
+                            }
+                            ErrorCtaAction.REAUTHENTICATE -> {
+                                if (target != null) {
+                                    isReauthFlow = true
+                                    authTargetUrl = target
+                                    authSheetMode = AuthSheetMode.TOKEN
+                                } else {
+                                    showManualSheet = true
+                                }
+                            }
+                            ErrorCtaAction.CHECK_SERVER -> showManualSheet = true
+                        }
+                    },
                 )
             }
 
@@ -614,6 +779,7 @@ fun ConnectScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tintaMinTouchTarget()
                         .clip(RoundedCornerShape(MintShapes.md))
                         .background(colors.surface)
                         .clickable {
@@ -633,12 +799,12 @@ fun ConnectScreen(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Private notifications",
+                            text = stringResource(R.string.connect_private_notifications),
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.ink,
                         )
                         Text(
-                            text = "Alerts with the app closed. End-to-end encrypted.",
+                            text = stringResource(R.string.connect_private_notifications_desc),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted,
                         )
@@ -696,13 +862,13 @@ fun ConnectScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Server address",
+                    text = stringResource(R.string.connect_server_address),
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.ink,
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Host, IP, or Tailscale name",
+                        text = stringResource(R.string.connect_server_address_subtitle),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkSecondary,
                     )
@@ -710,7 +876,11 @@ fun ConnectScreen(
                         value = manualUrl,
                         onValueChange = { manualUrl = it },
                         placeholder = {
-                            Text("my-hermes.ts.net or 192.168.1.42", style = HermesMonoStyle, color = colors.inkMuted)
+                            Text(
+                                text = stringResource(R.string.connect_server_address_hint),
+                                style = HermesMonoStyle,
+                                color = colors.inkMuted,
+                            )
                         },
                         singleLine = true,
                         textStyle = HermesMonoStyle.copy(color = colors.ink),
@@ -729,16 +899,21 @@ fun ConnectScreen(
                         colors = fieldColors,
                     )
                     Text(
-                        text = "We automatically try https:// and port 9120 if you omit them.",
+                        text = stringResource(R.string.connect_server_address_helper),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )
                 }
-                if (!connectionTestStatus.isNullOrBlank()) {
-                    Text(
-                        text = connectionTestStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
+                if (resolvedFeedback != null) {
+                    ConnectFeedbackBanner(
+                        feedback = resolvedFeedback,
+                        onAction = { action ->
+                            when (action) {
+                                ErrorCtaAction.RETRY -> submitManualAddress()
+                                ErrorCtaAction.REAUTHENTICATE -> submitManualAddress()
+                                ErrorCtaAction.CHECK_SERVER -> Unit
+                            }
+                        },
                     )
                 }
                 Button(
@@ -754,7 +929,7 @@ fun ConnectScreen(
                         contentColor = colors.onPrimary,
                     ),
                 ) {
-                    Text("Connect", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.connect_cta), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -768,6 +943,7 @@ fun ConnectScreen(
             onDismissRequest = {
                 authTargetUrl = null
                 authSheetMode = AuthSheetMode.CHOOSER
+                isReauthFlow = false
             },
             sheetState = authSheetState,
             containerColor = colors.surface,
@@ -788,16 +964,16 @@ fun ConnectScreen(
                 when (authSheetMode) {
                     AuthSheetMode.CHOOSER -> {
                         Text(
-                            text = "Choose how to sign in",
+                            text = stringResource(R.string.connect_auth_choose),
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.ink,
                         )
                         Text(
-                            text = "We only show the methods this server has turned on.",
+                            text = stringResource(R.string.connect_auth_methods_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
-                        if (authProviders.isEmpty() && connectionTestStatus.isNullOrBlank()) {
+                        if (authProviders.isEmpty() && resolvedFeedback == null) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -808,16 +984,24 @@ fun ConnectScreen(
                                     color = colors.inkSecondary,
                                 )
                                 Text(
-                                    text = "Checking server sign-in methods…",
+                                    text = stringResource(R.string.connect_auth_checking),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkMuted,
                                 )
                             }
-                        } else if (!connectionTestStatus.isNullOrBlank()) {
-                            Text(
-                                text = connectionTestStatus,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.inkMuted,
+                        } else if (resolvedFeedback != null) {
+                            ConnectFeedbackBanner(
+                                feedback = resolvedFeedback,
+                                onAction = { action ->
+                                    when (action) {
+                                        ErrorCtaAction.RETRY -> onInspectServer(targetUrl)
+                                        ErrorCtaAction.REAUTHENTICATE -> authSheetMode = AuthSheetMode.TOKEN
+                                        ErrorCtaAction.CHECK_SERVER -> {
+                                            authTargetUrl = null
+                                            showManualSheet = true
+                                        }
+                                    }
+                                },
                             )
                         }
 
@@ -834,7 +1018,7 @@ fun ConnectScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (authProviders.isEmpty() || tokenProvider != null) {
                                 AuthMethodButton(
-                                    label = "Paste session token",
+                                    label = stringResource(R.string.connect_auth_paste_token_option),
                                     icon = Icons.Rounded.Key,
                                     onClick = {
                                         MintHaptics.tap(view)
@@ -845,7 +1029,7 @@ fun ConnectScreen(
 
                             if (passwordProviders.isNotEmpty()) {
                                 AuthMethodButton(
-                                    label = "Username and password",
+                                    label = stringResource(R.string.connect_auth_password_option),
                                     icon = Icons.Rounded.Person,
                                     onClick = {
                                         MintHaptics.tap(view)
@@ -856,7 +1040,7 @@ fun ConnectScreen(
 
                             oauthProviders.forEach { provider ->
                                 AuthMethodButton(
-                                    label = "Continue with ${provider.displayName}",
+                                    label = stringResource(R.string.connect_auth_continue_with, provider.displayName),
                                     icon = Icons.Rounded.Language,
                                     onClick = {
                                         MintHaptics.tap(view)
@@ -875,28 +1059,38 @@ fun ConnectScreen(
                         val submitToken: () -> Unit = {
                             MintHaptics.tap(view)
                             val tok = tokenInput
+                            val reauth = isReauthFlow
                             tokenInput = ""
                             showTokenSecret = false
                             lastAttemptedUrl = targetUrl
                             authTargetUrl = null
                             authSheetMode = AuthSheetMode.CHOOSER
+                            isReauthFlow = false
                             showConnectingSheet = true
-                            onConnectWithToken(targetUrl, tok)
+                            if (reauth) {
+                                onReauthenticate(targetUrl, tok)
+                            } else {
+                                onConnectWithToken(targetUrl, tok)
+                            }
                         }
                         Text(
-                            text = "Session token",
+                            text = if (isReauthFlow) {
+                                stringResource(R.string.connect_reauthenticate)
+                            } else {
+                                stringResource(R.string.connect_auth_session_token)
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.ink,
                         )
                         Text(
-                            text = "Paste your gateway token or leave empty if authentication is disabled.",
+                            text = stringResource(R.string.connect_auth_token_helper),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
                         OutlinedTextField(
                             value = tokenInput,
                             onValueChange = { tokenInput = it },
-                            label = { Text("Session token", color = colors.inkMuted) },
+                            label = { Text(stringResource(R.string.connect_auth_session_token), color = colors.inkMuted) },
                             singleLine = true,
                             visualTransformation = if (showTokenSecret) {
                                 VisualTransformation.None
@@ -916,7 +1110,7 @@ fun ConnectScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.ContentPaste,
-                                            contentDescription = "Paste token",
+                                            contentDescription = stringResource(R.string.connect_auth_paste_token),
                                             tint = colors.inkSecondary,
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -933,7 +1127,13 @@ fun ConnectScreen(
                                             } else {
                                                 Icons.Rounded.Visibility
                                             },
-                                            contentDescription = if (showTokenSecret) "Hide token" else "Show token",
+                                            contentDescription = stringResource(
+                                                if (showTokenSecret) {
+                                                    R.string.connect_auth_hide_token
+                                                } else {
+                                                    R.string.connect_auth_show_token
+                                                },
+                                            ),
                                             tint = colors.inkSecondary,
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -966,7 +1166,7 @@ fun ConnectScreen(
                                 contentColor = colors.onPrimary,
                             ),
                         ) {
-                            Text("Sign in", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.connect_auth_sign_in), style = MaterialTheme.typography.labelLarge)
                         }
                         Button(
                             onClick = {
@@ -982,7 +1182,7 @@ fun ConnectScreen(
                                 contentColor = colors.ink,
                             ),
                         ) {
-                            Text("Back", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.action_back), style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
@@ -1002,14 +1202,14 @@ fun ConnectScreen(
                             }
                         }
                         Text(
-                            text = "Username and password",
+                            text = stringResource(R.string.connect_auth_password_option),
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.ink,
                         )
                         OutlinedTextField(
                             value = usernameInput,
                             onValueChange = { usernameInput = it },
-                            label = { Text("Username", color = colors.inkMuted) },
+                            label = { Text(stringResource(R.string.connect_auth_username), color = colors.inkMuted) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 imeAction = ImeAction.Next,
@@ -1028,7 +1228,7 @@ fun ConnectScreen(
                         OutlinedTextField(
                             value = passwordInput,
                             onValueChange = { passwordInput = it },
-                            label = { Text("Password", color = colors.inkMuted) },
+                            label = { Text(stringResource(R.string.connect_auth_password), color = colors.inkMuted) },
                             singleLine = true,
                             visualTransformation = if (showPasswordSecret) {
                                 VisualTransformation.None
@@ -1048,7 +1248,13 @@ fun ConnectScreen(
                                         } else {
                                             Icons.Rounded.Visibility
                                         },
-                                        contentDescription = if (showPasswordSecret) "Hide password" else "Show password",
+                                        contentDescription = stringResource(
+                                            if (showPasswordSecret) {
+                                                R.string.connect_auth_hide_password
+                                            } else {
+                                                R.string.connect_auth_show_password
+                                            },
+                                        ),
                                         tint = colors.inkSecondary,
                                         modifier = Modifier.size(18.dp),
                                     )
@@ -1082,7 +1288,7 @@ fun ConnectScreen(
                                 contentColor = colors.onPrimary,
                             ),
                         ) {
-                            Text("Sign in", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.connect_auth_sign_in), style = MaterialTheme.typography.labelLarge)
                         }
                         Button(
                             onClick = {
@@ -1098,7 +1304,7 @@ fun ConnectScreen(
                                 contentColor = colors.ink,
                             ),
                         ) {
-                            Text("Back", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.action_back), style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -1146,9 +1352,9 @@ fun ConnectScreen(
 
                 Text(
                     text = when {
-                        allDone -> "Connected"
-                        hasError -> "Could not connect"
-                        else -> "Connecting"
+                        allDone -> stringResource(R.string.connect_result_connected)
+                        hasError -> stringResource(R.string.connect_result_failed)
+                        else -> stringResource(R.string.connect_result_connecting)
                     },
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.ink,
@@ -1171,7 +1377,7 @@ fun ConnectScreen(
                                     .background(
                                         when {
                                             step.isDone -> colors.primary
-                                            !step.error.isNullOrBlank() -> colors.amberSurface
+                                            !step.error.isNullOrBlank() -> colors.danger.copy(alpha = 0.14f)
                                             else -> colors.surfaceElevated
                                         },
                                     ),
@@ -1186,8 +1392,8 @@ fun ConnectScreen(
                                     )
                                     !step.error.isNullOrBlank() -> Icon(
                                         imageVector = Icons.Rounded.ErrorOutline,
-                                        contentDescription = "Step failed",
-                                        tint = colors.amber,
+                                        contentDescription = stringResource(R.string.connect_step_failed),
+                                        tint = colors.danger,
                                         modifier = Modifier.size(15.dp),
                                     )
                                     step.isActive -> CircularProgressIndicator(
@@ -1207,7 +1413,7 @@ fun ConnectScreen(
                                     Text(
                                         text = step.error,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = colors.amber,
+                                        color = colors.danger,
                                     )
                                 }
                             }
@@ -1215,21 +1421,36 @@ fun ConnectScreen(
                     }
                 }
 
-                if (hasError && !connectionTestStatus.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(MintShapes.md))
-                            .background(colors.amberSurface)
-                            .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
-                            .padding(14.dp),
-                    ) {
-                        Text(
-                            text = connectionTestStatus,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.ink,
-                        )
-                    }
+                if (hasError && resolvedFeedback != null) {
+                    ConnectFeedbackBanner(
+                        feedback = resolvedFeedback.copy(isError = true),
+                        onAction = { action ->
+                            showConnectingSheet = false
+                            val retryUrl = lastAttemptedUrl?.takeIf { it.isNotBlank() }
+                                ?: settings.serverUrl.takeIf { it.isNotBlank() }
+                            when (action) {
+                                ErrorCtaAction.RETRY -> {
+                                    if (retryUrl != null) {
+                                        onInspectServer(retryUrl)
+                                        authTargetUrl = retryUrl
+                                        authSheetMode = AuthSheetMode.CHOOSER
+                                    } else {
+                                        showManualSheet = true
+                                    }
+                                }
+                                ErrorCtaAction.REAUTHENTICATE -> {
+                                    if (retryUrl != null) {
+                                        isReauthFlow = true
+                                        authTargetUrl = retryUrl
+                                        authSheetMode = AuthSheetMode.TOKEN
+                                    } else {
+                                        showManualSheet = true
+                                    }
+                                }
+                                ErrorCtaAction.CHECK_SERVER -> showManualSheet = true
+                            }
+                        },
+                    )
                 }
 
                 if (allDone) {
@@ -1253,7 +1474,11 @@ fun ConnectScreen(
                             }
                         }
                         Text(
-                            text = if (agents.size == 1) "1 agent ready" else "${agents.size} agents ready",
+                            text = if (agents.size == 1) {
+                                stringResource(R.string.connect_agents_ready_one)
+                            } else {
+                                stringResource(R.string.connect_agents_ready_many, agents.size)
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.inkSecondary,
                         )
@@ -1274,32 +1499,37 @@ fun ConnectScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Theme",
+                                text = stringResource(R.string.connect_theme_label),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.inkSecondary,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(
-                                    ThemeMode.SYSTEM to "Auto",
-                                    ThemeMode.DARK to "Dark",
-                                    ThemeMode.LIGHT to "Light",
+                                    ThemeMode.SYSTEM to stringResource(R.string.settings_theme_auto),
+                                    ThemeMode.DARK to stringResource(R.string.settings_theme_dark),
+                                    ThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
                                 ).forEach { (mode, label) ->
                                     val selected = settings.themeMode == mode
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        ),
-                                        color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                    Box(
                                         modifier = Modifier
+                                            .tintaMinTouchTarget()
                                             .clip(CircleShape)
                                             .background(if (selected) colors.primary else colors.surface)
                                             .clickable {
                                                 MintHaptics.segmentTick(view)
                                                 onSetThemeMode(mode)
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    )
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1309,31 +1539,36 @@ fun ConnectScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Alerts",
+                                text = stringResource(R.string.connect_alerts_label),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.inkSecondary,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(
-                                    NotificationScope.DEFAULT_ONLY to "Default only",
-                                    NotificationScope.ALL to "All agents",
+                                    NotificationScope.DEFAULT_ONLY to stringResource(R.string.connect_alerts_default_only),
+                                    NotificationScope.ALL to stringResource(R.string.connect_alerts_all_agents),
                                 ).forEach { (scope, label) ->
                                     val selected = settings.notificationScope == scope
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        ),
-                                        color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                    Box(
                                         modifier = Modifier
+                                            .tintaMinTouchTarget()
                                             .clip(CircleShape)
                                             .background(if (selected) colors.primary else colors.surface)
                                             .clickable {
                                                 MintHaptics.segmentTick(view)
                                                 onSetNotificationScope(scope)
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    )
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1355,7 +1590,7 @@ fun ConnectScreen(
                             contentColor = colors.onPrimary,
                         ),
                     ) {
-                        Text("Start chatting", style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(R.string.connect_start_chatting), style = MaterialTheme.typography.labelLarge)
                     }
                 } else {
                     if (hasError && !isConnectingFlow) {
@@ -1382,25 +1617,29 @@ fun ConnectScreen(
                                 contentColor = colors.onPrimary,
                             ),
                         ) {
-                            Text("Try again", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
                         }
                     }
                     Button(
                         onClick = {
                             MintHaptics.tap(view)
-                            onCancelConnect()
+                            onCancelConnecting()
                             showConnectingSheet = false
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(MintTouch.std),
+                            .height(MintTouch.std)
+                            .testTag("connecting_cancel_button"),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.surfaceElevated,
                             contentColor = colors.ink,
                         ),
                     ) {
-                        Text(if (isConnectingFlow) "Cancel" else "Close", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = if (isConnectingFlow) stringResource(R.string.action_cancel) else stringResource(R.string.action_close),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
                 }
             }
@@ -1415,13 +1654,16 @@ fun ConnectScreen(
             textContentColor = colors.inkSecondary,
             title = {
                 Text(
-                    text = "Disconnect from server?",
+                    text = stringResource(R.string.connect_disconnect_confirm_title),
                     style = MaterialTheme.typography.titleMedium,
                 )
             },
             text = {
                 Text(
-                    text = "You will be signed out of ${settings.serverUrl.ifBlank { "this Hermes server" }} and need to pair again to chat.",
+                    text = stringResource(
+                        R.string.connect_disconnect_confirm_body,
+                        settings.serverUrl.ifBlank { stringResource(R.string.connect_this_hermes_server) },
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                 )
             },
@@ -1433,12 +1675,12 @@ fun ConnectScreen(
                         onDisconnect()
                     },
                 ) {
-                    Text("Disconnect", color = colors.danger)
+                    Text(stringResource(R.string.connect_disconnect), color = colors.danger)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDisconnectConfirm = false }) {
-                    Text("Cancel", color = colors.inkSecondary)
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },
         )
@@ -1484,6 +1726,155 @@ private fun AuthMethodButton(
 }
 
 @Composable
+private fun ConnectFeedbackBanner(
+    feedback: ConnectionTestFeedback,
+    onAction: (ErrorCtaAction) -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = Tinta.colors
+    if (feedback.isError) {
+        val mapped = remember(feedback.message, context) {
+            UserErrorMapper.map(rawMessage = feedback.message, context = context)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(MintShapes.md))
+                .background(colors.danger.copy(alpha = 0.10f))
+                .border(1.dp, colors.danger.copy(alpha = 0.35f), RoundedCornerShape(MintShapes.md))
+                .padding(14.dp)
+                .testTag("connect_error_feedback"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = colors.danger,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = mapped.message,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.danger,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            val ctaLabel = mapped.ctaLabel
+            val ctaAction = mapped.ctaAction
+            if (!ctaLabel.isNullOrBlank() && ctaAction != null) {
+                OutlinedButton(
+                    onClick = { onAction(ctaAction) },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .tintaMinTouchTarget()
+                        .testTag("connect_error_cta_button"),
+                ) {
+                    Text(
+                        text = ctaLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.danger,
+                    )
+                }
+            }
+        }
+    } else {
+        Text(
+            text = feedback.message,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.accent,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .testTag("connect_status_feedback"),
+        )
+    }
+}
+
+@Composable
+private fun SavedServersChipsSection(
+    servers: List<SavedServerEntry>,
+    activeUrl: String,
+    onSelect: (SavedServerEntry) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    val colors = Tinta.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("saved_servers_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.connect_saved_servers),
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.inkMuted,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            servers.forEach { entry ->
+                val isCurrent = activeUrl.isNotBlank() &&
+                    entry.serverUrl.trimEnd('/').equals(activeUrl.trimEnd('/'), ignoreCase = true)
+                val label = entry.displayLabel.ifBlank { entry.serverUrl }
+                Surface(
+                    shape = CircleShape,
+                    color = if (isCurrent) colors.primarySoft else colors.surface,
+                    border = BorderStroke(
+                        width = if (isCurrent) 1.dp else 0.75.dp,
+                        color = if (isCurrent) colors.accent else colors.hairlineStrong,
+                    ),
+                    modifier = Modifier.tintaMinTouchTarget(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .tintaMinTouchTarget()
+                                .clip(CircleShape)
+                                .clickable { onSelect(entry) }
+                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                                .testTag("saved_server_chip_${entry.serverUrl}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemove(entry.serverUrl) },
+                            modifier = Modifier
+                                .size(MintTouch.icon)
+                                .testTag("remove_saved_server_${entry.serverUrl}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.action_remove),
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ConnectedServerActionRow(
     icon: ImageVector,
     title: String,
@@ -1497,9 +1888,10 @@ private fun ConnectedServerActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tintaMinTouchTarget()
             .tactilePress(interaction, 0.98f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

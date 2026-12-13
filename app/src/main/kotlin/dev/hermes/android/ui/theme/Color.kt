@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 
 /**
  * Doomie "Tinta" Design System — pure monochrome ink & paper surfaces in Dark and Light modes,
@@ -41,6 +42,7 @@ data class TintaColors(
     val folderHighlight: Color,
     val scrim: Color,
     val danger: Color,
+    val success: Color = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
 )
 
 val DarkTintaColors = TintaColors(
@@ -66,12 +68,13 @@ val DarkTintaColors = TintaColors(
     ink = Color(0xFFFAFAFA),
     inkSecondary = Color(0xFFC2C2C8),
     inkMuted = Color(0xFF8E8E96),
-    inkDim = Color(0xFF5A5A63),
+    inkDim = Color(0xFF797982),         // WCAG AA >= 4.5:1 (4.61:1) on #09090B ink
     folderTab = Color(0xFF26262E),
     folderBody = Color(0xFF32323C),
     folderHighlight = Color(0x18FFFFFF),
     scrim = Color(0x9909090B),
     danger = Color(0xFFE06C6C),
+    success = Color(0xFF4ADE80),
 )
 
 val LightTintaColors = TintaColors(
@@ -80,30 +83,52 @@ val LightTintaColors = TintaColors(
     surface = Color(0xFFF3F3F6),
     surfaceElevated = Color(0xFFE6E6EC),
     surface3 = Color(0xFFD8D8E0),
-    hairline = Color(0x1309090B),       // ink @ 7.5%
-    hairlineStrong = Color(0x2909090B), // ink @ 16%
+    hairline = Color(0x1A09090B),       // ink @ 10% for crisp paper separation
+    hairlineStrong = Color(0x2E09090B), // ink @ 18%
     primary = Color(0xFF09090B),
     onPrimary = Color(0xFFFFFFFF),
     primarySoft = Color(0xFFE6E6EC),
     accent = Color(0xFF2563EB),
     accentSoft = Color(0x1A2563EB),
     onAccent = Color(0xFFFFFFFF),
-    amber = Color(0xFFB86E0E),
+    amber = Color(0xFF9A5B06),          // WCAG AA >= 4.5:1 on #FFFFFF paper
     onAmber = Color(0xFFFFFFFF),
-    amberSurface = Color(0x1AB86E0E),
-    amberBorder = Color(0x4DB86E0E),
+    amberSurface = Color(0x1A9A5B06),
+    amberBorder = Color(0x4D9A5B06),
     userBubble = Color(0xFF111114),
     onUserBubble = Color(0xFFFFFFFF),
     ink = Color(0xFF09090B),
     inkSecondary = Color(0xFF4A4A52),
     inkMuted = Color(0xFF63636B),
-    inkDim = Color(0xFFA1A1AA),
+    inkDim = Color(0xFF71717A),         // WCAG AA >= 4.5:1 on #FFFFFF paper
     folderTab = Color(0xFFD4D4DC),
     folderBody = Color(0xFFE4E4EC),
-    folderHighlight = Color(0x80FFFFFF),
+    folderHighlight = Color(0xB3FFFFFF),
     scrim = Color(0x6609090B),
     danger = Color(0xFFC63A3A),
+    success = Color(0xFF15803D),
 )
+
+/**
+ * Returns a high-contrast foreground ink ([darkInk] or [lightInk]) for text/icons placed on
+ * [background] (for example, checkmarks on bright pastel agent accent swatches).
+ */
+fun contrastInkOn(
+    background: Color,
+    darkInk: Color = Color(0xFF09090B),
+    lightInk: Color = Color(0xFFFAFAFA),
+): Color = if (background.luminance() > 0.45f) darkInk else lightInk
+
+/**
+ * Computes WCAG 2.1 relative luminance contrast ratio (1.0 .. 21.0) between two opaque colors.
+ */
+fun contrastRatio(foreground: Color, background: Color): Double {
+    val fgLum = foreground.luminance().toDouble()
+    val bgLum = background.luminance().toDouble()
+    val lighter = maxOf(fgLum, bgLum)
+    val darker = minOf(fgLum, bgLum)
+    return (lighter + 0.05) / (darker + 0.05)
+}
 
 val LocalTintaColors = staticCompositionLocalOf { DarkTintaColors }
 

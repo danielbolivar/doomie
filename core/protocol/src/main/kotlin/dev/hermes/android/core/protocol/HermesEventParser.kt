@@ -2,10 +2,12 @@ package dev.hermes.android.core.protocol
 
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
+import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ClarifyOption
 import dev.hermes.android.core.model.ClarifyQuestion
 import dev.hermes.android.core.model.ClarifyQuestionKind
 import dev.hermes.android.core.model.ClarifyRequest
+import dev.hermes.android.core.model.MessageUsage
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptKind
 import dev.hermes.android.core.model.SensitivePromptRequest
@@ -17,6 +19,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.time.Instant
@@ -56,6 +59,8 @@ sealed interface HermesGatewayEvent {
         val text: String,
         val error: String? = null,
         val seq: Long? = null,
+        val usage: MessageUsage? = null,
+        val reasoning: String? = null,
     ) : HermesGatewayEvent
 
     data class ToolStart(
@@ -79,6 +84,8 @@ sealed interface HermesGatewayEvent {
         val summary: String,
         val durationSeconds: Double? = null,
         val seq: Long? = null,
+        val inlineDiff: String? = null,
+        val imagePath: String? = null,
     ) : HermesGatewayEvent
 
     data class ToolOutputRisk(
@@ -171,6 +178,24 @@ sealed interface HermesGatewayEvent {
         val broadcastId: String? = null,
     ) : HermesGatewayEvent
 
+    data class CronChanged(
+        val profile: String? = null,
+        val broadcastId: String? = null,
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
+    data class SkillsChanged(
+        val profile: String? = null,
+        val broadcastId: String? = null,
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
+    data class SkinChanged(
+        val name: String? = null,
+        val profile: String? = null,
+        val seq: Long? = null,
+    ) : HermesGatewayEvent
+
     data class Unknown(
         val type: String,
         val seq: Long? = null,
@@ -220,6 +245,9 @@ val HermesGatewayEvent.eventSeq: Long?
         is HermesGatewayEvent.RequestCancelled -> seq
         is HermesGatewayEvent.SessionTitle -> seq
         is HermesGatewayEvent.StatusUpdate -> seq
+        is HermesGatewayEvent.CronChanged -> seq
+        is HermesGatewayEvent.SkillsChanged -> seq
+        is HermesGatewayEvent.SkinChanged -> seq
         is HermesGatewayEvent.Unknown -> seq
         else -> null
     }
@@ -280,7 +308,7 @@ object HermesEventParser {
 
             "message.start" -> HermesGatewayEvent.MessageStart(sessionId = sessionId, seq = seq)
 
-            "reasoning.delta", "thinking.delta" -> HermesGatewayEvent.ReasoningDelta(
+            "reasoning.delta", "thinking.delta", "reasoning.available" -> HermesGatewayEvent.ReasoningDelta(
                 sessionId = sessionId,
                 delta = payload.stringField("delta") ?: payload.stringField("text") ?: "",
                 seq = seq,
@@ -303,6 +331,9 @@ object HermesEventParser {
                 text = payload.stringField("text") ?: "",
                 error = payload.stringField("error"),
                 seq = seq,
+                usage = parseMessageUsage(payload, obj),
+                reasoning = payload.stringField("reasoning")?.takeIf { it.isNotBlank() }
+                    ?: payload.stringField("thinking")?.takeIf { it.isNotBlank() },
             )
 
             "tool.generating", "tool.start" -> HermesGatewayEvent.ToolStart(
@@ -326,8 +357,13 @@ object HermesEventParser {
                 sessionId = sessionId,
                 toolId = payload.stringField("tool_id") ?: payload.stringField("id") ?: "tool",
                 summary = payload.stringField("summary") ?: "",
-                durationSeconds = (payload["duration_s"] as? JsonPrimitive)?.doubleOrNull,
+                durationSeconds = (payload["duration_s"] as? JsonPrimitive)?.doubleOrNull
+                    ?: (payload["duration_seconds"] as? JsonPrimitive)?.doubleOrNull,
                 seq = seq,
+                inlineDiff = (payload.stringField("inline_diff") ?: payload.stringField("inlineDiff"))
+                    ?.takeIf { it.isNotBlank() },
+                imagePath = (payload.stringField("image_path") ?: payload.stringField("imagePath"))
+                    ?.takeIf { it.isNotBlank() },
             )
 
             "tool.output_risk" -> HermesGatewayEvent.ToolOutputRisk(
@@ -442,6 +478,24 @@ object HermesEventParser {
                 broadcastId = payload.stringField("broadcast_id"),
             )
 
+            "cron.changed" -> HermesGatewayEvent.CronChanged(
+                profile = payload.stringField("profile") ?: obj.stringField("profile"),
+                broadcastId = payload.stringField("broadcast_id") ?: obj.stringField("broadcast_id"),
+                seq = seq,
+            )
+
+            "skills.changed" -> HermesGatewayEvent.SkillsChanged(
+                profile = payload.stringField("profile") ?: obj.stringField("profile"),
+                broadcastId = payload.stringField("broadcast_id") ?: obj.stringField("broadcast_id"),
+                seq = seq,
+            )
+
+            "skin.changed" -> HermesGatewayEvent.SkinChanged(
+                name = payload.stringField("name"),
+                profile = payload.stringField("profile") ?: obj.stringField("profile"),
+                seq = seq,
+            )
+
             else -> HermesGatewayEvent.Unknown(eventType, seq = seq)
         }
     }
@@ -551,13 +605,18 @@ object HermesEventParser {
             ?: rowId?.let { "row-$it" }
             ?: obj.stringField("tool_call_id")
             ?: ""
+        val seq = obj.longField("seq") ?: rowId ?: 0L
         val textField = obj.stringField("text").orEmpty()
         val contentField = extractContentText(obj["content"])
-        val reasoning = obj.stringField("reasoning")
-            ?: obj.stringField("thinking")
-            ?: obj.stringField("reasoning_content")
+        val attachments = extractResumedAttachments(
+            obj = obj,
+            idPrefix = id.ifBlank { rowId?.toString() ?: seq.toString() },
+        )
+        val reasoning = obj.stringField("reasoning")?.takeIf { it.isNotBlank() }
+            ?: obj.stringField("thinking")?.takeIf { it.isNotBlank() }
+            ?: obj.stringField("reasoning_content")?.takeIf { it.isNotBlank() }
+            ?: extractContentReasoning(obj["content"])
         val createdAt = parseFlexibleTimestamp(obj["created_at"] ?: obj["createdAt"] ?: obj["timestamp"])
-        val seq = obj.longField("seq") ?: rowId ?: 0L
         return ResumedMessageDto(
             id = id,
             rowId = rowId,
@@ -573,31 +632,220 @@ object HermesEventParser {
             senderId = obj.stringField("sender_id") ?: obj.stringField("senderId") ?: "",
             createdAt = createdAt,
             seq = seq,
+            attachments = attachments,
         )
     }
 
     private fun extractContentText(elem: JsonElement?): String? = when (elem) {
         null -> null
         is JsonPrimitive -> elem.contentOrNull
+        is JsonObject -> extractContentPartText(elem)?.takeIf { it.isNotBlank() }
         is JsonArray -> {
             val parts = elem.mapNotNull { part ->
                 when (part) {
                     is JsonPrimitive -> part.contentOrNull?.takeIf { it.isNotBlank() }
-                    is JsonObject -> {
-                        val type = part.stringField("type")?.lowercase()
-                        when (type) {
-                            "image_url", "input_image", "image" -> "[image]"
-                            else -> part.stringField("text")
-                                ?: part.stringField("content")
-                                ?: part.stringField("value")
-                        }
-                    }
+                    is JsonObject -> extractContentPartText(part)?.takeIf { it.isNotBlank() }
                     else -> null
                 }
             }
             parts.joinToString("\n").takeIf { it.isNotBlank() }
         }
+    }
+
+    private fun extractContentPartText(part: JsonObject): String? {
+        val type = part.stringField("type")?.lowercase()
+        return when (type) {
+            "image_url", "input_image", "image" -> {
+                val resolvedUrl = extractImageUrlOrPath(part)
+                if (resolvedUrl != null) null else "[image]"
+            }
+            "thinking", "reasoning" -> null
+            else -> part.stringField("text")
+                ?: part.stringField("content")
+                ?: part.stringField("value")
+        }
+    }
+
+    private fun extractContentReasoning(elem: JsonElement?): String? {
+        val parts = when (elem) {
+            is JsonObject -> listOf(elem)
+            is JsonArray -> elem.mapNotNull { it as? JsonObject }
+            else -> emptyList()
+        }
+        val chunks = parts.mapNotNull { part ->
+            val type = part.stringField("type")?.lowercase()
+            if (type == "thinking" || type == "reasoning") {
+                part.stringField("thinking")
+                    ?: part.stringField("reasoning")
+                    ?: part.stringField("text")
+                    ?: part.stringField("content")
+            } else {
+                null
+            }
+        }.map { it.trim() }.filter { it.isNotEmpty() }
+        return chunks.joinToString("\n").takeIf { it.isNotBlank() }
+    }
+
+    private fun extractResumedAttachments(obj: JsonObject, idPrefix: String): List<ChatAttachment> {
+        val out = mutableListOf<ChatAttachment>()
+        val seenSources = mutableSetOf<String>()
+
+        fun addImageSource(source: String, partObj: JsonObject? = null) {
+            val clean = source.trim()
+            if (clean.isEmpty() || !seenSources.add(clean)) return
+            val isRemoteOrData = clean.startsWith("data:", ignoreCase = true) ||
+                clean.startsWith("http://", ignoreCase = true) ||
+                clean.startsWith("https://", ignoreCase = true) ||
+                clean.startsWith("content://", ignoreCase = true) ||
+                clean.startsWith("file://", ignoreCase = true)
+            val name = partObj?.stringField("name")
+                ?: partObj?.stringField("filename")
+                ?: inferAttachmentName(clean, out.size)
+            val mimeType = partObj?.stringField("mime_type")
+                ?: partObj?.stringField("mimeType")
+                ?: inferImageMimeType(clean)
+            val sizeBytes = partObj?.longField("size_bytes")
+                ?: partObj?.longField("size")
+                ?: 0L
+            out += ChatAttachment(
+                id = partObj?.stringField("id") ?: "res-att-$idPrefix-${out.size}",
+                name = name,
+                mimeType = mimeType,
+                sizeBytes = sizeBytes,
+                isImage = true,
+                previewUri = clean,
+                stagedServerPath = if (isRemoteOrData) null else clean,
+            )
+        }
+
+        val contentParts = when (val content = obj["content"]) {
+            is JsonObject -> listOf(content)
+            is JsonArray -> content.mapNotNull { it as? JsonObject }
+            else -> emptyList()
+        }
+        contentParts.forEach { part ->
+            val type = part.stringField("type")?.lowercase()
+            val hasImagePayload = type in IMAGE_CONTENT_TYPES ||
+                part.containsKey("image_url") ||
+                part.containsKey("input_image") ||
+                part.containsKey("image")
+            if (hasImagePayload) {
+                extractImageUrlOrPath(part)?.let { addImageSource(it, part) }
+            }
+        }
+
+        (obj["attachments"] as? JsonArray)?.forEach { elem ->
+            val attObj = elem as? JsonObject ?: return@forEach
+            val source = extractImageUrlOrPath(attObj)
+                ?: attObj.stringField("preview_uri")
+                ?: attObj.stringField("previewUri")
+                ?: attObj.stringField("staged_server_path")
+                ?: attObj.stringField("stagedServerPath")
+                ?: return@forEach
+            val mimeType = attObj.stringField("mime_type")
+                ?: attObj.stringField("mimeType")
+                ?: inferImageMimeType(source)
+            val isImage = (attObj["is_image"] as? JsonPrimitive)?.booleanOrNull
+                ?: (attObj["isImage"] as? JsonPrimitive)?.booleanOrNull
+                ?: mimeType.startsWith("image/", ignoreCase = true)
+            if (isImage) {
+                addImageSource(source, attObj)
+            } else if (seenSources.add(source)) {
+                val isRemoteOrData = source.startsWith("data:", ignoreCase = true) ||
+                    source.startsWith("http://", ignoreCase = true) ||
+                    source.startsWith("https://", ignoreCase = true) ||
+                    source.startsWith("content://", ignoreCase = true) ||
+                    source.startsWith("file://", ignoreCase = true)
+                out += ChatAttachment(
+                    id = attObj.stringField("id") ?: "res-att-$idPrefix-${out.size}",
+                    name = attObj.stringField("name") ?: attObj.stringField("filename") ?: inferAttachmentName(source, out.size),
+                    mimeType = mimeType,
+                    sizeBytes = attObj.longField("size_bytes") ?: attObj.longField("size") ?: 0L,
+                    isImage = false,
+                    previewUri = source,
+                    stagedServerPath = if (isRemoteOrData) null else source,
+                )
+            }
+        }
+
+        listOf("image_path", "imagePath", "image_url", "imageUrl").forEach { key ->
+            extractUrlFromElement(obj[key])?.let { addImageSource(it) }
+        }
+
+        return out
+    }
+
+    private fun extractImageUrlOrPath(part: JsonObject): String? =
+        extractUrlFromElement(part["image_url"])
+            ?: extractUrlFromElement(part["input_image"])
+            ?: extractUrlFromElement(part["image"])
+            ?: part.stringField("url")?.takeIf { it.isNotBlank() }
+            ?: part.stringField("path")?.takeIf { it.isNotBlank() }
+
+    private fun extractUrlFromElement(elem: JsonElement?): String? = when (elem) {
+        is JsonPrimitive -> elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        is JsonObject -> elem.stringField("url")?.takeIf { it.isNotBlank() }
+            ?: elem.stringField("path")?.takeIf { it.isNotBlank() }
+            ?: elem.stringField("uri")?.takeIf { it.isNotBlank() }
+            ?: elem.stringField("image_url")?.takeIf { it.isNotBlank() }
         else -> null
+    }
+
+    private fun inferAttachmentName(source: String, index: Int): String {
+        if (source.startsWith("data:", ignoreCase = true)) {
+            val ext = inferImageMimeType(source).substringAfter('/', "png")
+            return "image-${index + 1}.$ext"
+        }
+        val clean = source.substringBefore('?').substringBefore('#')
+        val candidate = clean.substringAfterLast('/').substringAfterLast('\\').trim()
+        return candidate.takeIf { it.isNotEmpty() } ?: "image-${index + 1}.png"
+    }
+
+    private fun inferImageMimeType(source: String): String {
+        if (source.startsWith("data:", ignoreCase = true)) {
+            val header = source.removePrefix("data:").substringBefore(';').substringBefore(',').trim()
+            if (header.contains('/')) return header.lowercase()
+        }
+        return when (source.substringBefore('?').substringAfterLast('.', "").trim().lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "bmp" -> "image/bmp"
+            "heic" -> "image/heic"
+            else -> "image/png"
+        }
+    }
+
+    private fun parseMessageUsage(payload: JsonObject, envelopeObj: JsonObject): MessageUsage? {
+        val usageObj = (payload["usage"] as? JsonObject) ?: (envelopeObj["usage"] as? JsonObject)
+        val durationSeconds = usageObj?.doubleField("duration_s")
+            ?: usageObj?.doubleField("duration_seconds")
+            ?: usageObj?.doubleField("durationSeconds")
+            ?: usageObj?.doubleField("avg_latency_s")
+            ?: payload.doubleField("duration_s")
+            ?: payload.doubleField("duration_seconds")
+            ?: payload.doubleField("durationSeconds")
+        if (usageObj == null && durationSeconds == null) return null
+        val inputTokens = usageObj?.intField("input_tokens")
+            ?: usageObj?.intField("inputTokens")
+            ?: usageObj?.intField("input")
+            ?: usageObj?.intField("prompt_tokens")
+            ?: usageObj?.intField("prompt")
+            ?: 0
+        val outputTokens = usageObj?.intField("output_tokens")
+            ?: usageObj?.intField("outputTokens")
+            ?: usageObj?.intField("output")
+            ?: usageObj?.intField("completion_tokens")
+            ?: usageObj?.intField("completion")
+            ?: 0
+        val costUsd = usageObj?.doubleField("cost_usd") ?: usageObj?.doubleField("costUsd")
+        return MessageUsage(
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            costUsd = costUsd,
+            durationSeconds = durationSeconds,
+        )
     }
 
     private fun parseFlexibleTimestamp(elem: JsonElement?): String? {
@@ -774,6 +1022,12 @@ object HermesEventParser {
     private fun JsonObject.longField(key: String): Long? =
         (this[key] as? JsonPrimitive)?.longOrNull
 
+    private fun JsonObject.intField(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.doubleField(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull
+
     private fun JsonObject.stringListField(key: String): List<String> =
         (this[key] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -781,4 +1035,6 @@ object HermesEventParser {
 
     private fun JsonElement.asStringId(): String =
         (this as? JsonPrimitive)?.contentOrNull ?: toString()
+
+    private val IMAGE_CONTENT_TYPES = setOf("image_url", "input_image", "image")
 }

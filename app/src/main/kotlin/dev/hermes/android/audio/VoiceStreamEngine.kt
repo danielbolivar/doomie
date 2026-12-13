@@ -3,6 +3,7 @@ package dev.hermes.android.audio
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -11,6 +12,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import dev.hermes.android.core.protocol.HermesGatewayClient
 import dev.hermes.android.core.protocol.HermesHttpClient
 import dev.hermes.android.core.protocol.HermesJson
@@ -23,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -176,16 +179,27 @@ data class RecordedVoiceClip(
 
 /**
  * Real Android [AudioInputSource] using [AudioRecord] (`VOICE_COMMUNICATION` + AEC + NS).
+ * Supports Bluetooth SCO / BLE headset preferred device routing and non-blocking tail buffer
+ * draining on [stop] so the final ~140ms of speech is never abruptly truncated.
  */
-class AndroidAudioInputSource : AudioInputSource {
+class AndroidAudioInputSource(
+    context: Context? = null,
+) : AudioInputSource {
+    private val appContext = context?.applicationContext
     private var audioRecord: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var frameSizeBytes: Int = 1280 // 40ms @ 16kHz 16-bit mono
 
+    @Volatile
+    private var isDraining: Boolean = false
+    private var drainedFrameCount: Int = 0
+
     @SuppressLint("MissingPermission")
     override fun start(sampleRateHz: Int) {
         release()
+        isDraining = false
+        drainedFrameCount = 0
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRateHz,
             AudioFormat.CHANNEL_IN_MONO,
@@ -203,6 +217,21 @@ class AndroidAudioInputSource : AudioInputSource {
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
             throw IllegalStateException("AudioRecord failed to initialize")
+        }
+
+        val ctx = appContext
+        if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val btInput = audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS)?.firstOrNull { device ->
+                    device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            device.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                }
+                if (btInput != null) {
+                    record.preferredDevice = btInput
+                }
+            }
         }
 
         val sessionId = record.audioSessionId
@@ -224,14 +253,29 @@ class AndroidAudioInputSource : AudioInputSource {
     override fun readPcmFrame(): ByteArray? {
         val record = audioRecord ?: return null
         val buffer = ByteArray(frameSizeBytes)
-        val read = record.read(buffer, 0, buffer.size)
-        return when {
-            read > 0 -> if (read == buffer.size) buffer else buffer.copyOf(read)
-            else -> null
+        if (!isDraining) {
+            val read = record.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
+            if (read > 0) {
+                return if (read == buffer.size) buffer else buffer.copyOf(read)
+            }
+            if (!isDraining) {
+                return null
+            }
+        }
+        if (drainedFrameCount >= MAX_DRAIN_FRAMES) {
+            return null
+        }
+        val drained = record.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
+        return if (drained > 0) {
+            drainedFrameCount++
+            if (drained == buffer.size) buffer else buffer.copyOf(drained)
+        } else {
+            null
         }
     }
 
     override fun stop() {
+        isDraining = true
         runCatching {
             if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 audioRecord?.stop()
@@ -247,6 +291,129 @@ class AndroidAudioInputSource : AudioInputSource {
         noiseSuppressor = null
         runCatching { audioRecord?.release() }
         audioRecord = null
+    }
+
+    private companion object {
+        const val MAX_DRAIN_FRAMES = 16
+    }
+}
+
+/**
+ * Injectable hardware capture audio focus and Bluetooth SCO / communication device router
+ * for [VoiceStreamEngine].
+ */
+interface VoiceCaptureAudioRouter {
+    fun acquireCaptureFocusAndRouting(onAudioFocusLost: () -> Unit): Boolean
+    fun releaseCaptureFocusAndRouting()
+}
+
+/**
+ * Real Android capture audio focus + Bluetooth SCO / `setCommunicationDevice` (API 31+) router.
+ */
+internal class AndroidVoiceCaptureAudioRouter(
+    context: Context,
+) : VoiceCaptureAudioRouter {
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val lock = Any()
+
+    private var focusRequest: AudioFocusRequest? = null
+    private var communicationDeviceApplied = false
+    private var legacyScoApplied = false
+    private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var previousScoOn: Boolean = false
+
+    @Suppress("DEPRECATION")
+    override fun acquireCaptureFocusAndRouting(onAudioFocusLost: () -> Unit): Boolean {
+        val manager = audioManager ?: return true
+        synchronized(lock) {
+            releaseLocked(manager)
+
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener { change ->
+                    if (change == AudioManager.AUDIOFOCUS_LOSS ||
+                        change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                    ) {
+                        onAudioFocusLost()
+                    }
+                }
+                .build()
+
+            val focusResult = runCatching { manager.requestAudioFocus(req) }
+                .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                return false
+            }
+            focusRequest = req
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val btCommDevice = runCatching {
+                    manager.availableCommunicationDevices.firstOrNull { dev ->
+                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    }
+                }.getOrNull()
+                if (btCommDevice != null) {
+                    previousAudioMode = runCatching { manager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+                    runCatching {
+                        manager.mode = AudioManager.MODE_IN_COMMUNICATION
+                        manager.setCommunicationDevice(btCommDevice)
+                        communicationDeviceApplied = true
+                    }
+                }
+            } else {
+                val hasBtSco = runCatching {
+                    manager.isBluetoothScoAvailableOffCall &&
+                        manager.getDevices(AudioManager.GET_DEVICES_INPUTS).any {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        }
+                }.getOrDefault(false)
+                if (hasBtSco) {
+                    previousAudioMode = runCatching { manager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+                    previousScoOn = runCatching { manager.isBluetoothScoOn }.getOrDefault(false)
+                    runCatching {
+                        manager.mode = AudioManager.MODE_IN_COMMUNICATION
+                        manager.isBluetoothScoOn = true
+                        manager.startBluetoothSco()
+                        legacyScoApplied = true
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    override fun releaseCaptureFocusAndRouting() {
+        val manager = audioManager ?: return
+        synchronized(lock) {
+            releaseLocked(manager)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releaseLocked(manager: AudioManager) {
+        if (communicationDeviceApplied) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { manager.clearCommunicationDevice() }
+            }
+            runCatching { manager.mode = previousAudioMode }
+            communicationDeviceApplied = false
+        }
+        if (legacyScoApplied) {
+            runCatching { manager.stopBluetoothSco() }
+            runCatching { manager.isBluetoothScoOn = previousScoOn }
+            runCatching { manager.mode = previousAudioMode }
+            legacyScoApplied = false
+        }
+        focusRequest?.let { req ->
+            runCatching { manager.abandonAudioFocusRequest(req) }
+        }
+        focusRequest = null
     }
 }
 
@@ -813,6 +980,9 @@ class VoiceStreamEngine(
     private val transport: VoiceStreamTransport,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onDeviceTranscriber: (suspend (ByteArray, Int) -> Result<String>)? = null,
+    context: Context? = null,
+    private val captureAudioRouter: VoiceCaptureAudioRouter? = context?.let { AndroidVoiceCaptureAudioRouter(it) },
+    private val tailFlushDelayMs: Long = DEFAULT_TAIL_FLUSH_DELAY_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val turnGeneration = AtomicLong(0L)
@@ -825,10 +995,13 @@ class VoiceStreamEngine(
     val completedTranscripts: Flow<String> = _completedTranscripts
 
     private var captureJob: Job? = null
+    private var streamConnectJob: Job? = null
     private var transcribeIncomingJob: Job? = null
     private var speakJob: Job? = null
     @Volatile
     private var activeTranscribeAttemptJob: Job? = null
+    @Volatile
+    private var skipStreamConnectWaitOnStop: Boolean = false
 
     @Volatile
     private var activeTranscribeSession: TranscribeStreamSession? = null
@@ -854,6 +1027,9 @@ class VoiceStreamEngine(
     private var smoothedRms: Float = 0f
 
     private val recordedPcmBuffer = ByteArrayOutputStream()
+    private val pendingStreamFrames = ArrayDeque<ByteArray>()
+    private var pendingStreamBytes = 0
+    private val streamSendMutex = Mutex()
     private val amplitudeHistory = ArrayDeque<Float>(MAX_WAVEFORM_BARS)
     private var waveformWindowFrameCount = 0
     private var waveformWindowPeakRms = 0f
@@ -889,17 +1065,35 @@ class VoiceStreamEngine(
         activeBaseUrl = baseUrl
         activeProfile = profile
         activeBearerToken = bearerToken
-        activeUseOnDeviceStt = useOnDeviceStt
         activeBatchFallback = forceBatchMode || useOnDeviceStt
+        activeUseOnDeviceStt = useOnDeviceStt
         liveTerminalFinal = null
         liveTerminalError = null
+        skipStreamConnectWaitOnStop = false
         smoothedRms = 0f
         synchronized(bufferLock) {
             recordedPcmBuffer.reset()
+            pendingStreamFrames.clear()
+            pendingStreamBytes = 0
             amplitudeHistory.clear()
             waveformWindowFrameCount = 0
             waveformWindowPeakRms = 0f
             lastWaveformBar = 0.1f
+        }
+
+        val focusGranted = captureAudioRouter?.acquireCaptureFocusAndRouting {
+            handleCaptureAudioFocusLost()
+        } ?: true
+        if (!focusGranted) {
+            _state.update {
+                it.copy(
+                    phase = VoicePhase.ERROR,
+                    micRms = 0f,
+                    amplitudeBars = emptyList(),
+                    errorMessage = "Audio focus denied",
+                )
+            }
+            return
         }
 
         _state.update {
@@ -915,66 +1109,103 @@ class VoiceStreamEngine(
         }
 
         captureJob = scope.launch {
-            var streamSession: TranscribeStreamSession? = null
             if (!forceBatchMode && !useOnDeviceStt) {
-                streamSession = runCatching {
-                    transport.openTranscribeStream(baseUrl, profile, bearerToken).also { session ->
-                        session.sendStart(sampleRateHz)
-                    }
-                }.onFailure {
-                    activeBatchFallback = true
-                    _state.update { st -> st.copy(isBatchFallback = true) }
-                }.getOrNull()
-            }
-            activeTranscribeSession = streamSession
+                streamConnectJob = scope.launch {
+                    val streamSession = runCatching {
+                        transport.openTranscribeStream(baseUrl, profile, bearerToken).also { session ->
+                            session.sendStart(sampleRateHz)
+                        }
+                    }.onFailure {
+                        activeBatchFallback = true
+                        synchronized(bufferLock) {
+                            pendingStreamFrames.clear()
+                            pendingStreamBytes = 0
+                        }
+                        _state.update { st -> st.copy(isBatchFallback = true) }
+                    }.getOrNull()
 
-            if (streamSession != null) {
-                transcribeIncomingJob = scope.launch {
-                    streamSession.incoming.collect { evt ->
-                        when (evt) {
-                            is TranscribeStreamEvent.Partial -> {
-                                _state.update { it.copy(partialTranscript = evt.text) }
-                            }
-                            is TranscribeStreamEvent.Final -> {
-                                val clean = evt.transcript.trim()
-                                liveTerminalFinal = clean
-                                _state.update {
-                                    it.copy(
-                                        phase = VoicePhase.IDLE,
-                                        finalTranscript = clean,
-                                        partialTranscript = clean,
-                                        micRms = 0f,
-                                    )
-                                }
-                                if (clean.isNotEmpty()) {
-                                    _completedTranscripts.tryEmit(clean)
-                                }
-                                this@launch.cancel()
-                            }
-                            is TranscribeStreamEvent.Error -> {
-                                if (evt.isNoLiveStt) {
-                                    activeBatchFallback = true
-                                    activeTranscribeSession = null
-                                    runCatching { streamSession.close() }
-                                    _state.update { it.copy(isBatchFallback = true) }
-                                    this@launch.cancel()
-                                } else {
-                                    liveTerminalError = evt.message
-                                    _state.update {
-                                        it.copy(
-                                            phase = VoicePhase.ERROR,
-                                            errorMessage = evt.message,
-                                        )
+                    if (streamSession != null) {
+                        try {
+                            transcribeIncomingJob = scope.launch {
+                                streamSession.incoming.collect { evt ->
+                                    when (evt) {
+                                        is TranscribeStreamEvent.Partial -> {
+                                            _state.update { it.copy(partialTranscript = evt.text) }
+                                        }
+                                        is TranscribeStreamEvent.Final -> {
+                                            val clean = evt.transcript.trim()
+                                            liveTerminalFinal = clean
+                                            _state.update {
+                                                it.copy(
+                                                    phase = VoicePhase.IDLE,
+                                                    finalTranscript = clean,
+                                                    partialTranscript = clean,
+                                                    micRms = 0f,
+                                                )
+                                            }
+                                            if (clean.isNotEmpty()) {
+                                                _completedTranscripts.tryEmit(clean)
+                                            }
+                                            this@launch.cancel()
+                                        }
+                                        is TranscribeStreamEvent.Error -> {
+                                            if (evt.isNoLiveStt) {
+                                                activeBatchFallback = true
+                                                activeTranscribeSession = null
+                                                synchronized(bufferLock) {
+                                                    pendingStreamFrames.clear()
+                                                    pendingStreamBytes = 0
+                                                }
+                                                runCatching { streamSession.close() }
+                                                _state.update { it.copy(isBatchFallback = true) }
+                                                this@launch.cancel()
+                                            } else {
+                                                liveTerminalError = evt.message
+                                                _state.update {
+                                                    it.copy(
+                                                        phase = VoicePhase.ERROR,
+                                                        errorMessage = evt.message,
+                                                    )
+                                                }
+                                                this@launch.cancel()
+                                            }
+                                        }
                                     }
-                                    this@launch.cancel()
                                 }
                             }
+
+                            streamSendMutex.withLock {
+                                while (true) {
+                                    val buffered = synchronized(bufferLock) {
+                                        if (pendingStreamFrames.isEmpty()) {
+                                            null
+                                        } else {
+                                            val next = pendingStreamFrames.removeFirst()
+                                            pendingStreamBytes = (pendingStreamBytes - next.size).coerceAtLeast(0)
+                                            next
+                                        }
+                                    } ?: break
+                                    if (activeBatchFallback) break
+                                    runCatching { streamSession.sendAudioFrame(buffered) }
+                                }
+                                if (!activeBatchFallback) {
+                                    activeTranscribeSession = streamSession
+                                } else {
+                                    runCatching { streamSession.close() }
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            if (activeTranscribeSession !== streamSession) {
+                                runCatching { streamSession.close() }
+                            }
+                            throw ce
                         }
                     }
                 }
             }
 
             try {
+                // Start microphone capture immediately without waiting for network WS handshake
                 audioInput.start(sampleRateHz)
                 while (isActive) {
                     val frame = audioInput.readPcmFrame() ?: break
@@ -983,6 +1214,12 @@ class VoiceStreamEngine(
                     val barsSnapshot = synchronized(bufferLock) {
                         if (recordedPcmBuffer.size() + frame.size <= MAX_BATCH_PCM_BYTES) {
                             recordedPcmBuffer.write(frame)
+                        }
+                        if (activeTranscribeSession == null && !activeBatchFallback) {
+                            if (pendingStreamBytes + frame.size <= MAX_BATCH_PCM_BYTES) {
+                                pendingStreamFrames.addLast(frame)
+                                pendingStreamBytes += frame.size
+                            }
                         }
                         if (instantRms > waveformWindowPeakRms) {
                             waveformWindowPeakRms = instantRms
@@ -1015,8 +1252,19 @@ class VoiceStreamEngine(
 
                     val liveSession = activeTranscribeSession
                     if (liveSession != null && !activeBatchFallback) {
-                        runCatching { liveSession.sendAudioFrame(frame) }
+                        flushPendingAndSendFrame(liveSession, frame)
                     }
+                }
+
+                // Wait briefly for any in-flight WS connect & flush remaining buffered pre-roll/tail frames
+                if (!skipStreamConnectWaitOnStop) {
+                    withTimeoutOrNull(STREAM_CONNECT_FLUSH_TIMEOUT_MS) {
+                        streamConnectJob?.join()
+                    }
+                }
+                val liveSession = activeTranscribeSession
+                if (liveSession != null && !activeBatchFallback) {
+                    flushPendingFramesOnly(liveSession)
                 }
             } catch (err: CancellationException) {
                 throw err
@@ -1030,22 +1278,101 @@ class VoiceStreamEngine(
                 }
             } finally {
                 audioInput.stop()
+                captureAudioRouter?.releaseCaptureFocusAndRouting()
             }
         }
     }
 
+    private suspend fun flushPendingAndSendFrame(
+        liveSession: TranscribeStreamSession,
+        frame: ByteArray,
+    ) {
+        streamSendMutex.withLock {
+            while (true) {
+                val buffered = synchronized(bufferLock) {
+                    if (pendingStreamFrames.isEmpty()) {
+                        null
+                    } else {
+                        val next = pendingStreamFrames.removeFirst()
+                        pendingStreamBytes = (pendingStreamBytes - next.size).coerceAtLeast(0)
+                        next
+                    }
+                } ?: break
+                if (activeBatchFallback) break
+                runCatching { liveSession.sendAudioFrame(buffered) }
+            }
+            if (!activeBatchFallback) {
+                runCatching { liveSession.sendAudioFrame(frame) }
+            }
+        }
+    }
+
+    private suspend fun flushPendingFramesOnly(liveSession: TranscribeStreamSession) {
+        streamSendMutex.withLock {
+            while (true) {
+                val buffered = synchronized(bufferLock) {
+                    if (pendingStreamFrames.isEmpty()) {
+                        null
+                    } else {
+                        val next = pendingStreamFrames.removeFirst()
+                        pendingStreamBytes = (pendingStreamBytes - next.size).coerceAtLeast(0)
+                        next
+                    }
+                } ?: break
+                if (activeBatchFallback) break
+                runCatching { liveSession.sendAudioFrame(buffered) }
+            }
+        }
+    }
+
+    private suspend fun stopAndDrainCaptureJob(cancelStreamConnect: Boolean = false) {
+        val activeCapture = captureJob
+        if (activeCapture?.isActive == true && tailFlushDelayMs > 0L) {
+            delay(tailFlushDelayMs)
+        }
+        if (cancelStreamConnect) {
+            skipStreamConnectWaitOnStop = true
+            streamConnectJob?.cancel()
+        }
+        audioInput.stop()
+        if (activeCapture != null) {
+            val drainedCleanly = withTimeoutOrNull(TAIL_DRAIN_TIMEOUT_MS) {
+                activeCapture.join()
+                true
+            } ?: false
+            if (!drainedCleanly) {
+                activeCapture.cancel()
+                activeCapture.join()
+            }
+        }
+        captureJob = null
+        streamConnectJob = null
+        captureAudioRouter?.releaseCaptureFocusAndRouting()
+    }
+
+    private fun handleCaptureAudioFocusLost() {
+        if (_state.value.phase != VoicePhase.LISTENING) return
+        transcriptionGeneration.incrementAndGet()
+        stopListeningOnly()
+        _state.update {
+            it.copy(
+                phase = VoicePhase.IDLE,
+                micRms = 0f,
+                amplitudeBars = emptyList(),
+            )
+        }
+    }
+
     /**
-     * Immediately stops recording, unlocks the UI composer, and returns the captured audio clip +
-     * downsampled waveform so the chat can render a WhatsApp/Telegram-style Voice Note bubble
-     * while transcription runs asynchronously in the background.
+     * Stops recording cleanly (with tail buffer drain so the final ~140ms of speech is preserved),
+     * unlocks the UI composer, and returns the captured audio clip + downsampled waveform so the
+     * chat can render a WhatsApp/Telegram-style Voice Note bubble while transcription runs
+     * asynchronously in the background.
      */
     suspend fun stopListeningToVoiceClip(
         sampleRateHz: Int = DEFAULT_STT_SAMPLE_RATE,
     ): RecordedVoiceClip? = withContext(ioDispatcher) {
-        audioInput.stop()
-        captureJob?.cancel()
-        captureJob?.join()
-        captureJob = null
+        stopAndDrainCaptureJob(cancelStreamConnect = true)
 
         val oldLive = activeTranscribeSession
         activeTranscribeSession = null
@@ -1059,6 +1386,8 @@ class VoiceStreamEngine(
             val bytes = recordedPcmBuffer.toByteArray()
             val bars = amplitudeHistory.toList()
             recordedPcmBuffer.reset()
+            pendingStreamFrames.clear()
+            pendingStreamBytes = 0
             amplitudeHistory.clear()
             waveformWindowFrameCount = 0
             waveformWindowPeakRms = 0f
@@ -1130,10 +1459,7 @@ class VoiceStreamEngine(
                 if (transcriptionGeneration.get() != myGen) {
                     throw CancellationException("Transcription cancelled")
                 }
-                audioInput.stop()
-                captureJob?.cancel()
-                captureJob?.join()
-                captureJob = null
+                stopAndDrainCaptureJob()
 
                 val pcmBytes = synchronized(bufferLock) { recordedPcmBuffer.toByteArray() }
                 val liveSession = activeTranscribeSession
@@ -1405,6 +1731,8 @@ class VoiceStreamEngine(
     }
 
     private fun stopListeningOnly() {
+        streamConnectJob?.cancel()
+        streamConnectJob = null
         captureJob?.cancel()
         captureJob = null
         transcribeIncomingJob?.cancel()
@@ -1415,6 +1743,7 @@ class VoiceStreamEngine(
             scope.launch { runCatching { old.close() } }
         }
         audioInput.stop()
+        captureAudioRouter?.releaseCaptureFocusAndRouting()
     }
 
     private fun stopSpeakingOnly() {
@@ -1432,6 +1761,9 @@ class VoiceStreamEngine(
     companion object {
         const val DEFAULT_STT_SAMPLE_RATE = 16_000
         const val DEFAULT_TTS_SAMPLE_RATE = 24_000
+        const val DEFAULT_TAIL_FLUSH_DELAY_MS = 140L
+        private const val TAIL_DRAIN_TIMEOUT_MS = 300L
+        private const val STREAM_CONNECT_FLUSH_TIMEOUT_MS = 400L
         const val WAV_HEADER_SIZE = 44
         const val MAX_BATCH_AUDIO_BYTES = 25 * 1024 * 1024 // 25 MiB
         const val MAX_BATCH_PCM_BYTES = MAX_BATCH_AUDIO_BYTES - WAV_HEADER_SIZE

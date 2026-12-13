@@ -16,12 +16,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +73,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,9 +83,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
+import dev.hermes.android.R
+import dev.hermes.android.ui.theme.DarkTintaColors
 import dev.hermes.android.ui.theme.HermesMonoStyle
+import dev.hermes.android.ui.theme.LightTintaColors
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
+import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.TintaColors
 import dev.hermes.android.ui.theme.tactilePress
@@ -122,14 +130,28 @@ internal fun isHtmlSnippetPreviewable(code: String): Boolean {
 
 internal fun injectHermesWidgetPrelude(
     rawHtml: String,
+    isDark: Boolean,
+): String = injectHermesWidgetPrelude(
+    rawHtml = rawHtml,
+    colors = if (isDark) DarkTintaColors else LightTintaColors,
+)
+
+internal fun injectHermesWidgetPrelude(
+    rawHtml: String,
     colors: TintaColors,
 ): String {
-    val fg = colors.ink.toCssHex()
-    val muted = colors.inkMuted.toCssHex()
-    val accent = colors.accent.toCssHex()
-    val border = colors.hairlineStrong.toCssHex()
-    val card = colors.surfaceElevated.toCssHex()
-    val bg = colors.surface.toCssHex()
+    val fg = colors.ink.toCssColor()
+    val inkSecondary = colors.inkSecondary.toCssColor()
+    val muted = colors.inkMuted.toCssColor()
+    val accent = colors.accent.toCssColor()
+    val onAccent = colors.onAccent.toCssColor()
+    val border = colors.hairlineStrong.toCssColor()
+    val hairline = colors.hairline.toCssColor()
+    val card = colors.surfaceElevated.toCssColor()
+    val bg = colors.bg.toCssColor()
+    val surface = colors.surface.toCssColor()
+    val amber = colors.amber.toCssColor()
+    val danger = colors.danger.toCssColor()
     val scheme = if (colors.isDark) "dark" else "light"
 
     val prelude = """
@@ -139,11 +161,20 @@ internal fun injectHermesWidgetPrelude(
             color-scheme: $scheme;
             --foreground: $fg;
             --muted-foreground: $muted;
+            --ink: $fg;
+            --ink-secondary: $inkSecondary;
+            --ink-muted: $muted;
             --accent: $accent;
+            --on-accent: $onAccent;
             --border: $border;
+            --hairline: $hairline;
             --card: $card;
+            --bg: $bg;
             --background: transparent;
-            --surface: $bg;
+            --surface: $surface;
+            --surface-elevated: $card;
+            --amber: $amber;
+            --danger: $danger;
           }
           html, body {
             margin: 0;
@@ -153,6 +184,19 @@ internal fun injectHermesWidgetPrelude(
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             overflow-x: auto;
             -webkit-font-smoothing: antialiased;
+          }
+          a { color: var(--accent); }
+          hr { border: 0; border-top: 1px solid var(--border); }
+          code, pre {
+            background: var(--card);
+            color: var(--foreground);
+            border-radius: 6px;
+          }
+          table { border-collapse: collapse; }
+          th, td { border-color: var(--hairline); }
+          blockquote {
+            border-left: 3px solid var(--border);
+            color: var(--ink-secondary);
           }
           img, svg, canvas { max-width: 100%; height: auto; }
         </style>
@@ -226,7 +270,17 @@ private fun Color.toCssHex(): String {
     val r = (argb shr 16) and 0xFF
     val g = (argb shr 8) and 0xFF
     val b = argb and 0xFF
-    return String.format("#%02X%02X%02X", r, g, b)
+    return String.format(java.util.Locale.US, "#%02X%02X%02X", r, g, b)
+}
+
+private fun Color.toCssColor(): String {
+    val argb = this.toArgb()
+    val a = ((argb ushr 24) and 0xFF) / 255f
+    if (a >= 0.995f) return toCssHex()
+    val r = (argb shr 16) and 0xFF
+    val g = (argb shr 8) and 0xFF
+    val b = argb and 0xFF
+    return String.format(java.util.Locale.US, "rgba(%d, %d, %d, %.3f)", r, g, b, a)
 }
 
 @Composable
@@ -246,6 +300,8 @@ internal fun InlineHtmlPreviewWidget(
     var errorMessage by remember(filePath, inlineHtmlOverride) { mutableStateOf<String?>(null) }
     var expandedFullscreen by remember(filePath) { mutableStateOf(false) }
 
+    val fallbackWidgetTitle = stringResource(R.string.media_interactive_widget)
+    val couldNotLoadText = stringResource(R.string.media_could_not_load_widget)
     LaunchedEffect(filePath, inlineHtmlOverride, bridge, reloadTick) {
         if (inlineHtmlOverride != null) {
             htmlContent = inlineHtmlOverride
@@ -264,26 +320,28 @@ internal fun InlineHtmlPreviewWidget(
             htmlContent = text
             isLoading = false
         }.onFailure { err ->
-            errorMessage = err.message ?: "Could not load widget"
+            errorMessage = err.message ?: couldNotLoadText
             isLoading = false
         }
     }
 
     val displayName = title.ifBlank {
-        filePath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Interactive widget" }
+        filePath.substringAfterLast('/').substringAfterLast('\\').ifBlank { fallbackWidgetTitle }
     }
 
+    val cardShape = RoundedCornerShape(MintShapes.md)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.md))
+            .clip(cardShape)
             .background(colors.surface)
+            .border(0.75.dp, colors.hairline, cardShape)
             .testTag("inline_preview_widget"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -299,7 +357,7 @@ internal fun InlineHtmlPreviewWidget(
                 val expandInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .tintaMinTouchTarget(MintTouch.icon)
                         .tactilePress(expandInteraction, 0.90f)
                         .clip(CircleShape)
                         .clickable(interactionSource = expandInteraction, indication = null) {
@@ -310,9 +368,9 @@ internal fun InlineHtmlPreviewWidget(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.OpenInFull,
-                        contentDescription = "Expand preview",
+                        contentDescription = stringResource(R.string.media_expand_preview),
                         tint = colors.inkMuted,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
@@ -336,7 +394,7 @@ internal fun InlineHtmlPreviewWidget(
                             color = colors.accent,
                         )
                         Text(
-                            text = "Loading preview…",
+                            text = stringResource(R.string.media_loading_preview),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -348,6 +406,7 @@ internal fun InlineHtmlPreviewWidget(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = MintTouch.icon)
                         .clickable(enabled = bridge != null) {
                             MintHaptics.tap(view)
                             reloadTick++
@@ -358,12 +417,12 @@ internal fun InlineHtmlPreviewWidget(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Retry",
+                        contentDescription = stringResource(R.string.action_retry),
                         tint = colors.accent,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = if (bridge == null) displayName else "Tap to retry loading $displayName",
+                        text = if (bridge == null) displayName else stringResource(R.string.media_tap_to_retry, displayName),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                         maxLines = 2,
@@ -373,7 +432,7 @@ internal fun InlineHtmlPreviewWidget(
             }
 
             else -> {
-                val themedHtml = remember(htmlContent, colors.isDark, colors.ink, colors.accent) {
+                val themedHtml = remember(htmlContent, colors) {
                     injectHermesWidgetPrelude(htmlContent.orEmpty(), colors)
                 }
                 SandboxedHtmlWebView(
@@ -392,7 +451,7 @@ internal fun InlineHtmlPreviewWidget(
     }
 
     if (expandedFullscreen && htmlContent != null) {
-        val themedHtml = remember(htmlContent, colors.isDark, colors.ink, colors.accent) {
+        val themedHtml = remember(htmlContent, colors) {
             injectHermesWidgetPrelude(htmlContent.orEmpty(), colors)
         }
         FullscreenPreviewDialog(
@@ -422,16 +481,18 @@ internal fun InlineSvgBlock(
         """.trimIndent()
     }
 
+    val cardShape = RoundedCornerShape(MintShapes.md)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.md))
-            .background(colors.surface),
+            .clip(cardShape)
+            .background(colors.surface)
+            .border(0.75.dp, colors.hairline, cardShape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -443,12 +504,14 @@ internal fun InlineSvgBlock(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(
                     modifier = Modifier
+                        .defaultMinSize(minHeight = MintTouch.icon)
                         .clip(CircleShape)
                         .clickable {
                             MintHaptics.tap(view)
                             showCode = !showCode
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(
@@ -458,7 +521,7 @@ internal fun InlineSvgBlock(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (showCode) "Preview" else "Code",
+                            text = if (showCode) stringResource(R.string.media_tab_preview) else stringResource(R.string.media_tab_code),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkSecondary,
                         )
@@ -467,7 +530,7 @@ internal fun InlineSvgBlock(
                 if (!showCode) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .tintaMinTouchTarget(MintTouch.icon)
                             .clip(CircleShape)
                             .clickable {
                                 MintHaptics.tap(view)
@@ -477,9 +540,9 @@ internal fun InlineSvgBlock(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.OpenInFull,
-                            contentDescription = "Expand SVG",
+                            contentDescription = stringResource(R.string.media_expand_svg),
                             tint = colors.inkMuted,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -494,7 +557,7 @@ internal fun InlineSvgBlock(
                 modifier = Modifier.padding(12.dp),
             )
         } else {
-            val themed = remember(wrappedHtml, colors.isDark, colors.ink, colors.accent) {
+            val themed = remember(wrappedHtml, colors) {
                 injectHermesWidgetPrelude(wrappedHtml, colors)
             }
             SandboxedHtmlWebView(
@@ -512,11 +575,11 @@ internal fun InlineSvgBlock(
     }
 
     if (expandedFullscreen) {
-        val themed = remember(wrappedHtml, colors.isDark, colors.ink, colors.accent) {
+        val themed = remember(wrappedHtml, colors) {
             injectHermesWidgetPrelude(wrappedHtml, colors)
         }
         FullscreenPreviewDialog(
-            title = "SVG graphic",
+            title = stringResource(R.string.media_svg_graphic),
             html = themed,
             onWidgetPrompt = null,
             onDismiss = { expandedFullscreen = false },
@@ -534,12 +597,16 @@ internal fun InlineMermaidBlock(
     var showCode by remember(diagramSource) { mutableStateOf(false) }
     var expandedFullscreen by remember(diagramSource) { mutableStateOf(false) }
 
-    val mermaidHtml = remember(diagramSource, colors.isDark, colors.ink, colors.accent, colors.surfaceElevated) {
+    val mermaidHtml = remember(diagramSource, colors) {
         val escaped = diagramSource
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
         val themeName = if (colors.isDark) "dark" else "default"
+        val primaryColor = colors.surfaceElevated.toCssHex()
+        val primaryText = colors.ink.toCssHex()
+        val lineColor = colors.inkMuted.toCssHex()
+        val borderColor = colors.accent.toCssHex()
         val raw = """
             <div id="m-wrap" style="padding:8px 0;width:100%;overflow-x:auto;">
               <pre class="mermaid" style="margin:0;text-align:center;">$escaped</pre>
@@ -551,6 +618,16 @@ internal fun InlineMermaidBlock(
                   mermaid.initialize({
                     startOnLoad: true,
                     theme: "$themeName",
+                    themeVariables: {
+                      darkMode: ${colors.isDark},
+                      background: "transparent",
+                      primaryColor: "$primaryColor",
+                      primaryTextColor: "$primaryText",
+                      primaryBorderColor: "$borderColor",
+                      lineColor: "$lineColor",
+                      secondaryColor: "$primaryColor",
+                      tertiaryColor: "$primaryColor"
+                    },
                     securityLevel: "strict",
                     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
                   });
@@ -561,16 +638,18 @@ internal fun InlineMermaidBlock(
         injectHermesWidgetPrelude(raw, colors)
     }
 
+    val cardShape = RoundedCornerShape(MintShapes.md)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.md))
-            .background(colors.surface),
+            .clip(cardShape)
+            .background(colors.surface)
+            .border(0.75.dp, colors.hairline, cardShape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -582,12 +661,14 @@ internal fun InlineMermaidBlock(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(
                     modifier = Modifier
+                        .defaultMinSize(minHeight = MintTouch.icon)
                         .clip(CircleShape)
                         .clickable {
                             MintHaptics.tap(view)
                             showCode = !showCode
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(
@@ -597,7 +678,7 @@ internal fun InlineMermaidBlock(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (showCode) "Diagram" else "Code",
+                            text = if (showCode) stringResource(R.string.media_tab_diagram) else stringResource(R.string.media_tab_code),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkSecondary,
                         )
@@ -606,7 +687,7 @@ internal fun InlineMermaidBlock(
                 if (!showCode) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .tintaMinTouchTarget(MintTouch.icon)
                             .clip(CircleShape)
                             .clickable {
                                 MintHaptics.tap(view)
@@ -616,9 +697,9 @@ internal fun InlineMermaidBlock(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.OpenInFull,
-                            contentDescription = "Expand diagram",
+                            contentDescription = stringResource(R.string.media_expand_diagram),
                             tint = colors.inkMuted,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -649,7 +730,7 @@ internal fun InlineMermaidBlock(
 
     if (expandedFullscreen) {
         FullscreenPreviewDialog(
-            title = "Diagram",
+            title = stringResource(R.string.media_diagram),
             html = mermaidHtml,
             onWidgetPrompt = null,
             onDismiss = { expandedFullscreen = false },
@@ -745,11 +826,13 @@ private fun ServerImageMediaView(
 
     when {
         imageBytes != null -> {
+            val cardShape = RoundedCornerShape(MintShapes.md)
             Box(
                 modifier = modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(MintShapes.md))
+                    .clip(cardShape)
                     .background(colors.surface)
+                    .border(0.75.dp, colors.hairline, cardShape)
                     .then(
                         if (onImageClick != null && dataUrl != null) {
                             Modifier.clickable {
@@ -764,7 +847,7 @@ private fun ServerImageMediaView(
             ) {
                 AsyncImage(
                     model = imageBytes,
-                    contentDescription = fileName.ifBlank { "Generated chart" },
+                    contentDescription = fileName.ifBlank { stringResource(R.string.media_generated_chart) },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -774,12 +857,14 @@ private fun ServerImageMediaView(
         }
 
         isLoading -> {
+            val cardShape = RoundedCornerShape(MintShapes.md)
             Box(
                 modifier = modifier
                     .fillMaxWidth()
                     .height(160.dp)
-                    .clip(RoundedCornerShape(MintShapes.md))
-                    .background(colors.surface),
+                    .clip(cardShape)
+                    .background(colors.surface)
+                    .border(0.75.dp, colors.hairline, cardShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
@@ -792,7 +877,7 @@ private fun ServerImageMediaView(
                         color = colors.accent,
                     )
                     Text(
-                        text = fileName.ifBlank { "Loading image…" },
+                        text = fileName.ifBlank { stringResource(R.string.media_loading_image) },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkMuted,
                         maxLines = 1,
@@ -803,11 +888,14 @@ private fun ServerImageMediaView(
         }
 
         else -> {
+            val cardShape = RoundedCornerShape(MintShapes.md)
             Row(
                 modifier = modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(MintShapes.md))
+                    .defaultMinSize(minHeight = MintTouch.icon)
+                    .clip(cardShape)
                     .background(colors.surface)
+                    .border(0.75.dp, colors.hairline, cardShape)
                     .clickable(enabled = bridge != null) {
                         MintHaptics.tap(view)
                         reloadTick++
@@ -823,7 +911,11 @@ private fun ServerImageMediaView(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = if (failed) "Tap to retry $fileName" else fileName.ifBlank { filePath },
+                    text = if (failed) {
+                        stringResource(R.string.media_tap_to_retry_file, fileName)
+                    } else {
+                        fileName.ifBlank { filePath }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
                     maxLines = 1,
@@ -849,7 +941,8 @@ private fun ServerAudioMediaView(
     var isPlaying by remember(filePath) { mutableStateOf(false) }
     var progress by remember(filePath) { mutableFloatStateOf(0f) }
     var player by remember(filePath) { mutableStateOf<MediaPlayer?>(null) }
-    val fileName = filePath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Audio clip" }
+    val defaultAudioLabel = stringResource(R.string.media_audio_clip)
+    val fileName = filePath.substringAfterLast('/').substringAfterLast('\\').ifBlank { defaultAudioLabel }
 
     DisposableEffect(filePath) {
         onDispose {
@@ -868,18 +961,20 @@ private fun ServerAudioMediaView(
         }
     }
 
+    val cardShape = RoundedCornerShape(MintShapes.md)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.md))
+            .clip(cardShape)
             .background(colors.surface)
+            .border(0.75.dp, colors.hairline, cardShape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(MintTouch.icon)
                 .clip(CircleShape)
                 .background(colors.primary)
                 .clickable(enabled = !isFetching && bridge != null) {
@@ -929,7 +1024,7 @@ private fun ServerAudioMediaView(
             } else {
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    contentDescription = stringResource(if (isPlaying) R.string.media_pause else R.string.media_play),
                     tint = colors.onPrimary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -986,11 +1081,16 @@ private fun ServerDownloadableFileCard(
     val fileName = filePath.substringAfterLast('/').substringAfterLast('\\').ifBlank { filePath }
     val extLabel = fileName.substringAfterLast('.', "").uppercase().take(6)
 
+    val savedToCacheFormat = stringResource(R.string.media_saved_to_cache, 0)
+    val downloadFailedText = stringResource(R.string.media_could_not_download)
+    val cardShape = RoundedCornerShape(MintShapes.md)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(MintShapes.md))
+            .defaultMinSize(minHeight = MintTouch.icon)
+            .clip(cardShape)
             .background(colors.surface)
+            .border(0.75.dp, colors.hairline, cardShape)
             .clickable(enabled = !isDownloading && bridge != null) {
                 MintHaptics.tap(view)
                 scope.launch {
@@ -1017,10 +1117,11 @@ private fun ServerDownloadableFileCard(
                             }
                             context.startActivity(Intent.createChooser(openIntent, fileName))
                         }.onFailure {
-                            statusText = "Saved to cache (${bytes.size / 1024} KB)"
+                            val kb = bytes.size / 1024
+                            statusText = savedToCacheFormat.replace("0", kb.toString())
                         }
                     }?.onFailure {
-                        statusText = "Could not download file"
+                        statusText = downloadFailedText
                     }
                 }
             }
@@ -1058,8 +1159,13 @@ private fun ServerDownloadableFileCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val tapToOpenLabel = if (extLabel.isNotEmpty()) {
+                stringResource(R.string.media_ext_tap_to_open, extLabel)
+            } else {
+                stringResource(R.string.media_tap_to_open)
+            }
             Text(
-                text = statusText ?: if (extLabel.isNotEmpty()) "$extLabel · Tap to open" else "Tap to open",
+                text = statusText ?: tapToOpenLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.inkMuted,
                 maxLines = 1,
@@ -1068,7 +1174,7 @@ private fun ServerDownloadableFileCard(
         }
         Icon(
             imageVector = if (statusText == null) Icons.Rounded.Download else Icons.AutoMirrored.Rounded.OpenInNew,
-            contentDescription = "Open file",
+            contentDescription = stringResource(R.string.media_open_file),
             tint = colors.inkMuted,
             modifier = Modifier.size(18.dp),
         )
@@ -1205,7 +1311,8 @@ private fun FullscreenPreviewDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .background(colors.surface)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1217,14 +1324,18 @@ private fun FullscreenPreviewDialog(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tintaMinTouchTarget(MintTouch.icon),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close preview",
+                        contentDescription = stringResource(R.string.media_close_preview),
                         tint = colors.ink,
                     )
                 }
             }
+            HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
             SandboxedHtmlWebView(
                 html = html,
                 initialHeightDp = 500,

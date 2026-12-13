@@ -3,8 +3,25 @@ package dev.hermes.android.data
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val spans: List<InlineSpan>) : MarkdownBlock
     data class Paragraph(val spans: List<InlineSpan>) : MarkdownBlock
-    data class BulletList(val items: List<List<InlineSpan>>) : MarkdownBlock
-    data class NumberedList(val items: List<Pair<Int, List<InlineSpan>>>) : MarkdownBlock
+    data class BulletList(
+        val items: List<List<InlineSpan>>,
+        val indentLevels: List<Int> = List(items.size) { 0 },
+    ) : MarkdownBlock {
+        fun itemIndent(index: Int): Int = indentLevels.getOrElse(index) { 0 }
+    }
+    data class NumberedList(
+        val items: List<Pair<Int, List<InlineSpan>>>,
+        val indentLevels: List<Int> = List(items.size) { 0 },
+    ) : MarkdownBlock {
+        fun itemIndent(index: Int): Int = indentLevels.getOrElse(index) { 0 }
+    }
+    data class CheckListItem(
+        val checked: Boolean,
+        val spans: List<InlineSpan>,
+        val indentLevel: Int = 0,
+    )
+    data class CheckList(val items: List<CheckListItem>) : MarkdownBlock
+    data object ThematicBreak : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class Table(
         val headers: List<List<InlineSpan>>,
@@ -24,6 +41,7 @@ sealed interface InlineSpan {
     data class Text(val text: String) : InlineSpan
     data class Bold(val text: String) : InlineSpan
     data class Italic(val text: String) : InlineSpan
+    data class Strikethrough(val text: String) : InlineSpan
     data class Code(val text: String) : InlineSpan
     data class Link(val label: String, val url: String) : InlineSpan
 }
@@ -35,10 +53,21 @@ object MarkdownParser {
     private val PREVIEW_ATTR_REGEX = Regex("""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s}]+))""")
     private val MEDIA_DIRECTIVE_REGEX = Regex("""[`"'*_]{0,3}MEDIA:\s*([^\s`"'*\]\)]+)[`"'*_]{0,3}""")
     private val CONTROL_TAG_REGEX = Regex("""\[\[(?:audio_as_voice|as_document)]]""", RegexOption.IGNORE_CASE)
-    private val BULLET_REGEX = Regex("""^\s{0,3}[-*+•]\s+(.*)$""")
-    private val NUMBERED_REGEX = Regex("""^\s{0,3}(\d+)[.)]\s+(.*)$""")
+    private val THEMATIC_BREAK_REGEX = Regex("""^\s{0,3}([-*_])(?:\s*\1){2,}\s*$""")
+    private val CHECKLIST_REGEX = Regex("""^(\s*)[-*+•]\s+\[([ xX])]\s*(.*)$""")
+    private val BULLET_REGEX = Regex("""^(\s*)[-*+•]\s+(.*)$""")
+    private val NUMBERED_REGEX = Regex("""^(\s*)(\d+)[.)]\s+(.*)$""")
     private val QUOTE_REGEX = Regex("""^\s{0,3}>\s?(.*)$""")
     private val TABLE_SEPARATOR_REGEX = Regex("""^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$""")
+
+    private fun indentLevelFromWhitespace(ws: String): Int {
+        if (ws.isEmpty()) return 0
+        var columns = 0
+        for (ch in ws) {
+            columns += if (ch == '\t') 2 else 1
+        }
+        return (columns / 2).coerceIn(0, 6)
+    }
 
     private fun parsePreviewDirective(rawLine: String): MarkdownBlock.PreviewWidget? {
         val m = PREVIEW_DIRECTIVE_REGEX.matchEntire(rawLine.trim()) ?: return null
@@ -170,7 +199,14 @@ object MarkdownParser {
                 continue
             }
 
-            // 5. Blockquote
+            // 5. Thematic break (---, ***, ___)
+            if (THEMATIC_BREAK_REGEX.matches(line)) {
+                blocks += MarkdownBlock.ThematicBreak
+                i++
+                continue
+            }
+
+            // 6. Blockquote
             if (QUOTE_REGEX.matches(line)) {
                 val quoteLines = mutableListOf<String>()
                 while (i < lines.size) {
@@ -182,32 +218,59 @@ object MarkdownParser {
                 continue
             }
 
-            // 6. Bullet list
+            // 7. Checklist (- [ ] / - [x])
+            if (CHECKLIST_REGEX.matches(line)) {
+                val items = mutableListOf<MarkdownBlock.CheckListItem>()
+                while (i < lines.size) {
+                    if (THEMATIC_BREAK_REGEX.matches(lines[i])) break
+                    val cm = CHECKLIST_REGEX.matchEntire(lines[i]) ?: break
+                    val indent = indentLevelFromWhitespace(cm.groupValues[1])
+                    val checked = cm.groupValues[2].equals("x", ignoreCase = true)
+                    val content = cm.groupValues[3].trim()
+                    items += MarkdownBlock.CheckListItem(
+                        checked = checked,
+                        spans = parseInline(content),
+                        indentLevel = indent,
+                    )
+                    i++
+                }
+                blocks += MarkdownBlock.CheckList(items = items)
+                continue
+            }
+
+            // 8. Bullet list (supports nested indentation)
             if (BULLET_REGEX.matches(line)) {
                 val items = mutableListOf<List<InlineSpan>>()
+                val indents = mutableListOf<Int>()
                 while (i < lines.size) {
-                    val bm = BULLET_REGEX.matchEntire(lines[i]) ?: break
-                    items += parseInline(bm.groupValues[1].trim())
+                    val candidate = lines[i]
+                    if (THEMATIC_BREAK_REGEX.matches(candidate) || CHECKLIST_REGEX.matches(candidate)) break
+                    val bm = BULLET_REGEX.matchEntire(candidate) ?: break
+                    indents += indentLevelFromWhitespace(bm.groupValues[1])
+                    items += parseInline(bm.groupValues[2].trim())
                     i++
                 }
-                blocks += MarkdownBlock.BulletList(items = items)
+                blocks += MarkdownBlock.BulletList(items = items, indentLevels = indents)
                 continue
             }
 
-            // 7. Numbered list
+            // 9. Numbered list (supports nested indentation)
             if (NUMBERED_REGEX.matches(line)) {
                 val items = mutableListOf<Pair<Int, List<InlineSpan>>>()
+                val indents = mutableListOf<Int>()
                 while (i < lines.size) {
                     val nm = NUMBERED_REGEX.matchEntire(lines[i]) ?: break
-                    val number = nm.groupValues[1].toIntOrNull() ?: (items.size + 1)
-                    items += number to parseInline(nm.groupValues[2].trim())
+                    val indent = indentLevelFromWhitespace(nm.groupValues[1])
+                    val number = nm.groupValues[2].toIntOrNull() ?: (items.size + 1)
+                    indents += indent
+                    items += number to parseInline(nm.groupValues[3].trim())
                     i++
                 }
-                blocks += MarkdownBlock.NumberedList(items = items)
+                blocks += MarkdownBlock.NumberedList(items = items, indentLevels = indents)
                 continue
             }
 
-            // 8. Paragraph (collect until blank line or next block construct)
+            // 10. Paragraph (collect until blank line or next block construct)
             val paragraphLines = mutableListOf<String>()
             while (i < lines.size) {
                 val current = lines[i]
@@ -218,7 +281,9 @@ object MarkdownParser {
                     if (IMAGE_LINE_REGEX.matches(current)) break
                     if (isDirectiveLine(current)) break
                     if (HEADING_REGEX.matches(current)) break
+                    if (THEMATIC_BREAK_REGEX.matches(current)) break
                     if (QUOTE_REGEX.matches(current)) break
+                    if (CHECKLIST_REGEX.matches(current)) break
                     if (BULLET_REGEX.matches(current)) break
                     if (NUMBERED_REGEX.matches(current)) break
                     if (current.contains('|') && i + 1 < lines.size && isTableSeparator(lines[i + 1])) break
@@ -314,6 +379,28 @@ object MarkdownParser {
                 }
             }
 
+            // Bare URL auto-linking (https:// or http://)
+            if (ch == 'h') {
+                val bareUrl = matchBareUrlAt(text, i)
+                if (bareUrl != null) {
+                    flushPlain()
+                    spans += InlineSpan.Link(label = bareUrl, url = bareUrl)
+                    i += bareUrl.length
+                    continue
+                }
+            }
+
+            // Strikethrough ~~...~~
+            if (ch == '~' && i + 1 < text.length && text[i + 1] == '~') {
+                val closeIdx = text.indexOf("~~", startIndex = i + 2)
+                if (closeIdx > i + 2) {
+                    flushPlain()
+                    spans += InlineSpan.Strikethrough(text.substring(i + 2, closeIdx))
+                    i = closeIdx + 2
+                    continue
+                }
+            }
+
             // Bold **...** or __...__
             if ((ch == '*' || ch == '_') && i + 1 < text.length && text[i + 1] == ch) {
                 val delimiter = if (ch == '*') "**" else "__"
@@ -350,6 +437,78 @@ object MarkdownParser {
 
         flushPlain()
         return spans
+    }
+
+    /**
+     * Parses plain text (such as user chat bubbles) for bare `http://` / `https://` URLs
+     * without interpreting Markdown emphasis or heading syntax.
+     */
+    fun parsePlainTextWithLinks(text: String): List<InlineSpan> {
+        if (text.isEmpty()) return emptyList()
+        if (!text.contains("http://") && !text.contains("https://")) {
+            return listOf(InlineSpan.Text(text))
+        }
+        val spans = mutableListOf<InlineSpan>()
+        val plainBuffer = StringBuilder()
+
+        fun flushPlain() {
+            if (plainBuffer.isNotEmpty()) {
+                spans += InlineSpan.Text(plainBuffer.toString())
+                plainBuffer.clear()
+            }
+        }
+
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == 'h') {
+                val url = matchBareUrlAt(text, i)
+                if (url != null) {
+                    flushPlain()
+                    spans += InlineSpan.Link(label = url, url = url)
+                    i += url.length
+                    continue
+                }
+            }
+            plainBuffer.append(text[i])
+            i++
+        }
+        flushPlain()
+        return spans
+    }
+
+    private fun matchBareUrlAt(text: String, startIndex: Int): String? {
+        val scheme = when {
+            text.regionMatches(startIndex, "https://", 0, 8, ignoreCase = false) -> "https://"
+            text.regionMatches(startIndex, "http://", 0, 7, ignoreCase = false) -> "http://"
+            else -> return null
+        }
+        if (startIndex > 0) {
+            val prev = text[startIndex - 1]
+            if (prev.isLetterOrDigit() || prev == ':' || prev == '/') return null
+        }
+        var end = startIndex + scheme.length
+        while (end < text.length) {
+            val c = text[end]
+            if (c.isWhitespace() || c in "<>\"'`") break
+            end++
+        }
+        if (end <= startIndex + scheme.length) return null
+        var raw = text.substring(startIndex, end)
+        while (raw.isNotEmpty()) {
+            val last = raw.last()
+            val shouldTrim = when (last) {
+                '.', ',', ';', ':', '!', '?' -> true
+                ')' -> raw.count { it == ')' } > raw.count { it == '(' }
+                ']' -> raw.count { it == ']' } > raw.count { it == '[' }
+                '}' -> raw.count { it == '}' } > raw.count { it == '{' }
+                else -> false
+            }
+            if (!shouldTrim) break
+            raw = raw.dropLast(1)
+        }
+        val hostPart = raw.removePrefix(scheme)
+        if (hostPart.isEmpty() || hostPart.startsWith("/")) return null
+        return raw
     }
 
     private fun findClosingSingleDelimiter(

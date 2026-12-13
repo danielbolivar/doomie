@@ -1,5 +1,6 @@
 package dev.hermes.android.ui.project
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -48,20 +49,16 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,13 +74,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.hermes.android.R
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
@@ -93,6 +93,7 @@ import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
@@ -106,7 +107,7 @@ private enum class ProjectSection {
     BOARD,
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProjectScreen(
     project: HermesProject,
@@ -123,18 +124,27 @@ fun ProjectScreen(
     onCreateTask: (title: String, description: String, stage: KanbanStage, assignee: String, branch: String, priority: String) -> Unit = { _, _, _, _, _, _ -> },
     onDispatchKanban: () -> Unit = {},
     onUpdateProject: (name: String?, description: String?) -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onNewChatWithAgent: ((String) -> Unit)? = null,
+    onMoveTask: (taskId: String, targetStage: KanbanStage) -> Unit = { _, _ -> },
+    onEnterProject: (String) -> Unit = {},
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
     val coroutineScope = rememberCoroutineScope()
-    var showEditSheet by remember { mutableStateOf(false) }
-    var showCreateTaskScreen by remember { mutableStateOf(false) }
+    var showEditScreen by rememberSaveable(project.id) { mutableStateOf(false) }
+    var showCreateTaskScreen by rememberSaveable(project.id) { mutableStateOf(false) }
+    var activeBoardStageName by rememberSaveable(project.id) { mutableStateOf(KanbanStage.TODO.name) }
+    val activeBoardStage = remember(activeBoardStageName) {
+        runCatching { KanbanStage.valueOf(activeBoardStageName) }.getOrDefault(KanbanStage.TODO)
+    }
+
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { ProjectSection.entries.size })
     var lastProjectId by rememberSaveable { mutableStateOf(project.id) }
     var lastHapticPage by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(project.id) {
+        onEnterProject(project.id)
         if (lastProjectId != project.id) {
             lastProjectId = project.id
             lastHapticPage = 0
@@ -159,370 +169,472 @@ fun ProjectScreen(
     } else {
         ProjectSection.CHATS
     }
-    val chatCountLabel = if (sessions.size == 1) "1 chat" else "${sessions.size} chats"
-    val taskCountLabel = if (kanbanState.tasks.size == 1) "1 task" else "${kanbanState.tasks.size} tasks"
+    val chatCountLabel = if (sessions.size == 1) {
+        stringResource(R.string.project_chat_count_one)
+    } else {
+        stringResource(R.string.project_chat_count_many, sessions.size)
+    }
+    val taskCountLabel = if (kanbanState.tasks.size == 1) {
+        stringResource(R.string.project_task_count_one)
+    } else {
+        stringResource(R.string.project_task_count_many, kanbanState.tasks.size)
+    }
     val subtitleText = if (showKanban && kanbanState.tasks.isNotEmpty()) {
         "$chatCountLabel · $taskCountLabel"
     } else {
-        "$chatCountLabel · Project"
+        "$chatCountLabel · ${stringResource(R.string.home_tab_projects)}"
     }
+    val hasNewChatAction = onNewChatWithAgent != null || onNewChat != null
 
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
-    Scaffold(
-        containerColor = colors.bg,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .windowInsetsPadding(
-                        WindowInsets.statusBars.union(
-                            WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                        ),
-                    ),
-            ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("top_app_bar")
-                    .defaultMinSize(minHeight = 56.dp)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = {
-                        MintHaptics.tap(view)
-                        onBack()
-                    },
-                    modifier = Modifier.size(MintTouch.icon),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to chats",
-                        tint = colors.ink,
-                    )
-                }
-
-                ProjectBuddyBadge(
-                    accentColor = Color(project.accentHex),
-                    size = 34.dp,
-                    animationSeed = project.id,
-                    modifier = Modifier.padding(end = 6.dp),
-                )
-
+        Scaffold(
+            containerColor = colors.bg,
+            contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+            topBar = {
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 4.dp),
+                        .fillMaxWidth()
+                        .background(colors.bg)
+                        .windowInsetsPadding(
+                            WindowInsets.statusBars.union(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                            ),
+                        ),
                 ) {
-                    Text(
-                        text = project.label,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = subtitleText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                if (effectiveSection == ProjectSection.BOARD) {
-                    if (kanbanState.isAvailable && kanbanState.boardSlug.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("top_app_bar")
+                            .defaultMinSize(minHeight = 56.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         IconButton(
                             onClick = {
                                 MintHaptics.tap(view)
-                                showCreateTaskScreen = true
+                                onBack()
                             },
-                            modifier = Modifier
-                                .size(MintTouch.icon)
-                                .testTag("project_add_task_button"),
+                            modifier = Modifier.tintaMinTouchTarget(),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "New task",
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.project_back_to_chats),
                                 tint = colors.ink,
-                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+
+                        ProjectBuddyBadge(
+                            accentColor = Color(project.accentHex),
+                            size = 34.dp,
+                            animationSeed = project.id,
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = project.label,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (effectiveSection == ProjectSection.BOARD) {
+                            if (kanbanState.isAvailable && kanbanState.boardSlug.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        showCreateTaskScreen = true
+                                    },
+                                    modifier = Modifier
+                                        .tintaMinTouchTarget()
+                                        .testTag("project_add_task_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = stringResource(R.string.kanban_new_task),
+                                        tint = colors.ink,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                            }
+                        } else if (hasNewChatAction) {
+                            IconButton(
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    if (onNewChatWithAgent != null) {
+                                        onNewChatWithAgent(project.agentProfileId)
+                                    } else {
+                                        onNewChat?.invoke()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .tintaMinTouchTarget()
+                                    .testTag("project_new_chat_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.EditNote,
+                                    contentDescription = stringResource(R.string.project_new_chat),
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                MintHaptics.tap(view)
+                                showEditScreen = true
+                            },
+                            modifier = Modifier
+                                .tintaMinTouchTarget()
+                                .testTag("project_edit_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.project_edit),
+                                tint = colors.ink,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
-                } else if (onNewChat != null) {
-                    IconButton(
-                        onClick = {
-                            MintHaptics.tap(view)
-                            onNewChat()
-                        },
-                        modifier = Modifier
-                            .size(MintTouch.icon)
-                            .testTag("project_new_chat_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.EditNote,
-                            contentDescription = "New project chat",
-                            tint = colors.ink,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-                }
 
-                IconButton(
-                    onClick = {
-                        MintHaptics.tap(view)
-                        showEditSheet = true
-                    },
-                    modifier = Modifier
-                        .size(MintTouch.icon)
-                        .testTag("project_edit_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "Edit project",
-                        tint = colors.ink,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        MintHaptics.tap(view)
-                        onOpenSettings()
-                    },
-                    modifier = Modifier.size(MintTouch.icon),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        tint = colors.ink,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
-            if (showKanban) {
-                // Flat borderless Tinta segmented switcher: Chats | Board
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 2.dp, bottom = 8.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    listOf(
-                        Triple(ProjectSection.CHATS, "Chats", sessions.size),
-                        Triple(ProjectSection.BOARD, "Board", kanbanState.tasks.size),
-                    ).forEach { (section, label, count) ->
-                        val selected = effectiveSection == section
-                        val pillBg by animateColorAsState(
-                            targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
-                            animationSpec = tween(160),
-                            label = "proj-seg-bg",
-                        )
-                        val pillFg by animateColorAsState(
-                            targetValue = if (selected) colors.ink else colors.inkSecondary,
-                            animationSpec = tween(160),
-                            label = "proj-seg-fg",
-                        )
-                        val interaction = remember { MutableInteractionSource() }
+                    if (showKanban) {
+                        val chatsTabLabel = stringResource(R.string.project_chats_tab)
+                        val boardTabLabel = stringResource(R.string.project_board_tab)
+                        // Flat borderless Tinta segmented switcher: Chats | Board
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .tactilePress(interaction, 0.96f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 2.dp, bottom = 8.dp)
                                 .clip(CircleShape)
-                                .background(pillBg)
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                ) {
-                                    val targetPage = section.ordinal
-                                    if (pagerState.currentPage != targetPage) {
-                                        MintHaptics.segmentTick(view)
-                                        lastHapticPage = targetPage
-                                        coroutineScope.launch {
-                                            pagerState.animateScrollToPage(targetPage)
+                                .background(colors.surface)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            listOf(
+                                Triple(ProjectSection.CHATS, chatsTabLabel, sessions.size),
+                                Triple(ProjectSection.BOARD, boardTabLabel, kanbanState.tasks.size),
+                            ).forEach { (section, label, count) ->
+                                val selected = effectiveSection == section
+                                val pillBg by animateColorAsState(
+                                    targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
+                                    animationSpec = tween(160),
+                                    label = "proj-seg-bg",
+                                )
+                                val pillFg by animateColorAsState(
+                                    targetValue = if (selected) colors.ink else colors.inkSecondary,
+                                    animationSpec = tween(160),
+                                    label = "proj-seg-fg",
+                                )
+                                val interaction = remember { MutableInteractionSource() }
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = MintTouch.chip)
+                                        .tactilePress(interaction, 0.96f)
+                                        .clip(CircleShape)
+                                        .background(pillBg)
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = null,
+                                        ) {
+                                            val targetPage = section.ordinal
+                                            if (pagerState.currentPage != targetPage) {
+                                                MintHaptics.segmentTick(view)
+                                                lastHapticPage = targetPage
+                                                coroutineScope.launch {
+                                                    pagerState.animateScrollToPage(targetPage)
+                                                }
+                                            }
                                         }
+                                        .testTag("project_tab_${section.name.lowercase()}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = pillFg,
+                                    )
+                                    if (count > 0) {
+                                        Text(
+                                            text = count.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = pillFg.copy(alpha = 0.72f),
+                                        )
                                     }
                                 }
-                                .testTag("project_tab_${section.name.lowercase()}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = pillFg,
-                            )
-                            if (count > 0) {
-                                Text(
-                                    text = count.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = pillFg.copy(alpha = 0.65f),
-                                )
                             }
                         }
                     }
                 }
-            }
-            }
-        },
-    ) { innerPadding ->
-        if (showKanban) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .testTag("project_pager"),
-            ) { pageIndex ->
-                when (pageIndex) {
-                    ProjectSection.BOARD.ordinal -> ProjectKanbanBoard(
-                        kanbanState = kanbanState,
-                        agents = agents,
-                        projectAccentHex = project.accentHex,
-                        onRefresh = onRefreshKanban,
-                        onOpenTask = onOpenTask,
-                        onDispatchBoard = onDispatchKanban,
-                        onCreateBoard = onCreateKanbanBoard,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    else -> ProjectChatsList(
-                        project = project,
-                        sessions = sessions,
-                        agents = agents,
-                        onOpenSession = onOpenSession,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+            },
+        ) { innerPadding ->
+            if (showKanban) {
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = effectiveSection != ProjectSection.BOARD,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .testTag("project_pager"),
+                ) { pageIndex ->
+                    when (pageIndex) {
+                        ProjectSection.BOARD.ordinal -> ProjectKanbanBoard(
+                            kanbanState = kanbanState,
+                            agents = agents,
+                            projectAccentHex = project.accentHex,
+                            onRefresh = onRefreshKanban,
+                            onOpenTask = onOpenTask,
+                            onDispatchBoard = onDispatchKanban,
+                            onCreateBoard = onCreateKanbanBoard,
+                            onMoveTask = onMoveTask,
+                            onActiveStageChanged = { stage -> activeBoardStageName = stage.name },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        else -> ProjectChatsList(
+                            project = project,
+                            sessions = sessions,
+                            agents = agents,
+                            onOpenSession = onOpenSession,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
+            } else {
+                ProjectChatsList(
+                    project = project,
+                    sessions = sessions,
+                    agents = agents,
+                    onOpenSession = onOpenSession,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
             }
-        } else {
-            ProjectChatsList(
+        }
+
+        AnimatedVisibility(
+            visible = showEditScreen,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
+            exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
+        ) {
+            FullScreenEditProjectScreen(
                 project = project,
-                sessions = sessions,
+                backHandlerEnabled = showEditScreen,
+                onCancel = { showEditScreen = false },
+                onConfirm = { name, desc ->
+                    onUpdateProject(name, desc)
+                    showEditScreen = false
+                },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showCreateTaskScreen,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
+            exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
+        ) {
+            CreateKanbanTaskScreen(
+                projectLabel = project.label,
                 agents = agents,
-                onOpenSession = onOpenSession,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                defaultAgentId = project.agentProfileId,
+                defaultBranch = project.branch,
+                initialStage = activeBoardStage,
+                backHandlerEnabled = showCreateTaskScreen,
+                onCancel = { showCreateTaskScreen = false },
+                onConfirm = { title, desc, stage, assignee, branch, priority ->
+                    onCreateTask(title, desc, stage, assignee, branch, priority)
+                    showCreateTaskScreen = false
+                },
             )
         }
     }
+}
 
-    if (showEditSheet) {
-        var nameInput by remember(project.id) { mutableStateOf(project.label) }
-        var descInput by remember(project.id) { mutableStateOf("") }
+@Composable
+private fun FullScreenEditProjectScreen(
+    project: HermesProject,
+    backHandlerEnabled: Boolean = true,
+    onCancel: () -> Unit,
+    onConfirm: (name: String?, description: String?) -> Unit,
+) {
+    val view = LocalView.current
+    val colors = Tinta.colors
+    var nameInput by rememberSaveable(project.id) { mutableStateOf(project.label) }
+    var descInput by rememberSaveable(project.id) { mutableStateOf("") }
+    val canSubmit = nameInput.isNotBlank()
 
-        ModalBottomSheet(
-            onDismissRequest = { showEditSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.surface,
-            contentColor = colors.ink,
-            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+    BackHandler(enabled = backHandlerEnabled, onBack = onCancel)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .windowInsetsPadding(
+                WindowInsets.statusBars.union(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                ),
+            )
+            .navigationBarsPadding()
+            .imePadding()
+            .testTag("edit_project_screen"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .tintaMinTouchTarget()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        MintHaptics.tap(view)
+                        onCancel()
+                    }
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Edit project",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.ink,
+                    text = stringResource(R.string.action_cancel),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkMuted,
                 )
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    label = { Text("Project name", color = colors.inkMuted) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_project_name_field"),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.surfaceElevated,
-                        unfocusedContainerColor = colors.surfaceElevated,
-                        focusedBorderColor = colors.hairlineStrong,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = colors.ink,
-                        unfocusedTextColor = colors.ink,
-                        cursorColor = colors.primary,
-                    ),
-                )
-                OutlinedTextField(
-                    value = descInput,
-                    onValueChange = { descInput = it },
-                    label = { Text("Description", color = colors.inkMuted) },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(MintShapes.md),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.surfaceElevated,
-                        unfocusedContainerColor = colors.surfaceElevated,
-                        focusedBorderColor = colors.hairlineStrong,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = colors.ink,
-                        unfocusedTextColor = colors.ink,
-                        cursorColor = colors.primary,
-                    ),
-                )
-                Button(
-                    onClick = {
+            }
+            Text(
+                text = stringResource(R.string.project_edit),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+            Box(
+                modifier = Modifier
+                    .tintaMinTouchTarget()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = canSubmit) {
                         MintHaptics.confirm(view)
-                        onUpdateProject(
+                        onConfirm(
                             nameInput.trim().ifBlank { null },
                             descInput.trim().ifBlank { null },
                         )
-                        showEditSheet = false
-                    },
-                    enabled = nameInput.isNotBlank(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(MintTouch.std),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
-                    ),
-                ) {
-                    Text("Save changes", style = MaterialTheme.typography.labelLarge)
-                }
+                    }
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.action_save),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (canSubmit) colors.accent else colors.inkDim,
+                )
             }
         }
-    }
+        HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
 
-    AnimatedVisibility(
-        visible = showCreateTaskScreen,
-        enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
-        exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
-    ) {
-        CreateKanbanTaskScreen(
-            projectLabel = project.label,
-            agents = agents,
-            defaultAgentId = project.agentProfileId,
-            defaultBranch = project.branch,
-            onCancel = { showCreateTaskScreen = false },
-            onConfirm = { title, desc, stage, assignee, branch, priority ->
-                onCreateTask(title, desc, stage, assignee, branch, priority)
-                showCreateTaskScreen = false
-            },
-        )
-    }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                label = {
+                    Text(
+                        text = stringResource(R.string.project_name_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_project_name_field"),
+                shape = RoundedCornerShape(MintShapes.md),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = colors.surfaceElevated,
+                    unfocusedContainerColor = colors.surfaceElevated,
+                    focusedBorderColor = colors.hairlineStrong,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedTextColor = colors.ink,
+                    unfocusedTextColor = colors.ink,
+                    cursorColor = colors.primary,
+                ),
+            )
+            OutlinedTextField(
+                value = descInput,
+                onValueChange = { descInput = it },
+                label = {
+                    Text(
+                        text = stringResource(R.string.project_description_label),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                },
+                minLines = 3,
+                maxLines = 5,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_project_description_field"),
+                shape = RoundedCornerShape(MintShapes.md),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = colors.surfaceElevated,
+                    unfocusedContainerColor = colors.surfaceElevated,
+                    focusedBorderColor = colors.hairlineStrong,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedTextColor = colors.ink,
+                    unfocusedTextColor = colors.ink,
+                    cursorColor = colors.primary,
+                ),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Button(
+                onClick = {
+                    MintHaptics.confirm(view)
+                    onConfirm(
+                        nameInput.trim().ifBlank { null },
+                        descInput.trim().ifBlank { null },
+                    )
+                },
+                enabled = canSubmit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(MintTouch.std),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                ),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_save_changes),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
     }
 }
 
@@ -546,158 +658,162 @@ private fun ProjectChatsList(
         state = elasticState,
         modifier = modifier,
     ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 84.dp),
-    ) {
-        if (sessions.isEmpty()) {
-            item(key = "empty") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 76.dp, horizontal = 32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    ProjectBuddyBadge(
-                        accentColor = Color(project.accentHex),
-                        size = 68.dp,
-                        animationSeed = project.id,
-                    )
-                    Text(
-                        text = "No chats in this project yet.",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = "Sessions started in ${project.label} will appear here.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkMuted,
-                    )
-                }
-            }
-        }
-
-        itemsIndexed(sessions, key = { _, s -> s.id }) { index, summary ->
-            if (index > 0) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 82.dp, end = 20.dp),
-                    thickness = 0.75.dp,
-                    color = colors.hairline,
-                )
-            }
-            val matchingAgent = agents.firstOrNull { it.id == summary.agentProfileId }
-            val agentName = matchingAgent?.displayName
-                ?: summary.agentProfileId.replaceFirstChar { it.uppercase() }
-            val agentAccent = Color(matchingAgent?.accentHex ?: project.accentHex)
-            val rowInteraction = remember { MutableInteractionSource() }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = MintTouch.row)
-                    .tactilePress(rowInteraction, 0.985f)
-                    .clickable(interactionSource = rowInteraction, indication = null) {
-                        MintHaptics.tap(view)
-                        onOpenSession(summary)
-                    }
-                    .padding(horizontal = 20.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AgentAvatar(
-                    mood = matchingAgent?.mood ?: BuddyMood.IDLE,
-                    size = 48.dp,
-                    accentColor = agentAccent,
-                    avatarDataUrl = matchingAgent?.avatarDataUrl,
-                    buddyShape = matchingAgent?.buddyShape ?: BuddyShape.defaultFor(summary.agentProfileId),
-                    animationSeed = "${summary.id}:${summary.agentProfileId}",
-                    showDisc = false,
-                )
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 84.dp),
+        ) {
+            if (sessions.isEmpty()) {
+                item(key = "empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 76.dp, horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = summary.title,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 15.5.sp,
-                                fontWeight = if (summary.unreadCount > 0) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                        ProjectBuddyBadge(
+                            accentColor = Color(project.accentHex),
+                            size = 68.dp,
+                            animationSeed = project.id,
                         )
-                        if (summary.lastActiveLabel.isNotBlank()) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = summary.lastActiveLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.inkMuted,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
                         Text(
-                            text = "$agentName: ${summary.preview.ifBlank { "Open session" }}",
+                            text = stringResource(R.string.project_empty_chats_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = stringResource(R.string.project_empty_chats_subtitle, project.label),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
                         )
-                        if (summary.branch.isNotBlank()) {
-                            Spacer(modifier = Modifier.width(8.dp))
+                    }
+                }
+            }
+
+            itemsIndexed(sessions, key = { _, s -> s.id }) { index, summary ->
+                if (index > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 82.dp, end = 20.dp),
+                        thickness = 0.75.dp,
+                        color = colors.hairline,
+                    )
+                }
+                val matchingAgent = agents.firstOrNull { it.id == summary.agentProfileId }
+                val agentName = matchingAgent?.displayName
+                    ?: summary.agentProfileId.replaceFirstChar { it.uppercase() }
+                val agentAccent = Color(matchingAgent?.accentHex ?: project.accentHex)
+                val rowInteraction = remember { MutableInteractionSource() }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = MintTouch.row)
+                        .tactilePress(rowInteraction, 0.985f)
+                        .clickable(interactionSource = rowInteraction, indication = null) {
+                            MintHaptics.tap(view)
+                            onOpenSession(summary)
+                        }
+                        .padding(horizontal = 20.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AgentAvatar(
+                        mood = matchingAgent?.mood ?: BuddyMood.IDLE,
+                        size = 48.dp,
+                        accentColor = agentAccent,
+                        visorColor = Color(matchingAgent?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
+                        avatarDataUrl = matchingAgent?.avatarDataUrl,
+                        buddyShape = matchingAgent?.buddyShape ?: BuddyShape.defaultFor(summary.agentProfileId),
+                        animationSeed = "${summary.id}:${summary.agentProfileId}",
+                        showDisc = false,
+                    )
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Text(
-                                text = summary.branch,
-                                style = HermesMonoStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                text = summary.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (summary.unreadCount > 0) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (summary.lastActiveLabel.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = summary.lastActiveLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            val cleanPreview = remember(summary.preview) {
+                                dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(summary.preview)
+                            }
+                            Text(
+                                text = "$agentName: ${cleanPreview.ifBlank { stringResource(R.string.routines_open_session) }}",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .widthIn(max = 144.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.surface)
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                        if (summary.unreadCount > 0) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.accent)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
+                            if (summary.branch.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = summary.unreadCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = colors.onAccent,
+                                    text = summary.branch,
+                                    style = HermesMonoStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .widthIn(max = 144.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(colors.surface)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
+                            }
+                            if (summary.unreadCount > 0) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accent)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = summary.unreadCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.onAccent,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
     }
 }

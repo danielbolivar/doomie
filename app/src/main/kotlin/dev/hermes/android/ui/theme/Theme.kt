@@ -1,6 +1,10 @@
 package dev.hermes.android.ui.theme
 
 import android.content.Context
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
@@ -16,8 +20,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -71,7 +78,34 @@ fun isReducedMotionEnabled(context: Context): Boolean = runCatching {
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) { isReducedMotionEnabled(context) }
+    var reducedMotion by remember(context) { mutableStateOf(isReducedMotionEnabled(context)) }
+
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val uri: Uri? = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reducedMotion = isReducedMotionEnabled(context)
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                reducedMotion = isReducedMotionEnabled(context)
+            }
+        }
+        reducedMotion = isReducedMotionEnabled(context)
+        if (uri != null) {
+            runCatching {
+                resolver.registerContentObserver(uri, false, observer)
+            }
+        }
+        onDispose {
+            runCatching {
+                resolver.unregisterContentObserver(observer)
+            }
+        }
+    }
+
+    return reducedMotion
 }
 
 /**

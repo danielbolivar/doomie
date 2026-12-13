@@ -1,14 +1,19 @@
 package dev.hermes.android.ui.chat
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -77,10 +82,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuDropdownProvider
 import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
@@ -98,21 +106,33 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PriorityHigh
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -128,6 +148,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -135,6 +156,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -151,6 +173,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -160,7 +184,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -179,7 +210,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.password
@@ -187,10 +221,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -204,7 +241,9 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
+import dev.hermes.android.R
 import dev.hermes.android.audio.VoiceEngineState
 import dev.hermes.android.audio.VoiceNotePlaybackState
 import dev.hermes.android.audio.VoicePhase
@@ -215,6 +254,7 @@ import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
@@ -223,6 +263,8 @@ import dev.hermes.android.core.model.ClarifyRequest
 import dev.hermes.android.core.model.GroupMemberStatus
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.MessageUsage
+import dev.hermes.android.core.model.OutboxStatus
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptRequest
@@ -233,20 +275,22 @@ import dev.hermes.android.ui.components.AudioWaveformBar
 import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.LocalMentionAccents
+import dev.hermes.android.ui.components.LocalServerMediaBridge
 import dev.hermes.android.ui.components.MentionHighlightTransformation
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.RollingCounterText
+import dev.hermes.android.ui.components.ServerMediaFileCard
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.buildMentionAnnotatedString
 import dev.hermes.android.ui.components.rememberCoilImageModel
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.DoomieBlue
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MintHaptics
-import dev.hermes.android.ui.theme.MintPrimary
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
@@ -258,7 +302,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.URL
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -286,10 +332,15 @@ fun ChatScreen(
     onRetryGroup: (String) -> Unit = {},
     profileDetails: AgentProfileDetails? = null,
     isSavingProfile: Boolean = false,
+    profileSaveCounter: Int = 0,
     onLoadProfileDetails: (String) -> Unit = {},
-    onUpdateAgentProfile: (profileId: String, displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape?) -> Unit = { _, _, _, _, _, _ -> },
+    onUpdateAgentProfile: (profileId: String, displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape?, visorHex: Long?) -> Unit = { _, _, _, _, _, _, _ -> },
     onUploadAgentAvatar: (profileId: String, dataUrl: String) -> Unit = { _, _ -> },
     onClearAgentAvatar: (profileId: String) -> Unit = {},
+    onRefreshSessionIfStale: () -> Unit = {},
+    onRetryOutbox: (messageId: String) -> Unit = {},
+    onEditOutbox: (messageId: String) -> String = { "" },
+    onCancelOutbox: (messageId: String) -> Unit = {},
     voiceState: VoiceEngineState = VoiceEngineState(),
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
@@ -322,9 +373,19 @@ fun ChatScreen(
     var draftField by remember(session.id) {
         mutableStateOf(TextFieldValue(initialDraft, TextRange(initialDraft.length)))
     }
+    LaunchedEffect(session.id, initialDraft) {
+        if (initialDraft.isNotBlank() && initialDraft != draftField.text) {
+            draftField = TextFieldValue(initialDraft, TextRange(initialDraft.length))
+        }
+    }
     val draft = draftField.text
     val latestDraft by rememberUpdatedState(draft)
     val trackedMentions = remember(session.id) { mutableStateListOf<String>() }
+
+    // Quiet screen-entry background refresh when stale (no manual Pull-to-Refresh)
+    LaunchedEffect(session.id) {
+        onRefreshSessionIfStale()
+    }
 
     // Debounced draft persistence so typing never triggers full AppUiState recomposition per keystroke
     LaunchedEffect(session.id, draft) {
@@ -388,6 +449,11 @@ fun ChatScreen(
     var voiceDragY by remember { mutableFloatStateOf(0f) }
     var dictationSeconds by remember { mutableIntStateOf(0) }
     var activeActionMessageId by remember(session.id) { mutableStateOf<String?>(null) }
+    var activeOutboxMenuMessageId by remember(session.id) { mutableStateOf<String?>(null) }
+    var showSearchBar by remember(session.id) { mutableStateOf(false) }
+    var searchQuery by remember(session.id) { mutableStateOf("") }
+    var searchMatchCursor by remember(session.id) { mutableIntStateOf(0) }
+    var showNewSessionConfirm by remember(session.id) { mutableStateOf(false) }
     var selectOverlayMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
     var renderedSelectOverlayMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
     if (selectOverlayMessage != null) {
@@ -421,20 +487,26 @@ fun ChatScreen(
         }
     }
     var showFloatingDatePill by remember(session.id) { mutableStateOf(false) }
-    val floatingDateState by remember(timelineItems) {
+    val todayDateLabel = stringResource(R.string.chat_date_today)
+    val yesterdayDateLabel = stringResource(R.string.chat_date_yesterday)
+    val floatingDateState by remember(timelineItems, todayDateLabel, yesterdayDateLabel) {
         derivedStateOf {
             if (timelineItems.size < 4 || !listState.canScrollBackward) {
                 return@derivedStateOf Pair<String?, Boolean>(null, false)
             }
             val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, (timelineItems.size - 1).coerceAtLeast(0))
             val currentLabel = timelineItems.getOrNull(firstIdx)?.let {
-                extractDayDividerLabel(it.primaryTimestampLabel)
+                extractDayDividerLabel(it.primaryTimestampLabel, todayDateLabel, yesterdayDateLabel)
             } ?: return@derivedStateOf Pair<String?, Boolean>(null, false)
 
             // Find the first item belonging to this day group (where the inline date chip is rendered)
             var dividerItemIndex = firstIdx
             while (dividerItemIndex > 0) {
-                val prevLabel = extractDayDividerLabel(timelineItems[dividerItemIndex - 1].primaryTimestampLabel)
+                val prevLabel = extractDayDividerLabel(
+                    timelineItems[dividerItemIndex - 1].primaryTimestampLabel,
+                    todayDateLabel,
+                    yesterdayDateLabel,
+                )
                 if (prevLabel != currentLabel) break
                 dividerItemIndex--
             }
@@ -633,6 +705,10 @@ fun ChatScreen(
             selectOverlayMessage != null ||
             showGroupManageSheet ||
             showProfileSheet ||
+            showNewSessionConfirm ||
+            isDictating ||
+            showSearchBar ||
+            activeOutboxMenuMessageId != null ||
             activeActionMessageId != null,
     ) {
         when {
@@ -640,36 +716,61 @@ fun ChatScreen(
             selectOverlayMessage != null -> selectOverlayMessage = null
             showGroupManageSheet -> showGroupManageSheet = false
             showProfileSheet -> showProfileSheet = false
+            showNewSessionConfirm -> showNewSessionConfirm = false
+            isDictating -> {
+                MintHaptics.reject(view)
+                isDictating = false
+                isVoiceLocked = true
+                voiceDragX = 0f
+                voiceDragY = 0f
+                dictationSeconds = 0
+                onCancelDictation()
+            }
+            showSearchBar -> {
+                showSearchBar = false
+                searchQuery = ""
+            }
+            activeOutboxMenuMessageId != null -> activeOutboxMenuMessageId = null
             else -> activeActionMessageId = null
         }
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
-        if (uri != null) {
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8),
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val loaded = withContext(Dispatchers.IO) { readUriBytes(context, uri, "image.jpg", "image/jpeg") }
-                if (loaded != null) {
-                    onStageImage(loaded.first, loaded.second, loaded.third, uri.toString())
+                uris.forEach { uri ->
+                    val loaded = withContext(Dispatchers.IO) { readUriBytes(context, uri, "image.jpg", "image/jpeg") }
+                    if (loaded != null) {
+                        onStageImage(loaded.first, loaded.second, loaded.third, uri.toString())
+                    }
                 }
             }
         }
     }
 
-    val cameraPreviewLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap: Bitmap? ->
-        if (bitmap != null) {
+    var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success: Boolean ->
+        val file = pendingCameraFilePath?.let(::File)
+        val uri = pendingCameraUriString?.let(Uri::parse)
+        pendingCameraFilePath = null
+        pendingCameraUriString = null
+        if (success && file != null) {
             scope.launch {
                 val bytes = withContext(Dispatchers.IO) {
-                    ByteArrayOutputStream().use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                        out.toByteArray()
-                    }
+                    runCatching { file.takeIf { it.isFile }?.readBytes() }.getOrNull()
+                        ?: uri?.let { readUriBytes(context, it, file.name, "image/jpeg")?.third }
                 }
-                onStageImage("camera-${System.currentTimeMillis()}.jpg", "image/jpeg", bytes, null)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    onStageImage(file.name, "image/jpeg", bytes, uri?.toString())
+                }
             }
+        } else {
+            runCatching { file?.delete() }
         }
     }
 
@@ -721,6 +822,7 @@ fun ChatScreen(
         renderedProfileAgent = activeAgent
     }
     val agentAccent = Color(activeAgent?.accentHex ?: 0xFF60A5FA)
+    val activeAgentVisor = Color(activeAgent?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX)
     val activeAgentShape = activeAgent?.buddyShape ?: BuddyShape.defaultFor(session.agentProfileId)
     val effectiveMood = when {
         isDictating -> BuddyMood.LISTENING
@@ -736,15 +838,23 @@ fun ChatScreen(
         session.isStreaming ||
         !session.activeToolLabel.isNullOrBlank()
 
+    val listeningStatus = stringResource(R.string.chat_status_listening)
+    val reconnectingStatus = stringResource(R.string.chat_status_reconnecting)
+    val needsOkStatus = stringResource(R.string.chat_status_needs_ok)
+    val writingStatus = stringResource(R.string.chat_status_writing)
+    val thinkingStatus = stringResource(R.string.chat_status_thinking)
+    val usingToolLabel = session.activeToolLabel?.takeIf { it.isNotBlank() }?.let {
+        stringResource(R.string.chat_status_using_tool, it)
+    }
     val statusText: String? = when {
-        isDictating -> "Listening…"
-        isReconnecting -> "Reconnecting…"
+        isDictating -> listeningStatus
+        isReconnecting -> reconnectingStatus
         session.pendingApproval != null || session.pendingClarify != null || session.pendingSensitivePrompt != null ->
-            "Needs your OK"
-        !session.activeToolLabel.isNullOrBlank() -> "Using ${session.activeToolLabel}…"
-        effectiveMood == BuddyMood.SPEAKING -> "Writing…"
+            needsOkStatus
+        usingToolLabel != null -> usingToolLabel
+        effectiveMood == BuddyMood.SPEAKING -> writingStatus
         effectiveMood == BuddyMood.THINKING || effectiveMood == BuddyMood.USING_TOOL || session.isStreaming ->
-            "Thinking…"
+            thinkingStatus
         session.kind == HomeItemKind.GROUP && session.groupMembers.isNotEmpty() ->
             session.groupMembers.joinToString(", ") { it.displayName }
         session.kind == HomeItemKind.GROUP ->
@@ -818,7 +928,16 @@ fun ChatScreen(
         }
     }
 
-    fun insertMention(member: GroupMemberStatus) {
+    val showMentionAll = remember(mentionQuery, session.kind, session.groupMembers) {
+        session.kind == HomeItemKind.GROUP &&
+            mentionQuery != null &&
+            session.groupMembers.isNotEmpty() &&
+            (mentionQuery.isEmpty() ||
+                "all".startsWith(mentionQuery, ignoreCase = true) ||
+                "everyone".startsWith(mentionQuery, ignoreCase = true))
+    }
+
+    fun insertMentionHandle(handle: String, trackAgentId: String? = null) {
         val full = draftField.text
         val cursorEnd = draftField.selection.end.coerceIn(0, full.length)
         val beforeCursor = full.substring(0, cursorEnd)
@@ -829,13 +948,7 @@ fun ChatScreen(
         } else {
             if (beforeCursor.isEmpty() || beforeCursor.endsWith(" ")) beforeCursor else "$beforeCursor "
         }
-        // Hermes routes group mentions by canonical @handle (no spaces); use displayName when it matches handle
-        val canonicalTag = if (member.displayName.equals(member.agentId, ignoreCase = true)) {
-            member.displayName
-        } else {
-            member.agentId
-        }
-        val inserted = "@$canonicalTag "
+        val inserted = "@$handle "
         val suffix = if (afterCursor.startsWith(" ")) afterCursor.drop(1) else afterCursor
         val nextText = "$prefix$inserted$suffix"
         val nextCursor = prefix.length + inserted.length
@@ -844,8 +957,115 @@ fun ChatScreen(
             selection = TextRange(nextCursor),
         )
         onDraftChanged(nextText)
-        if (member.agentId !in trackedMentions) {
-            trackedMentions.add(member.agentId)
+        if (!trackAgentId.isNullOrBlank() && trackAgentId !in trackedMentions) {
+            trackedMentions.add(trackAgentId)
+        }
+    }
+
+    fun insertMention(member: GroupMemberStatus) {
+        // Hermes routes group mentions by canonical @handle (no spaces); use displayName when it matches handle
+        val canonicalTag = if (member.displayName.equals(member.agentId, ignoreCase = true)) {
+            member.displayName
+        } else {
+            member.agentId
+        }
+        insertMentionHandle(canonicalTag, trackAgentId = member.agentId)
+    }
+
+    val matchedSearchMessageIds = remember(session.messages, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            session.messages
+                .filter { msg ->
+                    !isSilentReply(msg) && (
+                        msg.text.contains(q, ignoreCase = true) ||
+                            msg.voiceNote?.transcript?.contains(q, ignoreCase = true) == true ||
+                            msg.senderName.contains(q, ignoreCase = true)
+                        )
+                }
+                .map { it.id }
+                .reversed() // newest match first
+        }
+    }
+    LaunchedEffect(matchedSearchMessageIds) {
+        searchMatchCursor = 0
+        val firstMatchId = matchedSearchMessageIds.firstOrNull()
+        if (showSearchBar && firstMatchId != null) {
+            val idx = resolveLazyColumnIndexForMessage(
+                listState = listState,
+                timelineItems = timelineItems,
+                targetMessageId = firstMatchId,
+                hasEmptyHeaderItem = session.messages.isEmpty() &&
+                    session.pendingApproval == null &&
+                    session.pendingClarify == null,
+            )
+            if (idx >= 0) {
+                stickToBottom = false
+                highlightedMessageId = firstMatchId
+                highlightPulseTick++
+                listState.animateScrollToItem(idx)
+            }
+        }
+    }
+
+    fun jumpToSearchMatch(targetIdx: Int) {
+        if (matchedSearchMessageIds.isEmpty()) return
+        val wrapped = ((targetIdx % matchedSearchMessageIds.size) + matchedSearchMessageIds.size) % matchedSearchMessageIds.size
+        searchMatchCursor = wrapped
+        val targetId = matchedSearchMessageIds[wrapped]
+        val lazyIdx = resolveLazyColumnIndexForMessage(
+            listState = listState,
+            timelineItems = timelineItems,
+            targetMessageId = targetId,
+            hasEmptyHeaderItem = session.messages.isEmpty() &&
+                session.pendingApproval == null &&
+                session.pendingClarify == null,
+        )
+        if (lazyIdx >= 0) {
+            MintHaptics.tick(view)
+            stickToBottom = false
+            highlightedMessageId = targetId
+            highlightPulseTick++
+            scope.launch { listState.animateScrollToItem(lazyIdx) }
+        }
+    }
+
+    fun submitComposerAction() {
+        val currentDraft = draft
+        if (session.isStreaming && currentDraft.isNotBlank()) {
+            MintHaptics.tick(view)
+            stickToBottom = true
+            forceScrollNextUpdate = true
+            onSteer(currentDraft)
+            draftField = TextFieldValue("")
+            onDraftChanged("")
+            trackedMentions.clear()
+        } else if (currentDraft.isNotBlank() || session.stagedAttachments.isNotEmpty()) {
+            MintHaptics.tap(view)
+            val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
+            val quotePrefix = quotedMessage?.text
+                ?.let { parseLeadingQuote(it)?.second?.ifBlank { it } ?: it }
+                ?.replace(WHITESPACE_REGEX, " ")
+                ?.trim()
+                ?.take(160)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { "> $it\n\n" }
+                .orEmpty()
+            val payload = if (quotePrefix.isNotEmpty() && currentDraft.isNotBlank()) {
+                "$quotePrefix${currentDraft.trim()}"
+            } else {
+                currentDraft
+            }
+            draftField = TextFieldValue("")
+            onDraftChanged("")
+            quotedMessage = null
+            activeActionMessageId = null
+            trackedMentions.clear()
+            stickToBottom = true
+            forceScrollNextUpdate = true
+            onSendMessage(payload, resolvedMentions)
         }
     }
 
@@ -886,23 +1106,29 @@ fun ChatScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.cd_back),
                             tint = colors.ink,
                             modifier = Modifier.size(21.dp),
                         )
                     }
 
+                    val reducedMotion = LocalReducedMotion.current
                     val isUsingTool = effectiveMood == BuddyMood.USING_TOOL || !session.activeToolLabel.isNullOrBlank()
-                    val headerPulseTransition = rememberInfiniteTransition(label = "header-tool-pulse")
-                    val headerPulseAlpha by headerPulseTransition.animateFloat(
-                        initialValue = 0.18f,
-                        targetValue = 0.62f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(950, easing = LinearEasing),
-                            repeatMode = RepeatMode.Reverse,
-                        ),
-                        label = "header-tool-pulse-alpha",
-                    )
+                    val headerPulseAlpha = if (isUsingTool && !reducedMotion) {
+                        val headerPulseTransition = rememberInfiniteTransition(label = "header-tool-pulse")
+                        val animatedAlpha by headerPulseTransition.animateFloat(
+                            initialValue = 0.18f,
+                            targetValue = 0.62f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(950, easing = LinearEasing),
+                                repeatMode = RepeatMode.Reverse,
+                            ),
+                            label = "header-tool-pulse-alpha",
+                        )
+                        animatedAlpha
+                    } else {
+                        0.42f
+                    }
 
                     Row(
                         modifier = Modifier
@@ -952,6 +1178,7 @@ fun ChatScreen(
                                     mood = effectiveMood,
                                     size = 38.dp,
                                     accentColor = agentAccent,
+                                    visorColor = activeAgentVisor,
                                     avatarDataUrl = activeAgent?.avatarDataUrl,
                                     buddyShape = activeAgentShape,
                                     animationSeed = activeAgent?.id ?: session.agentProfileId,
@@ -971,6 +1198,8 @@ fun ChatScreen(
                                         secondaryMood = secondMember?.mood ?: BuddyMood.IDLE,
                                         primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
                                         secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
+                                        primaryVisorColor = Color(firstAgent?.visorHex ?: firstMember?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX),
+                                        secondaryVisorColor = Color(secondAgent?.visorHex ?: secondMember?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX),
                                         animationSeed = session.groupId ?: session.targetId,
                                     )
                                 }
@@ -1011,6 +1240,31 @@ fun ChatScreen(
                         }
                     }
 
+                    if (session.messages.isNotEmpty()) {
+                        val searchInteraction = remember { MutableInteractionSource() }
+                        IconButton(
+                            onClick = {
+                                MintHaptics.tap(view)
+                                showSearchBar = !showSearchBar
+                                if (!showSearchBar) {
+                                    searchQuery = ""
+                                }
+                            },
+                            interactionSource = searchInteraction,
+                            modifier = Modifier
+                                .tintaMinTouchTarget(MintTouch.icon)
+                                .tactilePress(searchInteraction, 0.90f)
+                                .testTag("chat_search_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.chat_search_messages),
+                                tint = if (showSearchBar) colors.accent else colors.ink,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
+
                     if (session.kind == HomeItemKind.AGENT) {
                         val historyInteraction = remember { MutableInteractionSource() }
                         IconButton(
@@ -1021,13 +1275,13 @@ fun ChatScreen(
                             },
                             interactionSource = historyInteraction,
                             modifier = Modifier
-                                .size(MintTouch.icon)
+                                .tintaMinTouchTarget(MintTouch.icon)
                                 .tactilePress(historyInteraction, 0.90f)
                                 .testTag("session_history_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.History,
-                                contentDescription = "Conversation history",
+                                contentDescription = stringResource(R.string.chat_conversation_history),
                                 tint = colors.ink,
                                 modifier = Modifier.size(21.dp),
                             )
@@ -1038,20 +1292,135 @@ fun ChatScreen(
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
-                            onNewSession()
+                            if (session.isStreaming || draft.isNotBlank() || session.stagedAttachments.isNotEmpty()) {
+                                showNewSessionConfirm = true
+                            } else {
+                                onNewSession()
+                            }
                         },
                         interactionSource = newChatInteraction,
                         modifier = Modifier
-                            .size(MintTouch.icon)
+                            .tintaMinTouchTarget(MintTouch.icon)
                             .tactilePress(newChatInteraction, 0.90f)
                             .testTag("new_session_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.EditNote,
-                            contentDescription = "New conversation",
+                            contentDescription = stringResource(R.string.chat_new_conversation),
                             tint = colors.ink,
                             modifier = Modifier.size(21.dp),
                         )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showSearchBar,
+                    enter = expandVertically(tween(160)) + fadeIn(tween(140)),
+                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surface)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("chat_search_bar"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 36.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.chat_search_messages_hint),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("chat_search_input"),
+                                )
+                            }
+                            if (searchQuery.isNotBlank()) {
+                                val countLabel = if (matchedSearchMessageIds.isEmpty()) {
+                                    stringResource(R.string.chat_search_no_results)
+                                } else {
+                                    stringResource(
+                                        R.string.chat_search_match_count,
+                                        searchMatchCursor + 1,
+                                        matchedSearchMessageIds.size,
+                                    )
+                                }
+                                Text(
+                                    text = countLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                )
+                                IconButton(
+                                    onClick = { jumpToSearchMatch(searchMatchCursor + 1) },
+                                    enabled = matchedSearchMessageIds.isNotEmpty(),
+                                    modifier = Modifier
+                                        .tintaMinTouchTarget(MintTouch.icon)
+                                        .testTag("chat_search_prev"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = null,
+                                        tint = if (matchedSearchMessageIds.isNotEmpty()) colors.ink else colors.inkDim,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { jumpToSearchMatch(searchMatchCursor - 1) },
+                                    enabled = matchedSearchMessageIds.isNotEmpty(),
+                                    modifier = Modifier
+                                        .tintaMinTouchTarget(MintTouch.icon)
+                                        .testTag("chat_search_next"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = if (matchedSearchMessageIds.isNotEmpty()) colors.ink else colors.inkDim,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    showSearchBar = false
+                                    searchQuery = ""
+                                },
+                                modifier = Modifier
+                                    .tintaMinTouchTarget(MintTouch.icon)
+                                    .testTag("chat_search_close"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.cd_clear_search),
+                                    tint = colors.inkMuted,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1082,6 +1451,42 @@ fun ChatScreen(
                     }
                     HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
                 }
+
+                // Calm inline Group Turn Status bar when paused, stalled, or working
+                if (session.kind == HomeItemKind.GROUP) {
+                    val isGroupWorking = session.isStreaming || activeGroupMembers.isNotEmpty()
+                    val isGroupPaused = !session.pausedDiscussionEventId.isNullOrBlank()
+                    val hasGroupRetries = session.pendingGroupRetries.isNotEmpty()
+                    if (isGroupPaused || hasGroupRetries || isGroupWorking) {
+                        val groupId = session.groupId ?: session.targetId
+                        val firstRetry = session.pendingGroupRetries.firstOrNull()
+                        val retryMemberLabel = firstRetry?.let { retry ->
+                            session.groupMembers.firstOrNull { it.agentId == retry.memberId }?.displayName
+                                ?: allAgents.firstOrNull { it.id == retry.memberId }?.displayName
+                                ?: retry.memberId
+                        }
+                        GroupTurnStatusBar(
+                            isWorking = isGroupWorking,
+                            isPaused = isGroupPaused,
+                            hasRetries = hasGroupRetries,
+                            errorText = session.groupLastError,
+                            retryMemberName = retryMemberLabel,
+                            onStop = {
+                                MintHaptics.reject(view)
+                                onStopGroup(groupId)
+                            },
+                            onContinue = {
+                                MintHaptics.tap(view)
+                                onContinueGroup(groupId)
+                            },
+                            onRetry = {
+                                MintHaptics.tap(view)
+                                onRetryGroup(groupId)
+                            },
+                        )
+                        HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
+                    }
+                }
             }
         },
         bottomBar = {
@@ -1094,7 +1499,7 @@ fun ChatScreen(
             ) {
                 // Inline @mention picker popup above composer (animated + bounded height)
                 AnimatedVisibility(
-                    visible = session.kind == HomeItemKind.GROUP && matchingMentionMembers.isNotEmpty(),
+                    visible = session.kind == HomeItemKind.GROUP && (matchingMentionMembers.isNotEmpty() || showMentionAll),
                     enter = expandVertically(tween(180)) + fadeIn(tween(160)),
                     exit = shrinkVertically(tween(150)) + fadeOut(tween(130)),
                 ) {
@@ -1108,6 +1513,69 @@ fun ChatScreen(
                             .background(colors.surface)
                             .testTag("mention_picker"),
                     ) {
+                        if (showMentionAll) {
+                            val allTag = if (mentionQuery?.startsWith("e", ignoreCase = true) == true) "everyone" else "all"
+                            val allRowInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = MintTouch.chip)
+                                    .tactilePress(allRowInteraction, 0.985f)
+                                    .clickable(interactionSource = allRowInteraction, indication = null) {
+                                        MintHaptics.tap(view)
+                                        insertMentionHandle(allTag)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("mention_all_chip"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accentSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Group,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.group_mention_all),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.group_mention_all_subtitle),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "@$allTag",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.accent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.accentSoft)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            if (matchingMentionMembers.isNotEmpty()) {
+                                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
+                            }
+                        }
                         matchingMentionMembers.forEachIndexed { idx, member ->
                             if (idx > 0) {
                                 HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
@@ -1118,6 +1586,7 @@ fun ChatScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .defaultMinSize(minHeight = MintTouch.chip)
                                     .tactilePress(rowInteraction, 0.985f)
                                     .clickable(interactionSource = rowInteraction, indication = null) {
                                         MintHaptics.tap(view)
@@ -1131,6 +1600,7 @@ fun ChatScreen(
                                     mood = member.mood,
                                     size = 24.dp,
                                     accentColor = memberAccent,
+                                    visorColor = Color(mentionAgent?.visorHex ?: member.visorHex),
                                     avatarDataUrl = mentionAgent?.avatarDataUrl,
                                     buddyShape = mentionAgent?.buddyShape ?: member.buddyShape,
                                     animationSeed = member.agentId,
@@ -1187,14 +1657,18 @@ fun ChatScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (quoted.author == MessageAuthor.USER) "Replying to yourself" else "Replying to ${quoted.senderName.ifBlank { session.title }}",
+                                    text = if (quoted.author == MessageAuthor.USER) {
+                                        stringResource(R.string.chat_replying_to_self)
+                                    } else {
+                                        stringResource(R.string.chat_replying_to, quoted.senderName.ifBlank { session.title })
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = quoted.text.ifBlank { "Voice note" },
+                                    text = quoted.text.ifBlank { stringResource(R.string.chat_voice_note) },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkMuted,
                                     maxLines = 1,
@@ -1206,11 +1680,11 @@ fun ChatScreen(
                                     MintHaptics.tap(view)
                                     quotedMessage = null
                                 },
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.tintaMinTouchTarget(MintTouch.icon),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Clear quote",
+                                    contentDescription = stringResource(R.string.chat_clear_quote),
                                     tint = colors.inkMuted,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -1271,7 +1745,7 @@ fun ChatScreen(
                                 .background(colors.surfaceElevated)
                                 .border(
                                     0.75.dp,
-                                    if (lockProgress > 0.55f) DoomieBlue else colors.hairlineStrong,
+                                    if (lockProgress > 0.55f) colors.accent else colors.hairlineStrong,
                                     CircleShape,
                                 )
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -1281,7 +1755,7 @@ fun ChatScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Slide up to lock",
+                                contentDescription = stringResource(R.string.chat_dictate_slide_lock),
                                 tint = lockTint,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -1300,19 +1774,25 @@ fun ChatScreen(
                 val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
                 val hasText = draft.isNotBlank()
                 val hasContent = hasText || session.stagedAttachments.isNotEmpty()
-                val pulseTransition = rememberInfiniteTransition(label = "rec-dot-pulse")
-                val recDotAlpha by pulseTransition.animateFloat(
-                    initialValue = 1f,
-                    targetValue = 0.25f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(650, easing = LinearEasing),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "rec-dot-alpha",
-                )
+                val recReducedMotion = LocalReducedMotion.current
+                val recDotAlpha = if (isDictating && !isTranscribing && !recReducedMotion) {
+                    val pulseTransition = rememberInfiniteTransition(label = "rec-dot-pulse")
+                    val alphaAnim by pulseTransition.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.25f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(650, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "rec-dot-alpha",
+                    )
+                    alphaAnim
+                } else {
+                    1f
+                }
                 val mins = dictationSeconds / 60
                 val secs = dictationSeconds % 60
-                val timerLabel = String.format("%d:%02d", mins, secs)
+                val timerLabel = String.format(Locale.US, "%d:%02d", mins, secs)
 
                 Box(
                     modifier = Modifier
@@ -1335,7 +1815,7 @@ fun ChatScreen(
                                 val cancelInteraction = remember { MutableInteractionSource() }
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(MintTouch.icon)
                                         .tactilePress(cancelInteraction, 0.90f)
                                         .clip(CircleShape)
                                         .background(colors.surfaceElevated)
@@ -1353,7 +1833,7 @@ fun ChatScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Cancel dictation",
+                                        contentDescription = stringResource(R.string.chat_dictate_cancel),
                                         tint = colors.ink,
                                         modifier = Modifier.size(19.dp),
                                     )
@@ -1374,7 +1854,7 @@ fun ChatScreen(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = "Transcribing…",
+                                        text = stringResource(R.string.chat_voice_transcribing),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.inkSecondary,
                                         maxLines = 1,
@@ -1420,7 +1900,7 @@ fun ChatScreen(
                                                     .testTag("dictation_waveform"),
                                             )
                                             Text(
-                                                text = "← Slide to cancel",
+                                                text = stringResource(R.string.chat_dictate_slide_cancel),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (cancelProgress > 0.5f) colors.danger else colors.inkMuted,
                                                 maxLines = 1,
@@ -1451,7 +1931,7 @@ fun ChatScreen(
                             Box {
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(MintTouch.icon)
                                         .tactilePress(attachInteraction, 0.90f)
                                         .clip(CircleShape)
                                         .clickable(interactionSource = attachInteraction, indication = null) {
@@ -1463,7 +1943,7 @@ fun ChatScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Attach a photo or file",
+                                        contentDescription = stringResource(R.string.chat_attach_photo_or_file),
                                         tint = if (showAttachSheet) colors.ink else colors.inkSecondary,
                                         modifier = Modifier
                                             .size(22.dp)
@@ -1524,29 +2004,42 @@ fun ChatScreen(
                                         ) {
                                             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                                                 EditorialPopoverRow(
-                                                    label = "Camera",
+                                                    label = stringResource(R.string.chat_attach_camera),
                                                     icon = Icons.Rounded.PhotoCamera,
                                                     tint = colors.ink,
                                                     testTag = "attach_camera_row",
                                                     onClick = {
                                                         MintHaptics.tap(view)
                                                         showAttachSheet = false
-                                                        cameraPreviewLauncher.launch(null)
+                                                        runCatching {
+                                                            val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+                                                            val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
+                                                            val photoUri = FileProvider.getUriForFile(
+                                                                context,
+                                                                "${context.packageName}.fileprovider",
+                                                                photoFile,
+                                                            )
+                                                            pendingCameraFilePath = photoFile.absolutePath
+                                                            pendingCameraUriString = photoUri.toString()
+                                                            cameraCaptureLauncher.launch(photoUri)
+                                                        }
                                                     },
                                                 )
                                                 EditorialPopoverRow(
-                                                    label = "Photos",
+                                                    label = stringResource(R.string.chat_attach_photos),
                                                     icon = Icons.Rounded.PhotoLibrary,
                                                     tint = colors.ink,
                                                     testTag = "attach_photos_row",
                                                     onClick = {
                                                         MintHaptics.tap(view)
                                                         showAttachSheet = false
-                                                        imagePickerLauncher.launch("image/*")
+                                                        imagePickerLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                        )
                                                     },
                                                 )
                                                 EditorialPopoverRow(
-                                                    label = "Files",
+                                                    label = stringResource(R.string.chat_attach_files),
                                                     icon = Icons.Rounded.Description,
                                                     tint = colors.ink,
                                                     testTag = "attach_files_row",
@@ -1571,7 +2064,11 @@ fun ChatScreen(
                             ) {
                                 if (draft.isEmpty()) {
                                     Text(
-                                        text = if (session.isStreaming) "Steer or hold mic…" else "Message ${session.title}",
+                                        text = if (session.isStreaming) {
+                                            stringResource(R.string.chat_composer_steer_hint)
+                                        } else {
+                                            stringResource(R.string.chat_composer_hint, session.title)
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.inkMuted,
                                         maxLines = 1,
@@ -1582,6 +2079,9 @@ fun ChatScreen(
                                     value = draftField,
                                     onValueChange = { draftField = it },
                                     maxLines = 4,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                    ),
                                     visualTransformation = mentionVisualTransformation,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = colors.ink,
@@ -1591,6 +2091,19 @@ fun ChatScreen(
                                     cursorBrush = SolidColor(colors.primary),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type == KeyEventType.KeyDown &&
+                                                (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                                event.isCtrlPressed &&
+                                                !isDictating &&
+                                                hasContent
+                                            ) {
+                                                submitComposerAction()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
                                         .testTag("chat_composer_input"),
                                 )
                             }
@@ -1605,7 +2118,7 @@ fun ChatScreen(
                             val stopInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(MintTouch.icon)
                                     .tactilePress(stopInteraction, 0.90f)
                                     .clip(CircleShape)
                                     .background(colors.surfaceElevated)
@@ -1618,7 +2131,7 @@ fun ChatScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Stop,
-                                    contentDescription = "Stop",
+                                    contentDescription = stringResource(R.string.chat_stop_button),
                                     tint = colors.ink,
                                     modifier = Modifier.size(17.dp),
                                 )
@@ -1631,7 +2144,7 @@ fun ChatScreen(
                                 val doneInteraction = remember { MutableInteractionSource() }
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(MintTouch.icon)
                                         .tactilePress(doneInteraction, 0.90f)
                                         .clip(CircleShape)
                                         .background(colors.primary)
@@ -1649,7 +2162,9 @@ fun ChatScreen(
                                 ) {
                                     Icon(
                                         imageVector = if (onSendVoiceNote != null) Icons.Rounded.ArrowUpward else Icons.Rounded.Check,
-                                        contentDescription = if (onSendVoiceNote != null) "Send voice note" else "Finish dictation",
+                                        contentDescription = stringResource(
+                                            if (onSendVoiceNote != null) R.string.chat_dictate_send_voice_note else R.string.chat_dictate_finish,
+                                        ),
                                         tint = colors.onPrimary,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -1660,25 +2175,19 @@ fun ChatScreen(
                                 val steerInteraction = remember { MutableInteractionSource() }
                                 Box(
                                     modifier = Modifier
-                                        .height(40.dp)
+                                        .height(44.dp)
                                         .tactilePress(steerInteraction, 0.92f)
                                         .clip(CircleShape)
                                         .background(colors.primary)
                                         .clickable(interactionSource = steerInteraction, indication = null) {
-                                            MintHaptics.tick(view)
-                                            stickToBottom = true
-                                            forceScrollNextUpdate = true
-                                            onSteer(draft)
-                                            draftField = TextFieldValue("")
-                                            onDraftChanged("")
-                                            trackedMentions.clear()
+                                            submitComposerAction()
                                         }
                                         .padding(horizontal = 14.dp)
                                         .testTag("steer_button"),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = "Steer",
+                                        text = stringResource(R.string.chat_steer_button),
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.onPrimary,
                                     )
@@ -1689,43 +2198,19 @@ fun ChatScreen(
                                 val sendInteraction = remember { MutableInteractionSource() }
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(44.dp)
                                         .tactilePress(sendInteraction, 0.90f)
                                         .clip(CircleShape)
                                         .background(colors.primary)
                                         .clickable(interactionSource = sendInteraction, indication = null) {
-                                            MintHaptics.tap(view)
-                                            val currentDraft = draft
-                                            val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
-                                            val quotePrefix = quotedMessage?.text
-                                                ?.let { parseLeadingQuote(it)?.second?.ifBlank { it } ?: it }
-                                                ?.replace(WHITESPACE_REGEX, " ")
-                                                ?.trim()
-                                                ?.take(160)
-                                                ?.takeIf { it.isNotEmpty() }
-                                                ?.let { "> $it\n\n" }
-                                                .orEmpty()
-                                            val payload = if (quotePrefix.isNotEmpty() && currentDraft.isNotBlank()) {
-                                                "$quotePrefix${currentDraft.trim()}"
-                                            } else {
-                                                currentDraft
-                                            }
-                                            // Clear composer immediately on the tap frame before dispatching
-                                            draftField = TextFieldValue("")
-                                            onDraftChanged("")
-                                            quotedMessage = null
-                                            activeActionMessageId = null
-                                            trackedMentions.clear()
-                                            stickToBottom = true
-                                            forceScrollNextUpdate = true
-                                            onSendMessage(payload, resolvedMentions)
+                                            submitComposerAction()
                                         }
                                         .testTag("send_button"),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Send,
-                                        contentDescription = "Send",
+                                        contentDescription = stringResource(R.string.action_send),
                                         tint = colors.onPrimary,
                                         modifier = Modifier.size(18.dp),
                                     )
@@ -1738,9 +2223,10 @@ fun ChatScreen(
                                     animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
                                     label = "mic-hold-scale",
                                 )
+                                val dictateMessageLabel = stringResource(R.string.chat_dictate_message)
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(MintTouch.icon)
                                         .graphicsLayer {
                                             scaleX = micScale
                                             scaleY = micScale
@@ -1765,29 +2251,9 @@ fun ChatScreen(
                                                     return@awaitEachGesture
                                                 }
 
-                                                // Wait up to 140ms: quick release -> hands-free locked tap; still held -> hold-to-record!
-                                                val releasedQuickly = withTimeoutOrNull(140L) {
-                                                    while (true) {
-                                                        val event = awaitPointerEvent()
-                                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                                            ?: event.changes.firstOrNull()
-                                                        if (change == null || !change.pressed) return@withTimeoutOrNull true
-                                                    }
-                                                    false
-                                                } == true
-
-                                                if (releasedQuickly) {
-                                                    voiceDragX = 0f
-                                                    voiceDragY = 0f
-                                                    isDictating = true
-                                                    isVoiceLocked = true
-                                                    dictationSeconds = 0
-                                                    MintHaptics.voiceStart(view)
-                                                    onStartDictation()
-                                                    return@awaitEachGesture
-                                                }
-
-                                                // Hold-to-record active (stays mounted while finger moves!)
+                                                // Start dictation immediately on press so audio in the first 140ms is never clipped;
+                                                // a quick release transitions seamlessly into hands-free locked dictation.
+                                                val downUptimeMs = down.uptimeMillis
                                                 voiceDragX = 0f
                                                 voiceDragY = 0f
                                                 isDictating = true
@@ -1828,9 +2294,15 @@ fun ChatScreen(
                                                             break
                                                         }
                                                     } else {
+                                                        val heldMs = change.uptimeMillis - downUptimeMs
+                                                        val movedSmall = kotlin.math.abs(change.position.x - startPos.x) < 24f &&
+                                                            kotlin.math.abs(change.position.y - startPos.y) < 24f
                                                         voiceDragX = 0f
                                                         voiceDragY = 0f
-                                                        if (!cancelled && !locked) {
+                                                        if (heldMs <= 160L && movedSmall) {
+                                                            locked = true
+                                                            isVoiceLocked = true
+                                                        } else if (!cancelled && !locked) {
                                                             finishOrSendVoice()
                                                         }
                                                         break
@@ -1839,7 +2311,7 @@ fun ChatScreen(
                                             }
                                         }
                                         .semantics {
-                                            onClick(label = "Dictate message") {
+                                            onClick(label = dictateMessageLabel) {
                                                 val hasMic = ContextCompat.checkSelfPermission(
                                                     context,
                                                     Manifest.permission.RECORD_AUDIO,
@@ -1863,7 +2335,7 @@ fun ChatScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Mic,
-                                        contentDescription = "Dictate message",
+                                        contentDescription = dictateMessageLabel,
                                         tint = if (isHoldingVoice) colors.onPrimary else colors.ink,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -1931,6 +2403,7 @@ fun ChatScreen(
                                         mood = BuddyMood.IDLE,
                                         size = 112.dp,
                                         accentColor = agentAccent,
+                                        visorColor = activeAgentVisor,
                                         avatarDataUrl = activeAgent?.avatarDataUrl,
                                         buddyShape = activeAgentShape,
                                         animationSeed = activeAgent?.id ?: session.agentProfileId,
@@ -1944,6 +2417,8 @@ fun ChatScreen(
                                         GroupDuoBuddy(
                                             primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF60A5FA),
                                             secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
+                                            primaryVisorColor = Color(firstAgent?.visorHex ?: firstMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
+                                            secondaryVisorColor = Color(secondAgent?.visorHex ?: secondMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
                                             size = 104.dp,
                                             primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
                                             secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
@@ -1965,7 +2440,7 @@ fun ChatScreen(
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = "Write a message, or tap & hold the mic for a voice note.",
+                                text = stringResource(R.string.chat_empty_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkMuted,
                                 textAlign = TextAlign.Center,
@@ -1979,8 +2454,8 @@ fun ChatScreen(
                         is ChatTimelineItem.SilentReceiptGroup -> {
                             val firstMsg = timelineItem.messages.first()
                             val prev = session.messages.getOrNull(timelineItem.firstMessageIndex - 1)
-                            val currentDay = extractDayDividerLabel(firstMsg.timestampLabel)
-                            val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel) }
+                            val currentDay = extractDayDividerLabel(firstMsg.timestampLabel, todayDateLabel, yesterdayDateLabel)
+                            val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
                             val showDayDivider = currentDay != null && (prev == null || (prevDay != null && prevDay != currentDay))
 
                             val resolvedEntries = remember(
@@ -2073,8 +2548,8 @@ fun ChatScreen(
                             val index = timelineItem.messageIndex
                             val msg = timelineItem.message
                             val prev = session.messages.getOrNull(index - 1)
-                            val currentDay = extractDayDividerLabel(msg.timestampLabel)
-                            val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel) }
+                            val currentDay = extractDayDividerLabel(msg.timestampLabel, todayDateLabel, yesterdayDateLabel)
+                            val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
                             val showDayDivider = currentDay != null && (prev == null || (prevDay != null && prevDay != currentDay))
 
                             val currentSpeakerKey = msg.senderId.ifBlank { msg.senderName.ifBlank { session.agentProfileId } }
@@ -2132,6 +2607,7 @@ fun ChatScreen(
                                     isGroupChat = session.kind == HomeItemKind.GROUP,
                                     speakerName = speaker.name,
                                     speakerColor = speaker.color,
+                                    speakerVisorColor = speaker.visorColor,
                                     speakerShape = speaker.shape,
                                     speakerAvatarDataUrl = speaker.avatarDataUrl,
                                     speakerAnimationSeed = speaker.seed,
@@ -2141,9 +2617,52 @@ fun ChatScreen(
                                     onSeekVoiceNote = onSeekVoiceNote,
                                     onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
                                     isActionMenuOpen = isMsgSpotlighted,
+                                    isOutboxMenuOpen = activeOutboxMenuMessageId == msg.id,
                                     isSpotlighted = isMsgSpotlighted,
                                     isDimmed = isMsgDimmed,
                                     isJumpHighlighted = highlightedMessageId == msg.id,
+                                    onSpeakerHeaderClick = if (session.kind == HomeItemKind.GROUP) {
+                                        {
+                                            val matchedMember = session.groupMembers.firstOrNull {
+                                                it.agentId.equals(msg.senderId, ignoreCase = true) ||
+                                                    it.displayName.equals(speaker.name, ignoreCase = true)
+                                            }
+                                            if (matchedMember != null) {
+                                                MintHaptics.tap(view)
+                                                insertMention(matchedMember)
+                                            } else if (speaker.seed.isNotBlank()) {
+                                                MintHaptics.tap(view)
+                                                insertMentionHandle(speaker.seed)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onOpenOutboxMenu = {
+                                        MintHaptics.tap(view)
+                                        activeOutboxMenuMessageId = msg.id
+                                    },
+                                    onDismissOutboxMenu = {
+                                        if (activeOutboxMenuMessageId == msg.id) {
+                                            activeOutboxMenuMessageId = null
+                                        }
+                                    },
+                                    onRetryOutbox = {
+                                        activeOutboxMenuMessageId = null
+                                        onRetryOutbox(msg.id)
+                                    },
+                                    onEditOutbox = {
+                                        activeOutboxMenuMessageId = null
+                                        val recovered = onEditOutbox(msg.id)
+                                        if (recovered.isNotBlank()) {
+                                            draftField = TextFieldValue(recovered, TextRange(recovered.length))
+                                            onDraftChanged(recovered)
+                                        }
+                                    },
+                                    onCancelOutbox = {
+                                        activeOutboxMenuMessageId = null
+                                        onCancelOutbox(msg.id)
+                                    },
                                     onJumpToQuotedText = { quotedSnippet ->
                                         val targetIdx = findQuotedMessageIndex(
                                             messages = session.messages,
@@ -2250,6 +2769,7 @@ fun ChatScreen(
                                     mood = BuddyMood.THINKING,
                                     size = 24.dp,
                                     accentColor = agentAccent,
+                                    visorColor = activeAgentVisor,
                                     avatarDataUrl = activeAgent?.avatarDataUrl,
                                     buddyShape = activeAgentShape,
                                     animationSeed = activeAgent?.id ?: session.agentProfileId,
@@ -2262,7 +2782,9 @@ fun ChatScreen(
                                 )
                             }
                             C1ThinkingInline(
-                                label = session.activeToolLabel?.let { "Using $it…" } ?: "Thinking…",
+                                label = session.activeToolLabel?.let {
+                                    stringResource(R.string.chat_status_using_tool, it)
+                                } ?: stringResource(R.string.chat_status_thinking),
                             )
                         }
                     }
@@ -2283,6 +2805,7 @@ fun ChatScreen(
                                 agentName = approvalAgentName,
                                 agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF60A5FA),
                                 agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
+                                agentAvatarDataUrl = approvalAgent?.avatarDataUrl,
                                 animationSeed = approvalAgent?.id ?: session.agentProfileId,
                                 onChoose = { choice ->
                                     if (choice == ApprovalChoice.DENY) {
@@ -2305,6 +2828,7 @@ fun ChatScreen(
                                 agentName = session.title,
                                 agentAccent = agentAccent,
                                 agentShape = activeAgentShape,
+                                agentAvatarDataUrl = activeAgent?.avatarDataUrl,
                                 animationSeed = activeAgent?.id ?: session.agentProfileId,
                                 onLockAnswer = { questionId, answer ->
                                     MintHaptics.tap(view)
@@ -2325,7 +2849,7 @@ fun ChatScreen(
             EdgeFadeOverlay(
                 color = colors.bg,
                 fromBottom = true,
-                height = 24.dp,
+                height = 52.dp,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
@@ -2375,11 +2899,11 @@ fun ChatScreen(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = if (colors.isDark) DoomieBlue else Color(0xFF2563EB),
+                            tint = colors.accent,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "Copied",
+                            text = stringResource(R.string.action_copied),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
                         )
@@ -2405,7 +2929,7 @@ fun ChatScreen(
                 val jumpInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
-                        .height(40.dp)
+                        .defaultMinSize(minWidth = MintTouch.chip, minHeight = MintTouch.chip)
                         .tactilePress(jumpInteraction, 0.92f)
                         .clip(CircleShape)
                         .background(colors.surfaceElevated)
@@ -2436,7 +2960,7 @@ fun ChatScreen(
                     }
                     Icon(
                         imageVector = Icons.Rounded.ArrowDownward,
-                        contentDescription = "Jump to latest",
+                        contentDescription = stringResource(R.string.chat_jump_to_latest),
                         tint = colors.ink,
                         modifier = Modifier.size(18.dp),
                     )
@@ -2470,15 +2994,25 @@ fun ChatScreen(
         }
     }
 
-    // Full-screen pinch-to-zoom Image Viewer overlay with smooth enter/exit
+    // Full-screen pinch-to-zoom Image Viewer overlay with horizontal swipe, Save & Share
+    val sessionImageSources = remember(session.messages) {
+        collectSessionImageSources(session.messages)
+    }
     AnimatedVisibility(
         visible = fullscreenImageModel != null,
         enter = fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.95f),
         exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.96f),
     ) {
         renderedFullscreenImageModel?.let { imageModel ->
+            val viewerImages = remember(sessionImageSources, imageModel) {
+                if (imageModel in sessionImageSources) sessionImageSources else listOf(imageModel)
+            }
+            val startIndex = remember(viewerImages, imageModel) {
+                viewerImages.indexOf(imageModel).coerceAtLeast(0)
+            }
             FullscreenImageViewer(
-                modelSource = imageModel,
+                imageModels = viewerImages,
+                initialPage = startIndex,
                 onDismiss = { fullscreenImageModel = null },
             )
         }
@@ -2516,10 +3050,11 @@ fun ChatScreen(
                 details = profileDetails,
                 isSaving = isSavingProfile,
                 showTechnicalTags = showAgentTechnicalTags,
+                saveCounter = profileSaveCounter,
                 onDismiss = { showProfileSheet = false },
                 onLoadDetails = { onLoadProfileDetails(targetAgent.id) },
-                onSaveProfile = { displayName, accentHex, description, soul, buddyShape ->
-                    onUpdateAgentProfile(targetAgent.id, displayName, accentHex, description, soul, buddyShape)
+                onSaveProfile = { displayName, accentHex, description, soul, buddyShape, visorHex ->
+                    onUpdateAgentProfile(targetAgent.id, displayName, accentHex, description, soul, buddyShape, visorHex)
                 },
                 onUploadAvatar = { dataUrl ->
                     onUploadAgentAvatar(targetAgent.id, dataUrl)
@@ -2531,6 +3066,69 @@ fun ChatScreen(
         }
     }
     } // end outer Box
+
+    if (showNewSessionConfirm) {
+        AlertDialog(
+            onDismissRequest = { showNewSessionConfirm = false },
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.ink,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = stringResource(R.string.chat_discard_active_confirm_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.chat_discard_active_confirm_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showNewSessionConfirm = false
+                        draftField = TextFieldValue("")
+                        onDraftChanged("")
+                        quotedMessage = null
+                        trackedMentions.clear()
+                        onNewSession()
+                    },
+                    modifier = Modifier
+                        .tintaMinTouchTarget(MintTouch.chip)
+                        .testTag("new_chat_confirm_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.chat_discard_confirm_cta),
+                        color = colors.danger,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showNewSessionConfirm = false
+                    },
+                    modifier = Modifier
+                        .tintaMinTouchTarget(MintTouch.chip)
+                        .testTag("new_chat_cancel_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        color = colors.ink,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+            modifier = Modifier.testTag("new_chat_confirm_dialog"),
+        )
+    }
 
     // Sudo / Secret modal bottom sheet
     session.pendingSensitivePrompt?.let { sensitivePrompt ->
@@ -2563,13 +3161,13 @@ fun ChatScreen(
                     .padding(bottom = 24.dp),
             ) {
                 Text(
-                    text = "${session.title} · Conversations",
+                    text = stringResource(R.string.chat_sessions_title, session.title),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Switch between the main Bot Chat and past threads from Telegram, routines, or Desktop.",
+                    text = stringResource(R.string.chat_sessions_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkMuted,
                 )
@@ -2590,7 +3188,7 @@ fun ChatScreen(
                     }
                 } else if (agentSessions.isEmpty()) {
                     Text(
-                        text = "No saved sessions yet.",
+                        text = stringResource(R.string.chat_sessions_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkMuted,
                         modifier = Modifier.padding(vertical = 20.dp),
@@ -2605,9 +3203,9 @@ fun ChatScreen(
                         agentSessions.forEach { summary ->
                             val isSelected = session.id == summary.resolvedId || session.id == summary.id
                             val sourceBadge = when {
-                                summary.isCanonical -> "Main · Briefs & Routines"
+                                summary.isCanonical -> stringResource(R.string.chat_sessions_main_label)
                                 summary.source.isNotBlank() -> summary.source.replaceFirstChar { it.uppercase() }
-                                else -> "Chat"
+                                else -> stringResource(R.string.chat_sessions_chat_badge)
                             }
                             Surface(
                                 shape = RoundedCornerShape(MintShapes.md),
@@ -2662,21 +3260,26 @@ fun ChatScreen(
                                         )
                                         if (summary.messageCount > 0) {
                                             Text(
-                                                text = "· ${summary.messageCount} msgs",
+                                                text = stringResource(R.string.chat_sessions_msg_count, summary.messageCount),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.inkMuted,
                                             )
                                         }
                                     }
                                     if (summary.preview.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = summary.preview,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkSecondary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        val cleanSessionPreview = remember(summary.preview) {
+                                            dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(summary.preview)
+                                        }
+                                        if (cleanSessionPreview.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = cleanSessionPreview,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.inkSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2703,6 +3306,7 @@ private fun ManageGroupFullScreen(
     onRetryGroup: () -> Unit,
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
     val view = LocalView.current
     var renameDraft by remember(session.id, session.title) { mutableStateOf(session.title) }
     val selectedMemberIds = remember(session.id, session.groupMembers) {
@@ -2740,16 +3344,16 @@ private fun ManageGroupFullScreen(
                             MintHaptics.tap(view)
                             onBack()
                         },
-                        modifier = Modifier.size(MintTouch.icon),
+                        modifier = Modifier.tintaMinTouchTarget(MintTouch.icon),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.cd_back),
                             tint = colors.ink,
                         )
                     }
                     Text(
-                        text = "Manage group",
+                        text = stringResource(R.string.group_manage_title),
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.ink,
                         modifier = Modifier
@@ -2758,7 +3362,7 @@ private fun ManageGroupFullScreen(
                     )
                     if (hasNameChange || hasMembersChange) {
                         Text(
-                            text = "Save",
+                            text = stringResource(R.string.action_save),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.accent,
                             modifier = Modifier
@@ -2802,6 +3406,8 @@ private fun ManageGroupFullScreen(
                 GroupDuoBuddy(
                     primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF60A5FA),
                     secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
+                    primaryVisorColor = Color(firstAgent?.visorHex ?: firstMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
+                    secondaryVisorColor = Color(secondAgent?.visorHex ?: secondMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
                     size = 64.dp,
                     primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
                     secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
@@ -2811,7 +3417,7 @@ private fun ManageGroupFullScreen(
                 OutlinedTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
-                    label = { Text("Group name", color = colors.inkMuted) },
+                    label = { Text(stringResource(R.string.group_name_label), color = colors.inkMuted) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(MintShapes.md),
@@ -2831,7 +3437,7 @@ private fun ManageGroupFullScreen(
             if (allAgents.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Members",
+                        text = stringResource(R.string.group_members_label),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkSecondary,
                     )
@@ -2870,6 +3476,7 @@ private fun ManageGroupFullScreen(
                                     mood = ag.mood,
                                     size = 30.dp,
                                     accentColor = Color(ag.accentHex),
+                                    visorColor = Color(ag.visorHex),
                                     avatarDataUrl = ag.avatarDataUrl,
                                     buddyShape = ag.buddyShape,
                                     animationSeed = ag.id,
@@ -2892,7 +3499,7 @@ private fun ManageGroupFullScreen(
                                     if (picked) {
                                         Icon(
                                             imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Selected",
+                                            contentDescription = stringResource(R.string.group_member_selected),
                                             tint = colors.onPrimary,
                                             modifier = Modifier.size(13.dp),
                                         )
@@ -2904,9 +3511,21 @@ private fun ManageGroupFullScreen(
                 }
             }
 
+            val isWorking = session.isStreaming || session.groupMembers.any {
+                it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
+            }
+            val canContinue = !session.pausedDiscussionEventId.isNullOrBlank()
+            val canRetry = session.pendingGroupRetries.isNotEmpty()
+            val firstRetry = session.pendingGroupRetries.firstOrNull()
+            val retryMemberName = firstRetry?.let { retry ->
+                session.groupMembers.firstOrNull { it.agentId == retry.memberId }?.displayName
+                    ?: allAgents.firstOrNull { it.id == retry.memberId }?.displayName
+                    ?: retry.memberId
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Turn controls",
+                    text = stringResource(R.string.group_turn_controls),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.inkSecondary,
                 )
@@ -2920,16 +3539,20 @@ private fun ManageGroupFullScreen(
                             onStopGroup()
                             onBack()
                         },
+                        enabled = isWorking,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .height(46.dp)
+                            .testTag("manage_group_stop_button"),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.surface,
                             contentColor = colors.ink,
+                            disabledContainerColor = colors.surface.copy(alpha = 0.5f),
+                            disabledContentColor = colors.inkDim,
                         ),
                     ) {
-                        Text("Stop", style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.group_turn_stop), style = MaterialTheme.typography.labelMedium)
                     }
                     Button(
                         onClick = {
@@ -2937,16 +3560,20 @@ private fun ManageGroupFullScreen(
                             onContinueGroup()
                             onBack()
                         },
+                        enabled = canContinue,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .height(46.dp)
+                            .testTag("manage_group_continue_button"),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.surface,
-                            contentColor = colors.ink,
+                            containerColor = if (canContinue) colors.primary else colors.surface,
+                            contentColor = if (canContinue) colors.onPrimary else colors.ink,
+                            disabledContainerColor = colors.surface.copy(alpha = 0.5f),
+                            disabledContentColor = colors.inkDim,
                         ),
                     ) {
-                        Text("Continue", style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.group_turn_continue), style = MaterialTheme.typography.labelMedium)
                     }
                     Button(
                         onClick = {
@@ -2954,17 +3581,154 @@ private fun ManageGroupFullScreen(
                             onRetryGroup()
                             onBack()
                         },
+                        enabled = canRetry,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .height(46.dp)
+                            .testTag("manage_group_retry_button"),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.surface,
-                            contentColor = colors.ink,
+                            containerColor = if (canRetry) colors.amberSurface else colors.surface,
+                            contentColor = if (canRetry) colors.amber else colors.ink,
+                            disabledContainerColor = colors.surface.copy(alpha = 0.5f),
+                            disabledContentColor = colors.inkDim,
                         ),
                     ) {
-                        Text("Retry", style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.group_turn_retry), style = MaterialTheme.typography.labelMedium)
                     }
+                }
+                if (canContinue) {
+                    Text(
+                        text = stringResource(R.string.group_discussion_round_limit),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.amber,
+                    )
+                }
+                if (canRetry) {
+                    val retryDetail = session.groupLastError?.takeIf { it.isNotBlank() }
+                        ?: retryMemberName?.let { stringResource(R.string.group_task_stalled_member, it) }
+                        ?: stringResource(R.string.group_task_stalled)
+                    Text(
+                        text = retryDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.danger,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupTurnStatusBar(
+    isWorking: Boolean,
+    isPaused: Boolean,
+    hasRetries: Boolean,
+    errorText: String?,
+    retryMemberName: String?,
+    onStop: () -> Unit,
+    onContinue: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val statusLabel = when {
+        hasRetries -> errorText?.takeIf { it.isNotBlank() }
+            ?: retryMemberName?.let { stringResource(R.string.group_task_stalled_member_parens, it) }
+            ?: stringResource(R.string.group_task_stalled)
+        isPaused -> stringResource(R.string.group_discussion_round_limit)
+        else -> stringResource(R.string.chat_status_thinking)
+    }
+    val tint = when {
+        hasRetries -> colors.danger
+        isPaused -> colors.amber
+        else -> colors.inkSecondary
+    }
+    val barBg = when {
+        isPaused -> colors.amberSurface
+        else -> colors.surface
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(barBg)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("group_turn_status_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = tint,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (isPaused) {
+            Surface(
+                shape = CircleShape,
+                color = colors.primary,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = MintTouch.chip)
+                    .clip(CircleShape)
+                    .clickable(onClick = onContinue)
+                    .testTag("group_status_continue_button"),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.group_turn_continue),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onPrimary,
+                    )
+                }
+            }
+        }
+        if (hasRetries) {
+            Surface(
+                shape = CircleShape,
+                color = colors.surfaceElevated,
+                border = BorderStroke(0.75.dp, colors.danger.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = MintTouch.chip)
+                    .clip(CircleShape)
+                    .clickable(onClick = onRetry)
+                    .testTag("group_status_retry_button"),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.group_turn_retry),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.danger,
+                    )
+                }
+            }
+        }
+        if (isWorking) {
+            Surface(
+                shape = CircleShape,
+                color = colors.surfaceElevated,
+                border = BorderStroke(0.75.dp, colors.hairlineStrong),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = MintTouch.chip)
+                    .clip(CircleShape)
+                    .clickable(onClick = onStop)
+                    .testTag("group_status_stop_button"),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.group_turn_stop),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                    )
                 }
             }
         }
@@ -3078,7 +3842,7 @@ private fun C1ThinkingInline(
     var labelWidthPx by remember(label) { mutableFloatStateOf(0f) }
 
     val isUsingTool = label.startsWith("Using ", ignoreCase = true)
-    val accentDot = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
+    val accentDot = colors.accent
     Row(
         modifier = modifier.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -3153,12 +3917,12 @@ private fun GroupRosterChip(
         shape = CircleShape,
         color = colors.surface,
         modifier = Modifier
-            .height(34.dp)
+            .defaultMinSize(minHeight = MintTouch.chip)
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(start = 6.dp, end = 11.dp),
+            modifier = Modifier.padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -3227,11 +3991,11 @@ private fun StagedAttachmentChip(
         )
         IconButton(
             onClick = onRemove,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.tintaMinTouchTarget(MintTouch.icon),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
-                contentDescription = "Remove ${attachment.name}",
+                contentDescription = stringResource(R.string.cd_remove_attachment, attachment.name),
                 tint = colors.inkMuted,
                 modifier = Modifier.size(15.dp),
             )
@@ -3286,6 +4050,7 @@ private fun ChatMessageRow(
     isGroupChat: Boolean,
     speakerName: String,
     speakerColor: Color,
+    speakerVisorColor: Color = Color(dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX),
     speakerShape: BuddyShape = BuddyShape.CLASSIC,
     speakerAvatarDataUrl: String? = null,
     speakerAnimationSeed: String = "",
@@ -3295,9 +4060,16 @@ private fun ChatMessageRow(
     onSeekVoiceNote: (messageId: String, audioPath: String, fraction: Float) -> Unit = { _, _, _ -> },
     onCycleVoiceNoteSpeed: () -> Unit = {},
     isActionMenuOpen: Boolean = false,
+    isOutboxMenuOpen: Boolean = false,
     isSpotlighted: Boolean = false,
     isDimmed: Boolean = false,
     isJumpHighlighted: Boolean = false,
+    onSpeakerHeaderClick: (() -> Unit)? = null,
+    onOpenOutboxMenu: () -> Unit = {},
+    onDismissOutboxMenu: () -> Unit = {},
+    onRetryOutbox: () -> Unit = {},
+    onEditOutbox: () -> Unit = {},
+    onCancelOutbox: () -> Unit = {},
     onJumpToQuotedText: (String) -> Unit = {},
     onOpenActionMenu: () -> Unit = {},
     onDismissActionMenu: () -> Unit = {},
@@ -3309,14 +4081,25 @@ private fun ChatMessageRow(
     onImageClick: (String) -> Unit = {},
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
     val swipeScope = rememberCoroutineScope()
     val copyableText = message.voiceNote?.transcript?.takeIf { it.isNotBlank() } ?: message.text
-    val hasCopyableContent = !message.isStreaming && copyableText.isNotBlank()
+    val hasCopyableContent = message.author != MessageAuthor.SYSTEM && !message.isStreaming && copyableText.isNotBlank()
     val latestOnOpenActionMenu by rememberUpdatedState(onOpenActionMenu)
     val detectedLink = remember(copyableText) { extractPrimaryLink(copyableText) }
     var pressPositionPx by remember(message.id) { mutableStateOf(Offset.Zero) }
+    val exactTimeLabel = remember(message.timestampLabel) { formatExactTimeHHmm(message.timestampLabel) }
+    val copyActionLabel = stringResource(R.string.action_copy)
+    val quoteActionLabel = stringResource(R.string.action_quote)
+    val selectActionLabel = stringResource(R.string.action_select)
+    val shareActionLabel = stringResource(R.string.action_share)
+    val userBubbleLinkColor = if (colors.userBubble.luminance() < 0.2f && colors.accent.luminance() < 0.25f) {
+        DoomieBlue
+    } else {
+        colors.accent
+    }
     val rowAlpha by animateFloatAsState(
         targetValue = if (isDimmed) 0.34f else 1f,
         animationSpec = tween(170),
@@ -3407,11 +4190,33 @@ private fun ChatMessageRow(
                     else -> Modifier
                 },
             )
-            .then(swipeModifier),
+            .then(swipeModifier)
+            .semantics {
+                if (hasCopyableContent) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(copyActionLabel) {
+                            onCopyMessage()
+                            true
+                        },
+                        CustomAccessibilityAction(quoteActionLabel) {
+                            onQuoteMessage()
+                            true
+                        },
+                        CustomAccessibilityAction(selectActionLabel) {
+                            onSelectMessage()
+                            true
+                        },
+                        CustomAccessibilityAction(shareActionLabel) {
+                            onShareMessage()
+                            true
+                        },
+                    )
+                }
+            },
     ) {
         // Subtle reply arrow revealed on left rail while swiping right to quote
         if (swipeProgress > 0.04f) {
-            val replyAccent = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
+            val replyAccent = colors.accent
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
@@ -3429,7 +4234,7 @@ private fun ChatMessageRow(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Reply,
-                    contentDescription = "Quote message",
+                    contentDescription = stringResource(R.string.cd_quote),
                     tint = if (swipeProgress >= 0.99f) replyAccent else colors.inkSecondary,
                     modifier = Modifier.size(16.dp),
                 )
@@ -3441,12 +4246,137 @@ private fun ChatMessageRow(
                 .fillMaxWidth()
                 .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) },
         ) {
-    if (message.author == MessageAuthor.USER) {
+    if (message.author == MessageAuthor.SYSTEM) {
+        val showSystemAvatar = message.senderId.isNotBlank() &&
+            !message.senderId.equals("system", ignoreCase = true) &&
+            !message.senderId.equals("user", ignoreCase = true)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+                .testTag("chat_message_${message.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(0.75.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, colors.hairline),
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 264.dp)
+                    .testTag("system_message_${message.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (showSystemAvatar) {
+                    AgentAvatar(
+                        mood = BuddyMood.IDLE,
+                        size = 18.dp,
+                        accentColor = speakerColor,
+                        visorColor = speakerVisorColor,
+                        avatarDataUrl = speakerAvatarDataUrl,
+                        buddyShape = speakerShape,
+                        animationSeed = speakerAnimationSeed,
+                        showDisc = false,
+                    )
+                }
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(0.75.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(colors.hairline, Color.Transparent),
+                        ),
+                    ),
+            )
+        }
+    } else if (message.author == MessageAuthor.USER) {
+        val effectiveOutboxStatus = message.outboxStatus ?: if (message.isPendingSend) OutboxStatus.PENDING else null
+        val hasOutboxIndicator = effectiveOutboxStatus == OutboxStatus.PENDING || effectiveOutboxStatus == OutboxStatus.FAILED
+        val isOutboxFailed = effectiveOutboxStatus == OutboxStatus.FAILED
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
-            Box {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+            if (hasOutboxIndicator) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(MintTouch.chip)
+                            .clip(CircleShape)
+                            .clickable(
+                                onClickLabel = stringResource(
+                                    if (isOutboxFailed) R.string.outbox_failed else R.string.outbox_queued,
+                                ),
+                                onClick = onOpenOutboxMenu,
+                            )
+                            .testTag("outbox_status_${message.id}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isOutboxFailed) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.danger),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PriorityHigh,
+                                    contentDescription = stringResource(R.string.outbox_failed),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = stringResource(R.string.outbox_queued),
+                                tint = colors.inkDim,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                    OutboxActionsPopover(
+                        expanded = isOutboxMenuOpen,
+                        isFailed = isOutboxFailed,
+                        onDismiss = onDismissOutboxMenu,
+                        onRetry = onRetryOutbox,
+                        onEdit = onEditOutbox,
+                        onCancel = onCancelOutbox,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    alpha = if (effectiveOutboxStatus == OutboxStatus.PENDING) 0.78f else 1f
+                },
+            ) {
                 var bubbleCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
                 var quotePillCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
                 fun openBubbleActionMenuFromChild(childCoords: LayoutCoordinates?, childOffset: Offset) {
@@ -3494,7 +4424,7 @@ private fun ChatMessageRow(
                 ) {
                     if (message.isSteer) {
                         Text(
-                            text = "Steer",
+                            text = stringResource(R.string.chat_steer_button),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onUserBubble.copy(alpha = 0.72f),
                         )
@@ -3529,7 +4459,7 @@ private fun ChatMessageRow(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(colors.onUserBubble.copy(alpha = 0.08f))
                                     .onGloballyPositioned { quotePillCoords = it }
-                                    .clickable(onClickLabel = "Jump to quoted message") {
+                                    .clickable(onClickLabel = stringResource(R.string.chat_jump_to_quoted)) {
                                         onJumpToQuotedText(parsedQuote.first)
                                     }
                                     .padding(start = 8.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
@@ -3555,12 +4485,14 @@ private fun ChatMessageRow(
                             }
                             if (parsedQuote.second.isNotBlank()) {
                                 val mentionAccents = LocalMentionAccents.current
-                                val styledReply = remember(parsedQuote.second, mentionAccents, colors.accent, colors.isDark) {
+                                val styledReply = remember(parsedQuote.second, mentionAccents, colors.accent, colors.isDark, userBubbleLinkColor) {
                                     buildMentionAnnotatedString(
                                         text = parsedQuote.second,
                                         mentionAccents = mentionAccents,
                                         defaultAccent = colors.accent,
                                         isDark = colors.isDark,
+                                        autoLinkUrls = true,
+                                        linkColor = userBubbleLinkColor,
                                     )
                                 }
                                 Text(
@@ -3571,12 +4503,14 @@ private fun ChatMessageRow(
                             }
                         } else {
                             val mentionAccents = LocalMentionAccents.current
-                            val styledMsg = remember(message.text, mentionAccents, colors.accent, colors.isDark) {
+                            val styledMsg = remember(message.text, mentionAccents, colors.accent, colors.isDark, userBubbleLinkColor) {
                                 buildMentionAnnotatedString(
                                     text = message.text,
                                     mentionAccents = mentionAccents,
                                     defaultAccent = colors.accent,
                                     isDark = colors.isDark,
+                                    autoLinkUrls = true,
+                                    linkColor = userBubbleLinkColor,
                                 )
                             }
                             Text(
@@ -3585,13 +4519,6 @@ private fun ChatMessageRow(
                                 color = colors.onUserBubble,
                             )
                         }
-                    }
-                    if (message.isPendingSend) {
-                        Text(
-                            text = "Waiting for connection…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onUserBubble.copy(alpha = 0.65f),
-                        )
                     }
                 }
 
@@ -3606,6 +4533,17 @@ private fun ChatMessageRow(
                     onQuote = onQuoteMessage,
                     onShare = onShareMessage,
                 )
+            }
+            }
+
+            if (!hasOutboxIndicator && exactTimeLabel.isNotBlank()) {
+                Text(
+                    text = exactTimeLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = colors.inkDim,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
             }
         }
     } else {
@@ -3628,11 +4566,19 @@ private fun ChatMessageRow(
             ) {
                 if (showTurnHeader) {
                     Row(
-                        modifier = if (isGroupChat) {
-                            Modifier.testTag("group_turn_header")
-                        } else {
-                            Modifier
-                        },
+                        modifier = Modifier
+                            .then(if (isGroupChat) Modifier.testTag("group_turn_header") else Modifier)
+                            .then(
+                                if (onSpeakerHeaderClick != null) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(MintShapes.sm))
+                                        .defaultMinSize(minHeight = MintTouch.chip)
+                                        .clickable(onClick = onSpeakerHeaderClick)
+                                        .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -3640,6 +4586,7 @@ private fun ChatMessageRow(
                             mood = if (message.isStreaming) BuddyMood.SPEAKING else BuddyMood.IDLE,
                             size = 24.dp,
                             accentColor = speakerColor,
+                            visorColor = speakerVisorColor,
                             avatarDataUrl = speakerAvatarDataUrl,
                             buddyShape = speakerShape,
                             animationSeed = speakerAnimationSeed,
@@ -3689,7 +4636,8 @@ private fun ChatMessageRow(
 
                 if (message.isStreaming && message.text.isBlank() && !hasTools && !hasThinking) {
                     // C1 Before first token: clean inline dots + shimmering text directly on canvas
-                    val liveLabel = activeToolLabel?.let { "Using $it…" } ?: "Thinking…"
+                    val liveLabel = activeToolLabel?.let { stringResource(R.string.chat_status_using_tool, it) }
+                        ?: stringResource(R.string.chat_status_thinking)
                     C1ThinkingInline(label = liveLabel)
                 } else if (hasThinking || hasTools) {
                     // C1 Quiet 1-line tool & reasoning summary expanding 1 single flat level (thin left rail)
@@ -3699,6 +4647,7 @@ private fun ChatMessageRow(
                         toolSteps = message.toolSteps,
                         isActive = isActivelyWorking,
                         activeToolLabel = activeToolLabel,
+                        onImageClick = onImageClick,
                     )
                 }
 
@@ -3716,6 +4665,35 @@ private fun ChatMessageRow(
                         textColor = colors.ink,
                         onImageClick = onImageClick,
                     )
+                }
+
+                if (!message.isStreaming) {
+                    val usageText = remember(message.usage, context) {
+                        message.usage?.let { formatMessageUsageCaption(context, it) }
+                    }
+                    if (exactTimeLabel.isNotBlank() || !usageText.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (exactTimeLabel.isNotBlank()) {
+                                Text(
+                                    text = exactTimeLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = colors.inkDim,
+                                )
+                            }
+                            if (!usageText.isNullOrBlank()) {
+                                Text(
+                                    text = usageText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier.testTag("message_usage_${message.id}"),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -3767,7 +4745,7 @@ private fun EditorialMessagePopover(
     if (!expanded) return
     val colors = Tinta.colors
     val density = LocalDensity.current
-    val linkTint = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
+    val linkTint = colors.accent
     val marginPx = with(density) { 12.dp.roundToPx() }
     val gapPx = with(density) { 10.dp.roundToPx() }
     val fingerGapPx = with(density) { 24.dp.roundToPx() }
@@ -3852,32 +4830,87 @@ private fun EditorialMessagePopover(
                     )
                 }
                 EditorialPopoverRow(
-                    label = "Copy",
+                    label = stringResource(R.string.action_copy),
                     icon = Icons.Rounded.ContentCopy,
                     tint = colors.ink,
                     testTag = "popover_copy",
                     onClick = onCopy,
                 )
                 EditorialPopoverRow(
-                    label = "Select",
+                    label = stringResource(R.string.action_select),
                     icon = Icons.Rounded.TextFields,
                     tint = colors.ink,
                     testTag = "popover_select",
                     onClick = onSelect,
                 )
                 EditorialPopoverRow(
-                    label = "Quote",
+                    label = stringResource(R.string.action_quote),
                     icon = Icons.AutoMirrored.Rounded.Reply,
                     tint = colors.ink,
                     testTag = "popover_quote",
                     onClick = onQuote,
                 )
                 EditorialPopoverRow(
-                    label = "Share",
+                    label = stringResource(R.string.action_share),
                     icon = Icons.Rounded.Share,
                     tint = colors.ink,
                     testTag = "popover_share",
                     onClick = onShare,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutboxActionsPopover(
+    expanded: Boolean,
+    isFailed: Boolean,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onEdit: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    if (!expanded) return
+    val colors = Tinta.colors
+    Popup(
+        alignment = Alignment.TopEnd,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Surface(
+            color = colors.surfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.75.dp, colors.hairline),
+            shadowElevation = 8.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .widthIn(min = 188.dp, max = 232.dp)
+                .testTag("outbox_actions_popover"),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                EditorialPopoverRow(
+                    label = stringResource(R.string.outbox_action_retry),
+                    icon = Icons.Rounded.Refresh,
+                    tint = colors.ink,
+                    testTag = "outbox_retry_button",
+                    onClick = onRetry,
+                )
+                EditorialPopoverRow(
+                    label = stringResource(R.string.outbox_action_edit),
+                    icon = Icons.Rounded.Edit,
+                    tint = colors.ink,
+                    testTag = "outbox_edit_button",
+                    onClick = onEdit,
+                )
+                EditorialPopoverRow(
+                    label = stringResource(
+                        if (isFailed) R.string.outbox_action_delete else R.string.outbox_action_cancel,
+                    ),
+                    icon = Icons.Rounded.DeleteOutline,
+                    tint = colors.danger,
+                    testTag = "outbox_cancel_button",
+                    onClick = onCancel,
                 )
             }
         }
@@ -3897,6 +4930,7 @@ private fun EditorialPopoverRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = MintTouch.chip)
             .tactilePress(interaction, 0.97f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 10.dp)
@@ -3940,7 +4974,7 @@ private fun MessageSelectOverlay(
 ) {
     val colors = Tinta.colors
     val density = LocalDensity.current
-    val accentSky = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
+    val accentSky = colors.accent
     val fullText = message.text
     var textFieldValue by remember(message.id, fullText) {
         mutableStateOf(TextFieldValue(fullText))
@@ -4002,13 +5036,14 @@ private fun MessageSelectOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Cancel",
+                    text = stringResource(R.string.action_cancel),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkMuted,
                     modifier = Modifier
+                        .defaultMinSize(minHeight = MintTouch.chip)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onDismiss)
-                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                        .padding(horizontal = 6.dp, vertical = 10.dp)
                         .testTag("select_cancel_button"),
                 )
 
@@ -4018,21 +5053,22 @@ private fun MessageSelectOverlay(
                 ) {
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = MintTouch.chip)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onCopyText(effectiveText) }
-                            .padding(horizontal = 6.dp, vertical = 8.dp)
+                            .padding(horizontal = 6.dp, vertical = 10.dp)
                             .testTag("select_copy_button"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy",
+                            contentDescription = stringResource(R.string.cd_copy),
                             tint = accentSky,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Copy",
+                            text = stringResource(R.string.action_copy),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = accentSky,
                         )
@@ -4040,21 +5076,22 @@ private fun MessageSelectOverlay(
 
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = MintTouch.chip)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onQuoteText(effectiveText) }
-                            .padding(horizontal = 6.dp, vertical = 8.dp)
+                            .padding(horizontal = 6.dp, vertical = 10.dp)
                             .testTag("select_quote_button"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Reply,
-                            contentDescription = "Quote",
+                            contentDescription = stringResource(R.string.cd_quote),
                             tint = colors.ink,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Quote",
+                            text = stringResource(R.string.action_quote),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
                         )
@@ -4211,12 +5248,12 @@ private fun MessageSelectOverlay(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy",
+                                        contentDescription = stringResource(R.string.cd_copy),
                                         tint = accentSky,
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "Copy",
+                                        text = stringResource(R.string.action_copy),
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         color = accentSky,
                                     )
@@ -4235,12 +5272,12 @@ private fun MessageSelectOverlay(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Reply,
-                                        contentDescription = "Quote",
+                                        contentDescription = stringResource(R.string.cd_quote),
                                         tint = colors.ink,
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "Quote",
+                                        text = stringResource(R.string.action_quote),
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.ink,
                                     )
@@ -4266,6 +5303,7 @@ private fun VoiceNoteBubbleContent(
     onLongPress: (LayoutCoordinates?, Offset) -> Unit = { _, _ -> },
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
     val view = LocalView.current
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnLongPress by rememberUpdatedState(onLongPress)
@@ -4303,7 +5341,7 @@ private fun VoiceNoteBubbleContent(
             val playInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(MintTouch.icon)
                     .tactilePress(playInteraction, 0.90f)
                     .clip(CircleShape)
                     .background(colors.onUserBubble)
@@ -4316,7 +5354,7 @@ private fun VoiceNoteBubbleContent(
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
+                    contentDescription = stringResource(if (isPlaying) R.string.chat_voice_pause else R.string.chat_voice_play),
                     tint = colors.userBubble,
                     modifier = Modifier.size(20.dp),
                 )
@@ -4413,13 +5451,16 @@ private fun VoiceNoteBubbleContent(
 
         if (voiceNote.isTranscribing) {
             Text(
-                text = "Transcribing…",
+                text = stringResource(R.string.chat_voice_transcribing),
                 style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
                 color = colors.onUserBubble.copy(alpha = 0.68f),
                 modifier = Modifier.padding(bottom = 2.dp),
             )
         } else if (!voiceNote.transcript.isNullOrBlank()) {
             var transcriptCoords by remember(messageId) { mutableStateOf<LayoutCoordinates?>(null) }
+            val toggleTranscriptLabel = stringResource(
+                if (showFullTranscript) R.string.chat_voice_collapse_transcript else R.string.chat_voice_expand_transcript,
+            )
             Text(
                 text = voiceNote.transcript!!,
                 style = MaterialTheme.typography.bodySmall.copy(
@@ -4444,7 +5485,7 @@ private fun VoiceNoteBubbleContent(
                         )
                     }
                     .semantics {
-                        onClick(label = if (showFullTranscript) "Collapse transcript" else "Expand transcript") {
+                        onClick(label = toggleTranscriptLabel) {
                             showFullTranscript = !showFullTranscript
                             true
                         }
@@ -4462,46 +5503,173 @@ private fun MessageAttachmentsView(
     onImageClick: (String) -> Unit = {},
     onUserBubble: Boolean = false,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     val colors = Tinta.colors
+    val bridge = LocalServerMediaBridge.current
+    val scope = rememberCoroutineScope()
     val chipBg = if (onUserBubble) colors.onUserBubble.copy(alpha = 0.12f) else colors.surface
     val chipInk = if (onUserBubble) colors.onUserBubble else colors.ink
     val chipIconTint = if (onUserBubble) colors.onUserBubble.copy(alpha = 0.78f) else colors.inkSecondary
+
+    val imageAttachments = remember(attachments) {
+        attachments.filter { it.isImage && !(it.previewUri ?: it.stagedServerPath).isNullOrBlank() }
+    }
+    val fileAttachments = remember(attachments) {
+        attachments.filter { !it.isImage || (it.previewUri ?: it.stagedServerPath).isNullOrBlank() }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        attachments.forEach { att ->
-            val modelSource = att.previewUri ?: att.stagedServerPath
-            if (att.isImage && !modelSource.isNullOrBlank()) {
-                AsyncImage(
-                    model = rememberCoilImageModel(modelSource),
-                    contentDescription = att.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(MintShapes.md))
-                        .clickable { onImageClick(modelSource) },
+        if (imageAttachments.size == 1) {
+            val att = imageAttachments[0]
+            val modelSource = (att.previewUri ?: att.stagedServerPath)!!
+            AsyncImage(
+                model = rememberCoilImageModel(modelSource),
+                contentDescription = att.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .clip(RoundedCornerShape(MintShapes.md))
+                    .clickable { onImageClick(modelSource) },
+            )
+        } else if (imageAttachments.size > 1) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("attachments_photo_grid"),
+            ) {
+                imageAttachments.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        rowItems.forEach { att ->
+                            val modelSource = (att.previewUri ?: att.stagedServerPath)!!
+                            AsyncImage(
+                                model = rememberCoilImageModel(modelSource),
+                                contentDescription = att.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(126.dp)
+                                    .clip(RoundedCornerShape(MintShapes.sm))
+                                    .clickable { onImageClick(modelSource) },
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        fileAttachments.forEach { att ->
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = MintTouch.chip)
+                    .clip(RoundedCornerShape(MintShapes.sm))
+                    .background(chipBg)
+                    .clickable {
+                        MintHaptics.tap(view)
+                        openAttachmentExternal(
+                            context = context,
+                            attachment = att,
+                            bridge = bridge,
+                            scope = scope,
+                        )
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = stringResource(R.string.media_open_file),
+                    tint = chipIconTint,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = att.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = chipInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private fun openAttachmentExternal(
+    context: Context,
+    attachment: ChatAttachment,
+    bridge: dev.hermes.android.ui.components.ServerMediaBridge?,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
+    val mime = attachment.mimeType.ifBlank { "*/*" }
+    val localPath = attachment.localFilePath?.takeIf { it.isNotBlank() }
+    val localFile = localPath?.let { File(it) }?.takeIf { it.isFile }
+    if (localFile != null) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                localFile,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, attachment.name))
+        }
+        return
+    }
+    val preview = attachment.previewUri?.takeIf { it.isNotBlank() }
+    if (preview != null) {
+        runCatching {
+            val parsed = Uri.parse(preview)
+            val targetUri = if (parsed.scheme == "file" && parsed.path != null) {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(parsed.path!!),
                 )
             } else {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(MintShapes.sm))
-                        .background(chipBg)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Description,
-                        contentDescription = null,
-                        tint = chipIconTint,
-                        modifier = Modifier.size(16.dp),
+                parsed
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(targetUri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, attachment.name))
+        }
+        return
+    }
+    val serverPath = attachment.stagedServerPath?.takeIf { it.isNotBlank() } ?: return
+    if (bridge != null) {
+        scope.launch {
+            bridge.fetchBytes(serverPath, false).onSuccess { (bytes, fetchedMime) ->
+                val sharedFile = withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+                    val safeName = attachment.name.ifBlank { "attachment.bin" }
+                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    File(dir, safeName).apply { writeBytes(bytes) }
+                }
+                runCatching {
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        sharedFile,
                     )
-                    Text(
-                        text = att.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = chipInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, fetchedMime.ifBlank { mime })
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(Intent.createChooser(intent, attachment.name))
                 }
             }
         }
@@ -4513,6 +5681,45 @@ private fun MessageAttachmentsView(
  * Shows 1 quiet summary line directly on canvas (`Used read_file, run_tests · 2.1 s ›`),
  * expanding 1 single flat level with a thin left rail listing tool name + duration + real preview only.
  */
+private sealed interface DisplayToolEntry {
+    data class Single(val step: ToolStep) : DisplayToolEntry
+    data class CoalescedReadFile(val steps: List<ToolStep>) : DisplayToolEntry
+}
+
+private fun coalesceToolSteps(steps: List<ToolStep>): List<DisplayToolEntry> {
+    if (steps.isEmpty()) return emptyList()
+    val result = mutableListOf<DisplayToolEntry>()
+    var i = 0
+    while (i < steps.size) {
+        val current = steps[i]
+        if (current.name.equals("read_file", ignoreCase = true) &&
+            current.inlineDiff.isNullOrBlank() &&
+            current.imagePath.isNullOrBlank()
+        ) {
+            val run = mutableListOf(current)
+            var j = i + 1
+            while (j < steps.size &&
+                steps[j].name.equals("read_file", ignoreCase = true) &&
+                steps[j].inlineDiff.isNullOrBlank() &&
+                steps[j].imagePath.isNullOrBlank()
+            ) {
+                run.add(steps[j])
+                j++
+            }
+            if (run.size > 1) {
+                result.add(DisplayToolEntry.CoalescedReadFile(run))
+            } else {
+                result.add(DisplayToolEntry.Single(current))
+            }
+            i = j
+        } else {
+            result.add(DisplayToolEntry.Single(current))
+            i++
+        }
+    }
+    return result
+}
+
 @Composable
 private fun C1QuietActivityRow(
     messageId: String,
@@ -4520,30 +5727,64 @@ private fun C1QuietActivityRow(
     toolSteps: List<ToolStep>,
     isActive: Boolean,
     activeToolLabel: String? = null,
+    onImageClick: (String) -> Unit = {},
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
+    val view = LocalView.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var expanded by rememberSaveable(messageId) { mutableStateOf(false) }
 
     val runningStep = toolSteps.lastOrNull { it.isRunning }
     val totalDuration = toolSteps.mapNotNull { it.durationSeconds }.sum()
+    val coalescedEntries = remember(toolSteps) { coalesceToolSteps(toolSteps) }
 
-    val summaryLabel = remember(toolSteps, thinkingText, isActive, activeToolLabel) {
+    val usingToolText = runningStep?.let { stringResource(R.string.chat_status_using_tool, it.name) }
+        ?: activeToolLabel?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.chat_status_using_tool, it) }
+    val thinkingTextLabel = stringResource(R.string.chat_status_thinking)
+    val thoughtLabel = stringResource(R.string.chat_status_thought)
+    val activityLabel = stringResource(R.string.chat_status_activity)
+
+    val summaryLabel = remember(
+        toolSteps,
+        coalescedEntries,
+        thinkingText,
+        isActive,
+        activeToolLabel,
+        usingToolText,
+        context,
+    ) {
         when {
-            runningStep != null -> "Using ${runningStep.name}…"
-            isActive && !activeToolLabel.isNullOrBlank() -> "Using $activeToolLabel…"
-            isActive -> "Thinking…"
+            runningStep != null -> usingToolText ?: context.getString(R.string.chat_status_using_tool, runningStep.name)
+            isActive && usingToolText != null -> usingToolText
+            isActive -> thinkingTextLabel
             toolSteps.isNotEmpty() -> {
-                val names = toolSteps.map { it.name }.distinct()
-                val shown = if (names.size <= 2) {
-                    names.joinToString(", ")
+                val displayNames = coalescedEntries.map { entry ->
+                    when (entry) {
+                        is DisplayToolEntry.CoalescedReadFile ->
+                            context.getString(R.string.chat_read_file_grouped, entry.steps.size)
+                        is DisplayToolEntry.Single -> entry.step.name
+                    }
+                }.distinct()
+                val shown = if (displayNames.size <= 2) {
+                    displayNames.joinToString(", ")
                 } else {
-                    "${names.take(2).joinToString(", ")} +${names.size - 2}"
+                    context.getString(
+                        R.string.chat_tools_more_suffix,
+                        displayNames.take(2).joinToString(", "),
+                        displayNames.size - 2,
+                    )
                 }
-                val dur = if (totalDuration > 0.05) String.format(" · %.1f s", totalDuration) else ""
-                "Used $shown$dur"
+                val dur = if (totalDuration > 0.05) {
+                    context.getString(R.string.chat_duration_suffix, totalDuration)
+                } else {
+                    ""
+                }
+                context.getString(R.string.chat_status_used_tools, "$shown$dur")
             }
-            !thinkingText.isNullOrBlank() -> "Thought"
-            else -> "Activity"
+            !thinkingText.isNullOrBlank() -> thoughtLabel
+            else -> activityLabel
         }
     }
 
@@ -4560,6 +5801,7 @@ private fun C1QuietActivityRow(
         if (isActive && !expanded) {
             Row(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = MintTouch.chip)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { expanded = !expanded }
                     .padding(vertical = 2.dp)
@@ -4572,7 +5814,7 @@ private fun C1QuietActivityRow(
                 }
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "Show details",
+                    contentDescription = stringResource(R.string.chat_show_details),
                     tint = colors.inkMuted,
                     modifier = Modifier
                         .size(16.dp)
@@ -4582,6 +5824,7 @@ private fun C1QuietActivityRow(
         } else {
             Row(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = MintTouch.chip)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { expanded = !expanded }
                     .padding(vertical = 3.dp)
@@ -4599,7 +5842,9 @@ private fun C1QuietActivityRow(
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = if (expanded) "Hide details" else "Show details",
+                    contentDescription = stringResource(
+                        if (expanded) R.string.chat_hide_details else R.string.chat_show_details,
+                    ),
                     tint = colors.inkMuted,
                     modifier = Modifier
                         .size(16.dp)
@@ -4635,53 +5880,231 @@ private fun C1QuietActivityRow(
                             color = colors.inkMuted,
                         )
                     }
-                    toolSteps.forEach { step ->
-                        val detail = step.summary.trim()
-                            .ifBlank { step.preview.trim() }
-                            .takeIf { it.isNotBlank() && !it.equals(step.name.trim(), ignoreCase = true) }
-                        val durationText = step.durationSeconds?.let { String.format("%.1f s", it) }
-                            ?: if (step.isRunning) "running" else ""
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = step.name,
-                                    style = HermesMonoStyle.copy(fontSize = 12.5.sp),
-                                    color = if (step.riskFlagged) colors.amber else colors.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (durationText.isNotBlank()) {
-                                    Text(
-                                        text = durationText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkMuted,
-                                    )
+                    coalescedEntries.forEachIndexed { entryIdx, entry ->
+                        when (entry) {
+                            is DisplayToolEntry.CoalescedReadFile -> {
+                                var readFilesExpanded by rememberSaveable(messageId, entryIdx) {
+                                    mutableStateOf(false)
                                 }
-                                if (step.riskFlagged) {
-                                    Text(
-                                        text = "Check output",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.amber,
-                                    )
+                                val totalReadDur = entry.steps.mapNotNull { it.durationSeconds }.sum()
+                                val durText = if (totalReadDur > 0.05) {
+                                    stringResource(R.string.chat_duration_seconds, totalReadDur)
+                                } else {
+                                    ""
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { readFilesExpanded = !readFilesExpanded }
+                                            .padding(vertical = 2.dp)
+                                            .testTag("coalesced_read_file_$entryIdx"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.chat_read_file_grouped, entry.steps.size),
+                                            style = HermesMonoStyle.copy(fontSize = 12.5.sp),
+                                            color = colors.inkSecondary,
+                                        )
+                                        if (durText.isNotBlank()) {
+                                            Text(
+                                                text = durText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.weight(1f))
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandMore,
+                                            contentDescription = stringResource(
+                                                if (readFilesExpanded) R.string.chat_hide_details else R.string.chat_show_details,
+                                            ),
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .graphicsLayer { rotationZ = if (readFilesExpanded) 180f else 0f },
+                                        )
+                                    }
+                                    if (readFilesExpanded) {
+                                        entry.steps.forEach { readStep ->
+                                            val fileLabel = readStep.summary.trim()
+                                                .ifBlank { readStep.preview.trim() }
+                                                .ifBlank { readStep.name }
+                                            Text(
+                                                text = fileLabel,
+                                                style = HermesMonoStyle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                                color = colors.inkMuted,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            if (detail != null) {
-                                Text(
-                                    text = detail,
-                                    style = HermesMonoStyle.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                                    color = colors.inkMuted,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+
+                            is DisplayToolEntry.Single -> {
+                                val step = entry.step
+                                val detail = step.summary.trim()
+                                    .ifBlank { step.preview.trim() }
+                                    .takeIf { it.isNotBlank() && !it.equals(step.name.trim(), ignoreCase = true) }
+                                val durationText = step.durationSeconds?.let {
+                                    stringResource(R.string.chat_duration_seconds, it)
+                                } ?: if (step.isRunning) stringResource(R.string.chat_step_running) else ""
+                                var stepDetailExpanded by rememberSaveable(messageId, step.id) { mutableStateOf(false) }
+                                var copiedStep by remember(step.id) { mutableStateOf(false) }
+                                LaunchedEffect(copiedStep) {
+                                    if (copiedStep) {
+                                        delay(1200L)
+                                        copiedStep = false
+                                    }
+                                }
+                                val copyPayload = listOfNotNull(
+                                    detail,
+                                    step.inlineDiff?.takeIf { it.isNotBlank() },
+                                ).joinToString("\n\n")
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = step.name,
+                                            style = HermesMonoStyle.copy(fontSize = 12.5.sp),
+                                            color = if (step.riskFlagged) colors.amber else colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (durationText.isNotBlank()) {
+                                            Text(
+                                                text = durationText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                        if (step.riskFlagged) {
+                                            Text(
+                                                text = stringResource(R.string.chat_step_check_output),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.amber,
+                                            )
+                                        }
+                                        if (copyPayload.isNotBlank()) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        MintHaptics.confirm(view)
+                                                        clipboard.setText(AnnotatedString(copyPayload))
+                                                        copiedStep = true
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    .testTag("tool_copy_${step.id}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (copiedStep) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                    contentDescription = stringResource(R.string.action_copy),
+                                                    tint = if (copiedStep) colors.accent else colors.inkMuted,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (detail != null) {
+                                        Text(
+                                            text = detail,
+                                            style = HermesMonoStyle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                            color = colors.inkMuted,
+                                            maxLines = if (stepDetailExpanded) Int.MAX_VALUE else 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.clickable {
+                                                stepDetailExpanded = !stepDetailExpanded
+                                            },
+                                        )
+                                    }
+                                    if (!step.inlineDiff.isNullOrBlank()) {
+                                        InlineDiffBlock(
+                                            diff = step.inlineDiff!!,
+                                            modifier = Modifier.testTag("tool_inline_diff_${step.id}"),
+                                        )
+                                    }
+                                    if (!step.imagePath.isNullOrBlank()) {
+                                        val imgPath = step.imagePath!!
+                                        if (imgPath.startsWith("/")) {
+                                            ServerMediaFileCard(
+                                                filePath = imgPath,
+                                                onImageClick = onImageClick,
+                                                modifier = Modifier.testTag("tool_image_${step.id}"),
+                                            )
+                                        } else {
+                                            AsyncImage(
+                                                model = rememberCoilImageModel(imgPath),
+                                                contentDescription = step.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(140.dp)
+                                                    .clip(RoundedCornerShape(MintShapes.sm))
+                                                    .clickable { onImageClick(imgPath) }
+                                                    .testTag("tool_image_${step.id}"),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InlineDiffBlock(
+    diff: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    val lines = remember(diff) { diff.replace("\r\n", "\n").lines() }
+    val shape = RoundedCornerShape(MintShapes.sm)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.bg)
+            .border(0.75.dp, colors.hairline, shape)
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 6.dp),
+    ) {
+        lines.forEach { line ->
+            val isAdd = line.startsWith("+") && !line.startsWith("+++")
+            val isDel = line.startsWith("-") && !line.startsWith("---")
+            val isHunk = line.startsWith("@@")
+            val lineBg = when {
+                isAdd -> colors.success.copy(alpha = if (colors.isDark) 0.14f else 0.12f)
+                isDel -> colors.danger.copy(alpha = if (colors.isDark) 0.14f else 0.12f)
+                else -> Color.Transparent
+            }
+            val lineColor = when {
+                isAdd -> colors.success
+                isDel -> colors.danger
+                isHunk -> colors.accent
+                else -> colors.inkSecondary
+            }
+            Text(
+                text = line.ifEmpty { " " },
+                style = HermesMonoStyle.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                color = lineColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(lineBg)
+                    .padding(horizontal = 10.dp, vertical = 1.dp),
+            )
         }
     }
 }
@@ -4700,9 +6123,21 @@ fun ApprovalCard(
     agentAccent: Color = DoomieBlue,
     agentShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
+    agentAvatarDataUrl: String? = null,
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
+    val view = LocalView.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var detailsExpanded by remember(approval.requestId) { mutableStateOf(false) }
+    var commandCopied by remember(approval.requestId) { mutableStateOf(false) }
+    LaunchedEffect(commandCopied) {
+        if (commandCopied) {
+            delay(1300L)
+            commandCopied = false
+        }
+    }
     val isHighRisk = approval.risk == RiskLevel.HIGH
     val secondaryChoices = approval.effectiveSecondaryChoices()
     val fontScale = LocalDensity.current.fontScale
@@ -4714,17 +6149,18 @@ fun ApprovalCard(
             .testTag("approval_card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Conversational agent turn header with floating buddy
+        // Conversational agent turn header with photo-capable AgentAvatar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            MidnightMintBuddy(
+            AgentAvatar(
                 mood = BuddyMood.WAITING_APPROVAL,
                 size = 28.dp,
                 accentColor = agentAccent,
-                shape = agentShape,
+                avatarDataUrl = agentAvatarDataUrl,
+                buddyShape = agentShape,
                 animationSeed = animationSeed,
                 showDisc = false,
             )
@@ -4737,12 +6173,14 @@ fun ApprovalCard(
 
         // Warm, plain-language ask directly on the canvas
         Text(
-            text = approval.description.ifBlank { "Okay if I run ${approval.toolName}?" },
+            text = approval.description.ifBlank {
+                stringResource(R.string.hitl_approval_prompt, approval.toolName)
+            },
             style = MaterialTheme.typography.bodyLarge,
             color = colors.ink,
         )
 
-        // Quiet tonal command block with optional expandable details
+        // Quiet tonal command block with Copy button and expandable details
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier
@@ -4750,31 +6188,60 @@ fun ApprovalCard(
                     .defaultMinSize(minHeight = 44.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(colors.surface)
-                    .clickable { detailsExpanded = !detailsExpanded }
-                    .padding(horizontal = 13.dp, vertical = 10.dp)
-                    .testTag("approval_details_toggle"),
+                    .padding(start = 13.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = null,
-                    tint = colors.inkMuted,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = approval.command,
-                    style = HermesMonoStyle,
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f),
-                    maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (detailsExpanded) "Hide" else "Details",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkMuted,
-                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { detailsExpanded = !detailsExpanded }
+                        .padding(vertical = 6.dp)
+                        .testTag("approval_details_toggle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = null,
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = approval.command,
+                        style = HermesMonoStyle,
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                        maxLines = if (detailsExpanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (detailsExpanded) R.string.hitl_approval_hide else R.string.hitl_approval_details,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        MintHaptics.confirm(view)
+                        clipboard.setText(AnnotatedString(approval.command))
+                        commandCopied = true
+                    },
+                    modifier = Modifier
+                        .tintaMinTouchTarget(MintTouch.icon)
+                        .testTag("approval_copy_command_button"),
+                ) {
+                    Icon(
+                        imageVector = if (commandCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = stringResource(R.string.hitl_approval_copy_command),
+                        tint = if (commandCopied) colors.accent else colors.inkMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
 
             AnimatedVisibility(visible = detailsExpanded) {
@@ -4787,23 +6254,30 @@ fun ApprovalCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!approval.path.isNullOrBlank()) {
-                        DetailRow(label = "Folder", value = approval.path!!)
+                        DetailRow(label = stringResource(R.string.hitl_approval_folder), value = approval.path!!)
                     }
-                    DetailRow(label = "Tool", value = approval.toolName)
+                    if (!approval.host.isNullOrBlank()) {
+                        DetailRow(label = stringResource(R.string.hitl_approval_host), value = approval.host!!)
+                    }
+                    DetailRow(label = stringResource(R.string.hitl_approval_tool), value = approval.toolName)
                     val riskText = buildString {
                         append(approval.risk.name.lowercase().replaceFirstChar { it.uppercase() })
                         if (!approval.riskReason.isNullOrBlank()) {
                             append(": ").append(approval.riskReason)
                         }
                     }
-                    DetailRow(label = "Risk", value = riskText)
+                    DetailRow(label = stringResource(R.string.hitl_approval_risk), value = riskText)
                 }
             }
         }
 
         if (isHighRisk) {
             Text(
-                text = "High risk${approval.riskReason?.let { ": $it" } ?: ""}. Can only be approved this once.",
+                text = if (!approval.riskReason.isNullOrBlank()) {
+                    stringResource(R.string.hitl_approval_high_risk_reason, approval.riskReason!!)
+                } else {
+                    stringResource(R.string.hitl_approval_high_risk)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.amber,
             )
@@ -4832,7 +6306,7 @@ fun ApprovalCard(
                         modifier = Modifier.size(17.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.hitl_approval_once), style = MaterialTheme.typography.labelLarge)
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
@@ -4845,7 +6319,7 @@ fun ApprovalCard(
                         contentColor = colors.inkSecondary,
                     ),
                 ) {
-                    Text("No", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.hitl_approval_deny), style = MaterialTheme.typography.labelLarge)
                 }
             }
         } else {
@@ -4870,7 +6344,7 @@ fun ApprovalCard(
                         modifier = Modifier.size(17.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Yes, this once", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.hitl_approval_once), style = MaterialTheme.typography.labelLarge)
                 }
                 Button(
                     onClick = { onChoose(ApprovalChoice.DENY) },
@@ -4883,7 +6357,7 @@ fun ApprovalCard(
                         contentColor = colors.inkSecondary,
                     ),
                 ) {
-                    Text("No", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.hitl_approval_deny), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -4895,15 +6369,15 @@ fun ApprovalCard(
             ) {
                 secondaryChoices.forEach { choice ->
                     val label = when (choice) {
-                        ApprovalChoice.SESSION -> "This session"
-                        ApprovalChoice.ALWAYS -> "Always"
+                        ApprovalChoice.SESSION -> stringResource(R.string.hitl_approval_session)
+                        ApprovalChoice.ALWAYS -> stringResource(R.string.hitl_approval_always)
                         else -> choice.wireValue
                     }
                     Button(
                         onClick = { onChoose(choice) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp),
+                            .height(44.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.surface,
@@ -4986,8 +6460,10 @@ private fun ClarifyCard(
     agentAccent: Color = DoomieBlue,
     agentShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
+    agentAvatarDataUrl: String? = null,
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
     val view = LocalView.current
     val answersMap = remember(clarify.requestId) {
         mutableStateMapOf<String, String>().apply {
@@ -5012,17 +6488,18 @@ private fun ClarifyCard(
             .testTag("clarify_card"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Conversational agent header matching ApprovalCard
+        // Conversational agent header matching ApprovalCard (photo-capable AgentAvatar)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            MidnightMintBuddy(
+            AgentAvatar(
                 mood = BuddyMood.WAITING_APPROVAL,
                 size = 28.dp,
                 accentColor = agentAccent,
-                shape = agentShape,
+                avatarDataUrl = agentAvatarDataUrl,
+                buddyShape = agentShape,
                 animationSeed = animationSeed,
                 showDisc = false,
             )
@@ -5034,7 +6511,13 @@ private fun ClarifyCard(
         }
 
         clarify.questions.forEach { question ->
-            var customAnswer by remember(clarify.requestId, question.id) { mutableStateOf("") }
+            val isLocked = !question.lockedAnswer.isNullOrBlank()
+            val lockedIsCustom = isLocked && question.options.none {
+                it.label.equals(question.lockedAnswer?.trim(), ignoreCase = true)
+            }
+            var customAnswer by remember(clarify.requestId, question.id) {
+                mutableStateOf(if (lockedIsCustom) question.lockedAnswer.orEmpty() else "")
+            }
             val selectedMulti = remember(clarify.requestId, question.id) {
                 mutableStateListOf<String>().apply {
                     if (question.kind == ClarifyQuestionKind.MULTI_CHOICE && !question.lockedAnswer.isNullOrBlank()) {
@@ -5050,11 +6533,44 @@ private fun ClarifyCard(
             val currentAnswer = answersMap[question.id] ?: question.lockedAnswer
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = question.prompt,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = question.prompt,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isLocked) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(0.75.dp, colors.hairlineStrong),
+                            modifier = Modifier.testTag("clarify_locked_badge_${question.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.hitl_clarify_locked),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Column(modifier = Modifier.fillMaxWidth()) {
                     question.options.forEachIndexed { optIdx, option ->
@@ -5075,8 +6591,18 @@ private fun ClarifyCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 46.dp)
-                                .tactilePress(rowInteraction, 0.985f)
-                                .clickable(interactionSource = rowInteraction, indication = null) {
+                                .then(
+                                    if (!isLocked) {
+                                        Modifier.tactilePress(rowInteraction, 0.985f)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickable(
+                                    enabled = !isLocked,
+                                    interactionSource = rowInteraction,
+                                    indication = null,
+                                ) {
                                     if (isMulti) {
                                         val nextSelected = option.label !in selectedMulti
                                         MintHaptics.toggle(view, nextSelected)
@@ -5100,7 +6626,8 @@ private fun ClarifyCard(
                                         onLockAnswer(question.id, option.label)
                                     }
                                 }
-                                .padding(horizontal = 2.dp, vertical = 11.dp),
+                                .padding(horizontal = 2.dp, vertical = 11.dp)
+                                .testTag("clarify_option_${question.id}_${option.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -5148,14 +6675,29 @@ private fun ClarifyCard(
                                     }
                                 }
                             }
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = if (selected) colors.ink else colors.inkSecondary,
+                            Column(
                                 modifier = Modifier.weight(1f),
-                            )
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = when {
+                                        selected -> colors.ink
+                                        isLocked -> colors.inkDim
+                                        else -> colors.inkSecondary
+                                    },
+                                )
+                                if (option.description.isNotBlank()) {
+                                    Text(
+                                        text = option.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isLocked && !selected) colors.inkDim else colors.inkMuted,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -5165,6 +6707,7 @@ private fun ClarifyCard(
                     BasicTextField(
                         value = customAnswer,
                         onValueChange = { text ->
+                            if (isLocked) return@BasicTextField
                             customAnswer = text
                             if (text.isBlank()) {
                                 answersMap.remove(question.id)
@@ -5173,8 +6716,12 @@ private fun ClarifyCard(
                                 answersMap[question.id] = text
                             }
                         },
+                        enabled = !isLocked,
+                        readOnly = isLocked,
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = if (isLocked) colors.inkMuted else colors.ink,
+                        ),
                         cursorBrush = SolidColor(colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -5189,9 +6736,9 @@ private fun ClarifyCard(
                             ) {
                                 if (customAnswer.isEmpty()) {
                                     Text(
-                                        text = "Write another answer",
+                                        text = stringResource(R.string.hitl_clarify_other_hint),
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.inkMuted,
+                                        color = if (isLocked) colors.inkDim else colors.inkMuted,
                                     )
                                 }
                                 innerTextField()
@@ -5227,7 +6774,9 @@ private fun ClarifyCard(
                 ),
             ) {
                 Text(
-                    text = if (clarify.questions.size > 1) "Send answers" else "Send",
+                    text = stringResource(
+                        if (clarify.questions.size > 1) R.string.hitl_clarify_send_answers else R.string.action_send,
+                    ),
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
@@ -5244,6 +6793,20 @@ private fun SudoSecretSheet(
 ) {
     val colors = Tinta.colors
     var secretInput by remember(prompt.requestId) { mutableStateOf("") }
+    var secretVisible by remember(prompt.requestId) { mutableStateOf(false) }
+    val focusRequester = remember(prompt.requestId) { FocusRequester() }
+
+    LaunchedEffect(prompt.requestId) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    fun submitSecret() {
+        if (secretInput.isNotEmpty()) {
+            val value = secretInput
+            secretInput = ""
+            onSubmit(value)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -5286,12 +6849,12 @@ private fun SudoSecretSheet(
                 }
                 Column {
                     Text(
-                        text = prompt.title.ifBlank { "Sensitive input needed" },
+                        text = prompt.title.ifBlank { stringResource(R.string.hitl_secret_title) },
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.ink,
                     )
                     Text(
-                        text = "Never saved or stored on device.",
+                        text = stringResource(R.string.hitl_secret_disclaimer),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkMuted,
                     )
@@ -5306,39 +6869,63 @@ private fun SudoSecretSheet(
                 )
             }
 
-            OutlinedTextField(
-                value = secretInput,
-                onValueChange = { secretInput = it },
-                label = { Text(prompt.fieldLabel, color = colors.inkMuted) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Password,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { password() }
-                    .testTag("sensitive_prompt_input"),
-                shape = RoundedCornerShape(MintShapes.md),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = colors.surfaceElevated,
-                    unfocusedContainerColor = colors.surfaceElevated,
-                    focusedBorderColor = colors.hairlineStrong,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedTextColor = colors.ink,
-                    unfocusedTextColor = colors.ink,
-                    cursorColor = colors.primary,
-                ),
-            )
+            key(secretVisible) {
+                OutlinedTextField(
+                    value = secretInput,
+                    onValueChange = { secretInput = it },
+                    label = { Text(prompt.fieldLabel, color = colors.inkMuted) },
+                    singleLine = true,
+                    visualTransformation = if (secretVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { secretVisible = !secretVisible },
+                            modifier = Modifier
+                                .tintaMinTouchTarget(MintTouch.icon)
+                                .testTag("sensitive_prompt_visibility_toggle"),
+                        ) {
+                            Icon(
+                                imageVector = if (secretVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = stringResource(
+                                    if (secretVisible) R.string.hitl_secret_hide else R.string.hitl_secret_show,
+                                ),
+                                tint = colors.inkMuted,
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = if (secretVisible) KeyboardType.Text else KeyboardType.Password,
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = { submitSecret() },
+                        onDone = { submitSecret() },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .then(if (!secretVisible) Modifier.semantics { password() } else Modifier)
+                        .testTag("sensitive_prompt_input"),
+                    shape = RoundedCornerShape(MintShapes.md),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = colors.surfaceElevated,
+                        unfocusedContainerColor = colors.surfaceElevated,
+                        focusedBorderColor = colors.hairlineStrong,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = colors.ink,
+                        unfocusedTextColor = colors.ink,
+                        cursorColor = colors.primary,
+                    ),
+                )
+            }
 
             Button(
-                onClick = {
-                    val value = secretInput
-                    secretInput = ""
-                    onSubmit(value)
-                },
+                onClick = { submitSecret() },
                 enabled = secretInput.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -5350,7 +6937,7 @@ private fun SudoSecretSheet(
                     contentColor = colors.onPrimary,
                 ),
             ) {
-                Text("Send", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.action_send), style = MaterialTheme.typography.labelLarge)
             }
 
             Button(
@@ -5367,7 +6954,7 @@ private fun SudoSecretSheet(
                     contentColor = colors.ink,
                 ),
             ) {
-                Text("Cancel", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -5387,6 +6974,10 @@ internal fun resolveGroupMentions(
     members: List<GroupMemberStatus>,
 ): List<String> {
     if (draft.isBlank() || members.isEmpty()) return emptyList()
+    val allPattern = Regex("""(?i)(?:^|\s)@(?:all|everyone)(?=$|[\s.,!?:;\)\]"'])""")
+    if (allPattern.containsMatchIn(draft)) {
+        return members.map { it.agentId }.distinct()
+    }
     val matches = mutableListOf<Pair<Int, String>>()
     for (member in members) {
         val candidates = listOf(member.displayName, member.agentId)
@@ -5472,9 +7063,17 @@ private fun MessagePillAction(
 
 @Composable
 private fun FullscreenImageViewer(
-    modelSource: String,
+    imageModels: List<String>,
+    initialPage: Int = 0,
     onDismiss: () -> Unit,
 ) {
+    val safeImages = if (imageModels.isEmpty()) listOf("") else imageModels
+    val pagerState = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, safeImages.lastIndex),
+        pageCount = { safeImages.size },
+    )
+    val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val scaleAnim = remember { Animatable(1f) }
     val offsetXAnim = remember { Animatable(0f) }
@@ -5483,99 +7082,401 @@ private fun FullscreenImageViewer(
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 120.dp.toPx() }
     val dismissProgress = (offsetYAnim.value / dismissThresholdPx).coerceIn(0f, 1f)
+    var saveFeedbackText by remember { mutableStateOf<String?>(null) }
+
+    val savedToGalleryMsg = stringResource(R.string.media_saved_to_gallery)
+    val saveFailedMsg = stringResource(R.string.media_save_failed)
+
+    LaunchedEffect(saveFeedbackText) {
+        if (saveFeedbackText != null) {
+            delay(1600L)
+            saveFeedbackText = null
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        scaleAnim.snapTo(1f)
+        offsetXAnim.snapTo(0f)
+        offsetYAnim.snapTo(0f)
+    }
+
+    val isZoomed by remember {
+        derivedStateOf { scaleAnim.value > 1.04f }
+    }
+    val currentModel = safeImages.getOrElse(pagerState.currentPage) { safeImages.first() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
             .background(Color.Black.copy(alpha = (0.96f - 0.35f * dismissProgress).coerceIn(0.55f, 0.96f)))
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scaleAnim.value * zoom).coerceIn(1f, 4f)
-                    scope.launch {
-                        scaleAnim.snapTo(nextScale)
-                        if (nextScale > 1.02f) {
-                            val maxX = ((containerSize.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
-                            val maxY = ((containerSize.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
-                            offsetXAnim.snapTo((offsetXAnim.value + pan.x).coerceIn(-maxX, maxX))
-                            offsetYAnim.snapTo((offsetYAnim.value + pan.y).coerceIn(-maxY, maxY))
-                        } else {
-                            val nextY = (offsetYAnim.value + pan.y).coerceAtLeast(0f)
-                            offsetXAnim.snapTo(0f)
-                            if (nextY > dismissThresholdPx) {
-                                onDismiss()
-                            } else {
-                                offsetYAnim.snapTo(nextY)
+            .testTag("fullscreen_image_viewer"),
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !isZoomed && safeImages.size > 1,
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
+            val pageModel = safeImages[page]
+            val isCurrentPage = page == pagerState.currentPage
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(page) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scaleAnim.value * zoom).coerceIn(1f, 4f)
+                            scope.launch {
+                                scaleAnim.snapTo(nextScale)
+                                if (nextScale > 1.02f) {
+                                    val maxX = ((containerSize.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                                    val maxY = ((containerSize.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                                    offsetXAnim.snapTo((offsetXAnim.value + pan.x).coerceIn(-maxX, maxX))
+                                    offsetYAnim.snapTo((offsetYAnim.value + pan.y).coerceIn(-maxY, maxY))
+                                } else {
+                                    val nextY = (offsetYAnim.value + pan.y).coerceAtLeast(0f)
+                                    offsetXAnim.snapTo(0f)
+                                    if (nextY > dismissThresholdPx) {
+                                        onDismiss()
+                                    } else {
+                                        offsetYAnim.snapTo(nextY)
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                    } while (event.changes.any { it.pressed })
-                    if (scaleAnim.value <= 1.02f && offsetYAnim.value > 0f && offsetYAnim.value <= dismissThresholdPx) {
-                        scope.launch {
-                            offsetYAnim.animateTo(
-                                0f,
-                                spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-                            )
+                    .pointerInput(page) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                            } while (event.changes.any { it.pressed })
+                            if (scaleAnim.value <= 1.02f && offsetYAnim.value > 0f && offsetYAnim.value <= dismissThresholdPx) {
+                                scope.launch {
+                                    offsetYAnim.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                                    )
+                                }
+                            }
                         }
                     }
-                }
+                    .pointerInput(page) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                scope.launch {
+                                    if (scaleAnim.value > 1.2f) {
+                                        launch { scaleAnim.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)) }
+                                        launch { offsetXAnim.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)) }
+                                        launch { offsetYAnim.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)) }
+                                    } else {
+                                        scaleAnim.animateTo(2.4f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                                    }
+                                }
+                            },
+                        )
+                    },
+            ) {
+                AsyncImage(
+                    model = rememberCoilImageModel(pageModel),
+                    contentDescription = stringResource(R.string.media_fullscreen_image),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (isCurrentPage) {
+                                scaleX = scaleAnim.value
+                                scaleY = scaleAnim.value
+                                translationX = offsetXAnim.value
+                                translationY = offsetYAnim.value
+                            }
+                        },
+                )
             }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = {
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (safeImages.size > 1) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xAA18181B),
+                ) {
+                    Text(
+                        text = stringResource(R.string.media_page_indicator, pagerState.currentPage + 1, safeImages.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = {
+                        MintHaptics.tap(view)
                         scope.launch {
-                            if (scaleAnim.value > 1.2f) {
-                                launch { scaleAnim.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)) }
-                                launch { offsetXAnim.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)) }
-                                launch { offsetYAnim.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)) }
-                            } else {
-                                scaleAnim.animateTo(2.4f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                            val ok = withContext(Dispatchers.IO) {
+                                saveImageToGallery(context, currentModel)
+                            }
+                            saveFeedbackText = if (ok) savedToGalleryMsg else saveFailedMsg
+                        }
+                    },
+                    modifier = Modifier
+                        .tintaMinTouchTarget(MintTouch.icon)
+                        .clip(CircleShape)
+                        .background(Color(0xAA18181B))
+                        .testTag("fullscreen_save_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = stringResource(R.string.media_save_to_gallery),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        MintHaptics.tap(view)
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                shareImageModel(context, currentModel)
                             }
                         }
                     },
+                    modifier = Modifier
+                        .tintaMinTouchTarget(MintTouch.icon)
+                        .clip(CircleShape)
+                        .background(Color(0xAA18181B))
+                        .testTag("fullscreen_share_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = stringResource(R.string.media_share),
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .tintaMinTouchTarget(MintTouch.icon)
+                        .clip(CircleShape)
+                        .background(Color(0xAA18181B))
+                        .testTag("fullscreen_close_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.media_close_viewer),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !saveFeedbackText.isNullOrBlank(),
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 28.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color(0xCC18181B),
+            ) {
+                Text(
+                    text = saveFeedbackText.orEmpty(),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }
-            .testTag("fullscreen_image_viewer"),
-    ) {
-        AsyncImage(
-            model = rememberCoilImageModel(modelSource),
-            contentDescription = "Full screen image",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
-                    translationX = offsetXAnim.value
-                    translationY = offsetYAnim.value
-                },
-        )
-        IconButton(
-            onClick = onDismiss,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(16.dp)
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(Color(0xAA18181B)),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Close image viewer",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-            )
         }
     }
 }
+
+private fun loadImageBytesAndMime(context: Context, source: String): Pair<ByteArray, String>? {
+    if (source.isBlank()) return null
+    return runCatching {
+        when {
+            source.startsWith("data:image/", ignoreCase = true) && source.contains(";base64,") -> {
+                val mime = source.substringAfter("data:").substringBefore(";").ifBlank { "image/png" }
+                val b64 = source.substringAfter(";base64,")
+                Base64.decode(b64, Base64.DEFAULT) to mime
+            }
+            source.startsWith("content://") -> {
+                val uri = Uri.parse(source)
+                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+                bytes to mime
+            }
+            source.startsWith("file://") -> {
+                val file = Uri.parse(source).path?.let { File(it) } ?: return null
+                if (!file.isFile) return null
+                val mime = if (file.extension.equals("png", ignoreCase = true)) "image/png" else "image/jpeg"
+                file.readBytes() to mime
+            }
+            source.startsWith("http://") || source.startsWith("https://") -> {
+                val conn = URL(source).openConnection()
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                val mime = conn.contentType?.substringBefore(';')?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                val bytes = conn.getInputStream().use { it.readBytes() }
+                bytes to mime
+            }
+            else -> {
+                val file = File(source)
+                if (!file.isFile) return null
+                val mime = if (file.extension.equals("png", ignoreCase = true)) "image/png" else "image/jpeg"
+                file.readBytes() to mime
+            }
+        }
+    }.getOrNull()
+}
+
+private fun saveImageToGallery(context: Context, source: String): Boolean {
+    val (bytes, mime) = loadImageBytesAndMime(context, source) ?: return false
+    val ext = when {
+        mime.contains("png", ignoreCase = true) -> "png"
+        mime.contains("webp", ignoreCase = true) -> "webp"
+        else -> "jpg"
+    }
+    val fileName = "Doomie_${System.currentTimeMillis()}.$ext"
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+        put(MediaStore.Images.Media.MIME_TYPE, mime)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Doomie")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+    return runCatching {
+        resolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+        } ?: error("Cannot open output stream")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    }.getOrElse {
+        runCatching { resolver.delete(uri, null, null) }
+        false
+    }
+}
+
+private suspend fun shareImageModel(context: Context, source: String) {
+    val (bytes, mime) = loadImageBytesAndMime(context, source) ?: return
+    val ext = when {
+        mime.contains("png", ignoreCase = true) -> "png"
+        mime.contains("webp", ignoreCase = true) -> "webp"
+        else -> "jpg"
+    }
+    val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+    val outFile = File(dir, "share_${System.currentTimeMillis()}.$ext").apply { writeBytes(bytes) }
+    val shareUri = runCatching {
+        FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            outFile,
+        )
+    }.getOrNull() ?: return
+    withContext(Dispatchers.Main) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+private fun collectSessionImageSources(messages: List<ChatMessage>): List<String> {
+    val mdImageRegex = Regex("""!\[[^\]]*\]\(([^)]+)\)""")
+    return buildList {
+        messages.forEach { msg ->
+            msg.attachments.forEach { att ->
+                if (att.isImage) {
+                    val src = att.previewUri ?: att.stagedServerPath
+                    if (!src.isNullOrBlank()) add(src)
+                }
+            }
+            msg.toolSteps.forEach { step ->
+                val img = step.imagePath
+                if (!img.isNullOrBlank()) add(img)
+            }
+            if (msg.text.contains("![")) {
+                mdImageRegex.findAll(msg.text).forEach { m ->
+                    val url = m.groupValues.getOrNull(1)?.trim().orEmpty()
+                    if (url.isNotBlank() && !url.startsWith("/")) {
+                        add(url)
+                    }
+                }
+            }
+        }
+    }.distinct()
+}
+
+private val EXACT_HHMM_REGEX = Regex("""\b(\d{1,2}:\d{2})\b""")
+
+private fun formatExactTimeHHmm(timestampLabel: String): String {
+    val trimmed = timestampLabel.trim()
+    if (trimmed.isEmpty()) return ""
+    return EXACT_HHMM_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { hhmm ->
+        val parts = hhmm.split(':')
+        if (parts.size == 2) "${parts[0].padStart(2, '0')}:${parts[1]}" else hhmm
+    } ?: ""
+}
+
+private fun formatMessageUsageCaption(context: Context, usage: MessageUsage): String? {
+    val parts = buildList {
+        val totalTokens = usage.inputTokens + usage.outputTokens
+        when {
+            usage.inputTokens > 0 && usage.outputTokens > 0 ->
+                add(
+                    context.getString(
+                        R.string.chat_usage_in_out,
+                        formatTokenCount(context, usage.inputTokens),
+                        formatTokenCount(context, usage.outputTokens),
+                    ),
+                )
+            totalTokens > 0 ->
+                add(context.getString(R.string.chat_usage_tokens, formatTokenCount(context, totalTokens)))
+        }
+        usage.costUsd?.takeIf { it > 0.0 }?.let { cost ->
+            val fmt = if (cost < 0.01) String.format(Locale.US, "$%.4f", cost) else String.format(Locale.US, "$%.2f", cost)
+            add(fmt)
+        }
+        usage.durationSeconds?.takeIf { it > 0.05 }?.let { dur ->
+            add(context.getString(R.string.chat_duration_seconds, dur))
+        }
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+private fun formatTokenCount(context: Context, tokens: Int): String =
+    if (tokens >= 1000) context.getString(R.string.chat_usage_thousands, tokens / 1000.0) else tokens.toString()
 
 private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]+)\]\([^)]+\)""")
 private val MARKDOWN_INLINE_REGEX = Regex("""(\*\*|__|~~|`|[*_])""")
@@ -5749,6 +7650,7 @@ private fun resolveLazyColumnIndexForMessage(
 private data class ResolvedSpeaker(
     val name: String,
     val color: Color,
+    val visorColor: Color,
     val shape: BuddyShape,
     val avatarDataUrl: String?,
     val seed: String,
@@ -5775,6 +7677,12 @@ private fun resolveMessageSpeaker(
             ?: matchedAgent?.accentHex
             ?: msg.senderAccentHex,
     )
+    val speakerVisorColor = Color(
+        matchedAgent?.visorHex
+            ?: matchedMember?.visorHex
+            ?: activeAgent?.visorHex
+            ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX,
+    )
     val speakerName = msg.senderName.ifBlank {
         matchedMember?.displayName
             ?: matchedAgent?.displayName
@@ -5791,6 +7699,7 @@ private fun resolveMessageSpeaker(
     return ResolvedSpeaker(
         name = speakerName,
         color = speakerColor,
+        visorColor = speakerVisorColor,
         shape = speakerShape,
         avatarDataUrl = speakerAvatarDataUrl,
         seed = speakerSeed,
@@ -5855,14 +7764,19 @@ internal fun buildChatTimelineItems(messages: List<ChatMessage>): List<ChatTimel
 internal fun formatSilentReceiptLabel(
     isGroupChat: Boolean,
     speakerNames: List<String>,
+    context: Context? = null,
 ): String {
     val uniqueNames = speakerNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    if (!isGroupChat) return "Acknowledged silently"
+    if (!isGroupChat) {
+        return context?.getString(R.string.chat_silent_ack) ?: "Acknowledged silently"
+    }
     return when (uniqueNames.size) {
-        0 -> "Acknowledged silently"
-        1 -> "${uniqueNames[0]} · silent"
-        2 -> "${uniqueNames[0]} & ${uniqueNames[1]} · silent"
-        else -> "${uniqueNames[0]}, ${uniqueNames[1]} +${uniqueNames.size - 2} · silent"
+        0 -> context?.getString(R.string.chat_silent_ack) ?: "Acknowledged silently"
+        1 -> context?.getString(R.string.chat_silent_one, uniqueNames[0]) ?: "${uniqueNames[0]} · silent"
+        2 -> context?.getString(R.string.chat_silent_two, uniqueNames[0], uniqueNames[1])
+            ?: "${uniqueNames[0]} & ${uniqueNames[1]} · silent"
+        else -> context?.getString(R.string.chat_silent_many, uniqueNames[0], uniqueNames[1], uniqueNames.size - 2)
+            ?: "${uniqueNames[0]}, ${uniqueNames[1]} +${uniqueNames.size - 2} · silent"
     }
 }
 
@@ -5887,6 +7801,7 @@ private fun SilentReceiptRow(
     isDimmed: Boolean,
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
     var showPopover by remember(agents) { mutableStateOf(false) }
@@ -5895,12 +7810,14 @@ private fun SilentReceiptRow(
         animationSpec = tween(170),
         label = "silent-receipt-dim",
     )
-    val receiptLabel = remember(isGroupChat, agents) {
+    val receiptLabel = remember(isGroupChat, agents, context) {
         formatSilentReceiptLabel(
             isGroupChat = isGroupChat,
             speakerNames = agents.map { it.displayName },
+            context = context,
         )
     }
+    val showSilentAgentsLabel = stringResource(R.string.chat_show_silent_agents)
 
     Box(
         modifier = Modifier
@@ -5915,7 +7832,7 @@ private fun SilentReceiptRow(
                 .clip(RoundedCornerShape(MintShapes.sm))
                 .clickable(
                     enabled = agents.isNotEmpty(),
-                    onClickLabel = "Show silent agents",
+                    onClickLabel = showSilentAgentsLabel,
                 ) {
                     MintHaptics.tap(view)
                     showPopover = !showPopover
@@ -6061,7 +7978,11 @@ private fun SilentReceiptRow(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = if (agents.size > 1) "${agents.size} stayed quiet" else "Stayed quiet",
+                            text = if (agents.size > 1) {
+                                stringResource(R.string.chat_stayed_quiet_many, agents.size)
+                            } else {
+                                stringResource(R.string.chat_stayed_quiet_one)
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted,
                         )
@@ -6090,7 +8011,11 @@ private fun SilentReceiptRow(
                                 )
                                 if (entry.toolCount > 0) {
                                     Text(
-                                        text = if (entry.toolCount == 1) "· 1 tool" else "· ${entry.toolCount} tools",
+                                        text = if (entry.toolCount == 1) {
+                                            stringResource(R.string.chat_tool_count_one)
+                                        } else {
+                                            stringResource(R.string.chat_tool_count_many, entry.toolCount)
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkMuted,
                                         maxLines = 1,
@@ -6112,6 +8037,7 @@ private fun GroupLiveChorusIndicator(
     fallbackToolLabel: String?,
 ) {
     val colors = Tinta.colors
+    val context = LocalContext.current
     val reducedMotion = LocalReducedMotion.current
     val wavePhase = if (reducedMotion) {
         0f
@@ -6128,21 +8054,37 @@ private fun GroupLiveChorusIndicator(
         ).value
     }
 
-    val label = remember(activeMembers, fallbackToolLabel) {
+    val label = remember(activeMembers, fallbackToolLabel, context) {
         when (activeMembers.size) {
-            0 -> fallbackToolLabel?.let { "Using $it…" } ?: "Thinking…"
+            0 -> fallbackToolLabel?.let { context.getString(R.string.chat_status_using_tool, it) }
+                ?: context.getString(R.string.chat_status_thinking)
             1 -> {
                 val m = activeMembers[0]
                 when (m.mood) {
-                    BuddyMood.USING_TOOL -> fallbackToolLabel?.let { "${m.displayName} is using $it…" }
-                        ?: "${m.displayName} is working…"
-                    BuddyMood.SPEAKING -> "${m.displayName} is writing…"
-                    else -> "${m.displayName} is thinking…"
+                    BuddyMood.USING_TOOL -> fallbackToolLabel?.let {
+                        context.getString(R.string.chat_member_using_tool, m.displayName, it)
+                    } ?: context.getString(R.string.chat_member_working, m.displayName)
+                    BuddyMood.SPEAKING -> context.getString(R.string.chat_member_writing, m.displayName)
+                    else -> context.getString(R.string.chat_member_thinking, m.displayName)
                 }
             }
-            2 -> "${activeMembers[0].displayName} & ${activeMembers[1].displayName} are writing…"
-            3 -> "${activeMembers[0].displayName}, ${activeMembers[1].displayName} & ${activeMembers[2].displayName} are writing…"
-            else -> "${activeMembers[0].displayName}, ${activeMembers[1].displayName} & ${activeMembers.size - 2} others are writing…"
+            2 -> context.getString(
+                R.string.chat_members_writing_two,
+                activeMembers[0].displayName,
+                activeMembers[1].displayName,
+            )
+            3 -> context.getString(
+                R.string.chat_members_writing_three,
+                activeMembers[0].displayName,
+                activeMembers[1].displayName,
+                activeMembers[2].displayName,
+            )
+            else -> context.getString(
+                R.string.chat_members_writing_many,
+                activeMembers[0].displayName,
+                activeMembers[1].displayName,
+                activeMembers.size - 2,
+            )
         }
     }
 
@@ -6195,6 +8137,7 @@ private fun GroupLiveChorusIndicator(
                             mood = member.mood,
                             size = avatarSize,
                             accentColor = Color(agent?.accentHex ?: member.accentHex),
+                            visorColor = Color(agent?.visorHex ?: member.visorHex),
                             avatarDataUrl = agent?.avatarDataUrl,
                             buddyShape = agent?.buddyShape ?: member.buddyShape,
                             animationSeed = member.agentId,
@@ -6251,17 +8194,21 @@ private fun GroupLiveChorusIndicator(
     }
 }
 
-private fun extractDayDividerLabel(timestampLabel: String): String? {
+private fun extractDayDividerLabel(
+    timestampLabel: String,
+    todayLabel: String = "Today",
+    yesterdayLabel: String = "Yesterday",
+): String? {
     val trimmed = timestampLabel.trim()
     if (trimmed.isEmpty()) return null
     val lower = trimmed.lowercase()
     return when {
-        lower.startsWith("yesterday") -> "Yesterday"
-        lower.startsWith("today") -> "Today"
+        lower.startsWith("yesterday") -> yesterdayLabel
+        lower.startsWith("today") -> todayLabel
         Regex("^[A-Za-z]{3}\\s+\\d{1,2}\\b").containsMatchIn(trimmed) -> {
             Regex("^([A-Za-z]{3}\\s+\\d{1,2})").find(trimmed)?.groupValues?.getOrNull(1)
         }
-        Regex("^\\d{1,2}:\\d{2}").matches(trimmed) -> "Today"
+        Regex("^\\d{1,2}:\\d{2}").matches(trimmed) -> todayLabel
         else -> null
     }
 }

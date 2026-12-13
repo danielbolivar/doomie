@@ -222,4 +222,139 @@ class MarkdownParserTest {
             caption.spans,
         )
     }
+
+    @Test
+    fun `parses thematic breaks with dashes asterisks and underscores`() {
+        val md = """
+            Above
+            ---
+            Middle
+            ***
+            ___
+            - - -
+            Below
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(7, blocks.size)
+        assertTrue(blocks[0] is MarkdownBlock.Paragraph)
+        assertEquals(MarkdownBlock.ThematicBreak, blocks[1])
+        assertTrue(blocks[2] is MarkdownBlock.Paragraph)
+        assertEquals(MarkdownBlock.ThematicBreak, blocks[3])
+        assertEquals(MarkdownBlock.ThematicBreak, blocks[4])
+        assertEquals(MarkdownBlock.ThematicBreak, blocks[5])
+        assertTrue(blocks[6] is MarkdownBlock.Paragraph)
+
+        // Mixed symbols or fewer than 3 chars must not become thematic breaks
+        val nonBreaks = MarkdownParser.parse("--\n*-*")
+        assertEquals(1, nonBreaks.size)
+        assertTrue(nonBreaks[0] is MarkdownBlock.Paragraph)
+    }
+
+    @Test
+    fun `parses checklists with checked unchecked and nested items`() {
+        val md = """
+            - [ ] Top **todo**
+            - [x] Done item
+              - [X] Nested done
+              - [ ] Nested ~~skipped~~
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(1, blocks.size)
+        val checklist = blocks[0] as MarkdownBlock.CheckList
+        assertEquals(4, checklist.items.size)
+
+        assertEquals(false, checklist.items[0].checked)
+        assertEquals(0, checklist.items[0].indentLevel)
+        assertEquals(listOf(InlineSpan.Text("Top "), InlineSpan.Bold("todo")), checklist.items[0].spans)
+
+        assertEquals(true, checklist.items[1].checked)
+        assertEquals(0, checklist.items[1].indentLevel)
+
+        assertEquals(true, checklist.items[2].checked)
+        assertEquals(1, checklist.items[2].indentLevel)
+
+        assertEquals(false, checklist.items[3].checked)
+        assertEquals(1, checklist.items[3].indentLevel)
+        assertEquals(
+            listOf(InlineSpan.Text("Nested "), InlineSpan.Strikethrough("skipped")),
+            checklist.items[3].spans,
+        )
+    }
+
+    @Test
+    fun `parses nested bullet and numbered lists with indent levels`() {
+        val md = """
+            - Root bullet
+              - Child bullet
+                * Grandchild bullet
+
+            1. First step
+              1. Sub-step A
+                2) Sub-step B
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(2, blocks.size)
+
+        val bullets = blocks[0] as MarkdownBlock.BulletList
+        assertEquals(3, bullets.items.size)
+        assertEquals(0, bullets.itemIndent(0))
+        assertEquals(1, bullets.itemIndent(1))
+        assertEquals(2, bullets.itemIndent(2))
+
+        val numbered = blocks[1] as MarkdownBlock.NumberedList
+        assertEquals(3, numbered.items.size)
+        assertEquals(0, numbered.itemIndent(0))
+        assertEquals(1, numbered.itemIndent(1))
+        assertEquals(2, numbered.itemIndent(2))
+        assertEquals(2, numbered.items[2].first)
+    }
+
+    @Test
+    fun `parses strikethrough and auto-links bare urls without double-linking markdown links or code`() {
+        val md = """
+            Use ~~deprecated~~ API at https://doomie.app/docs, or see (https://en.wikipedia.org/wiki/Kotlin_(programming_language)).
+            Keep [named](https://example.com) and `https://ignored.local` intact.
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(1, blocks.size)
+        val p = blocks[0] as MarkdownBlock.Paragraph
+        assertEquals(
+            listOf(
+                InlineSpan.Text("Use "),
+                InlineSpan.Strikethrough("deprecated"),
+                InlineSpan.Text(" API at "),
+                InlineSpan.Link("https://doomie.app/docs", "https://doomie.app/docs"),
+                InlineSpan.Text(", or see ("),
+                InlineSpan.Link(
+                    "https://en.wikipedia.org/wiki/Kotlin_(programming_language)",
+                    "https://en.wikipedia.org/wiki/Kotlin_(programming_language)",
+                ),
+                InlineSpan.Text(").\nKeep "),
+                InlineSpan.Link("named", "https://example.com"),
+                InlineSpan.Text(" and "),
+                InlineSpan.Code("https://ignored.local"),
+                InlineSpan.Text(" intact."),
+            ),
+            p.spans,
+        )
+    }
+
+    @Test
+    fun `parsePlainTextWithLinks auto-links bare urls while preserving raw markdown symbols`() {
+        val spans = MarkdownParser.parsePlainTextWithLinks(
+            "Check *this* out at https://status.example.com/ok?v=1!",
+        )
+        assertEquals(
+            listOf(
+                InlineSpan.Text("Check *this* out at "),
+                InlineSpan.Link("https://status.example.com/ok?v=1", "https://status.example.com/ok?v=1"),
+                InlineSpan.Text("!"),
+            ),
+            spans,
+        )
+    }
 }

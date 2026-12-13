@@ -1059,7 +1059,8 @@ class HermesProtocolTest {
         assertEquals("Morning Life Brief ready!", resumed.messages[2].text)
         assertEquals("Checked calendar", resumed.messages[2].reasoning)
 
-        // Also verify multimodal content array fallback when display_messages is absent
+        // Also verify multimodal content array fallback when display_messages is absent:
+        // real image URLs become ChatAttachments instead of collapsing to literal "[image]"
         val multimodalRaw = """
             {
               "session_id": "local-mm-1",
@@ -1070,7 +1071,11 @@ class HermesProtocolTest {
         """.trimIndent()
         val mm = HermesEventParser.parseSessionResume(HermesJson.parseToJsonElement(multimodalRaw).jsonObject)
         assertEquals(1, mm.messages.size)
-        assertEquals("Look at this\n[image]", mm.messages[0].content)
+        assertEquals("Look at this", mm.messages[0].content)
+        assertEquals(1, mm.messages[0].attachments.size)
+        assertTrue(mm.messages[0].attachments[0].isImage)
+        assertEquals("data:image/png;base64,abc", mm.messages[0].attachments[0].previewUri)
+        assertEquals("image/png", mm.messages[0].attachments[0].mimeType)
     }
 
     @Test
@@ -1724,6 +1729,354 @@ class HermesProtocolTest {
         assertEquals("turn.settled", passedEv.kind)
         assertEquals("builder", passedEv.actor)
         assertTrue(passedEv.passed)
+
+        val boundedRaw = """
+            {
+              "seq": 14,
+              "event_id": "activity:14",
+              "kind": "room.activity",
+              "actor": {"id": "install:09f8ca7b", "kind": "gateway"},
+              "payload": {
+                "status": "bounded",
+                "reason_code": "bounded",
+                "discussion_event_id": "user:xyz"
+              },
+              "created_at": 1797140330.0
+            }
+        """.trimIndent()
+        val boundedEv = HermesJson.decodeFromString<GroupRoomEventDto>(boundedRaw).toDomain()
+        assertEquals("room.activity", boundedEv.kind)
+        assertEquals("user:xyz", boundedEv.discussionEventId)
+        assertEquals("bounded", boundedEv.activityStatus)
+        assertEquals("bounded", boundedEv.reasonCode)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `groups continue, retry, stop, and parseGroupState enforce canonical coordinates and generation coercion`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val receivedRpcs = mutableListOf<Pair<String, JsonObject>>()
+        val mockEngine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (request.url.encodedPath) {
+                "/api/health" -> respond("""{"ok":true,"version":"1.0.2"}""", HttpStatusCode.OK, headers)
+                "/api/webapp/socket-ticket" -> respond("""{"tickets":{"gateway":"tk-grp-ctrl"}}""", HttpStatusCode.OK, headers)
+                else -> respond("{}", HttpStatusCode.NotFound, headers)
+            }
+        }
+        val gateway = HermesGatewayClient(
+            httpClient = HermesHttpClient(engine = mockEngine),
+            autoReconnect = false,
+            ioDispatcher = dispatcher,
+            socketOpener = {
+                FakeRpcWebSocketSession(
+                    dispatcher = dispatcher,
+                    initialFrames = listOf(
+                        """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"ep-gc"}}""",
+                    ),
+                    onOutboundRpc = { _, method, params ->
+                        val p = params ?: JsonObject(emptyMap())
+                        receivedRpcs += method to p
+                        when (method) {
+                            "groups.state" -> HermesJson.parseToJsonElement(
+                                """
+                                {
+                                  "room": {"room_id": "room-1", "revision": 5, "latest_seq": 22},
+                                  "driver_status": {
+                                    "running": true,
+                                    "working": true,
+                                    "blocked": true,
+                                    "last_error": "Worker timed out",
+                                    "max_continues": 3,
+                                    "max_rounds": 4,
+                                    "member_activity": [
+                                      {"member_id": "coder", "status": "running", "tool": "terminal", "thread_id": "th-1", "round_index": 1}
+                                    ],
+                                    "pending_actions": [
+                                      {"kind": "approval", "member_id": "coder", "task_id": "task-ap-1", "execution_generation": 2, "request_id": "apr-1", "session_id": "sess-ap"},
+                                      {"kind": "retry", "member_id": "planner", "task_id": "task-77", "execution_generation": 3},
+                                      {"kind": "retry", "member_id": "coder, planner", "task_id": "prepare:room-1"},
+                                      {"kind": "prepare_stall", "member_id": "reviewer", "task_id": "prepare:room-1-alt", "execution_generation": 0}
+                                    ]
+                                  }
+                                }
+                                """.trimIndent(),
+                            ).jsonObject
+                            "groups.log" -> HermesJson.parseToJsonElement(
+                                """
+                                {
+                                  "events": [
+                                    {
+                                      "seq": 22,
+                                      "event_id": "act-22",
+                                      "kind": "room.activity",
+                                      "actor": {"kind": "gateway", "id": "gw-1"},
+                                      "payload": {"status": "bounded", "reason_code": "bounded", "discussion_event_id": "user-ev-10"},
+                                      "created_at": 1797140400.0
+                                    }
+                                  ],
+                                  "cursor": 22,
+                                  "has_more": false
+                                }
+                                """.trimIndent(),
+                            ).jsonObject
+                            else -> buildJsonObject { put("ok", true) }
+                        }
+                    },
+                )
+            },
+        )
+
+        assertTrue(gateway.connect("https://h:9120", "tok").isSuccess)
+        receivedRpcs.clear()
+
+        // 1. parseGroupState separates approvals from retries and coerces omitted/0 execution_generation to 1L
+        val snapshot = gateway.getGroupStateSnapshot("room-1")
+        assertTrue(snapshot.working)
+        assertTrue(snapshot.blocked)
+        assertTrue(snapshot.running)
+        assertEquals("Worker timed out", snapshot.lastError)
+        assertEquals(3, snapshot.maxContinues)
+        assertEquals(4, snapshot.maxRounds)
+        assertEquals(5L, snapshot.revision)
+        assertEquals(22L, snapshot.latestSeq)
+        assertEquals(1, snapshot.memberActivity.size)
+        assertEquals("coder", snapshot.memberActivity[0].memberId)
+        assertEquals("terminal", snapshot.memberActivity[0].tool)
+        assertEquals(1, snapshot.pendingApprovals.size)
+        assertEquals("apr-1", snapshot.pendingApprovals[0].requestId)
+        assertEquals(3, snapshot.pendingRetries.size)
+        assertEquals("planner", snapshot.pendingRetries[0].memberId)
+        assertEquals("task-77", snapshot.pendingRetries[0].taskId)
+        assertEquals(3L, snapshot.pendingRetries[0].executionGeneration)
+        assertEquals("prepare:room-1", snapshot.pendingRetries[1].taskId)
+        assertEquals("coder, planner", snapshot.pendingRetries[1].memberId)
+        assertEquals(1L, snapshot.pendingRetries[1].executionGeneration)
+        assertEquals("prepare:room-1-alt", snapshot.pendingRetries[2].taskId)
+        assertEquals(1L, snapshot.pendingRetries[2].executionGeneration)
+
+        val logEvents = gateway.getGroupLog("room-1")
+        assertEquals(1, logEvents.size)
+        assertEquals("user-ev-10", logEvents[0].discussionEventId)
+        assertEquals("bounded", logEvents[0].activityStatus)
+        assertEquals("bounded", logEvents[0].reasonCode)
+
+        // 2. groups.continue rejects blank discussionEventId before sending RPC, sends room_id + discussion_event_id when valid
+        receivedRpcs.clear()
+        var continueRejected = false
+        try {
+            gateway.continueGroup("room-1", "   ")
+        } catch (_: IllegalArgumentException) {
+            continueRejected = true
+        }
+        assertTrue(continueRejected)
+        assertTrue(receivedRpcs.none { it.first == "groups.continue" })
+
+        gateway.continueGroup("room-1", "user-ev-10", profile = "default")
+        val continueParams = receivedRpcs.last { it.first == "groups.continue" }.second
+        assertEquals("room-1", continueParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("user-ev-10", continueParams["discussion_event_id"]?.jsonPrimitive?.content)
+        assertEquals("default", continueParams["profile"]?.jsonPrimitive?.content)
+
+        // 3. groups.retry rejects blank memberId, blank taskId, or executionGeneration < 1L
+        receivedRpcs.clear()
+        var retryBlankMember = false
+        try {
+            gateway.retryGroup("room-1", "", "task-77", 1L)
+        } catch (_: IllegalArgumentException) {
+            retryBlankMember = true
+        }
+        assertTrue(retryBlankMember)
+
+        var retryBlankTask = false
+        try {
+            gateway.retryGroup("room-1", "planner", "  ", 1L)
+        } catch (_: IllegalArgumentException) {
+            retryBlankTask = true
+        }
+        assertTrue(retryBlankTask)
+
+        var retryZeroGen = false
+        try {
+            gateway.retryGroup("room-1", "planner", "task-77", 0L)
+        } catch (_: IllegalArgumentException) {
+            retryZeroGen = true
+        }
+        assertTrue(retryZeroGen)
+        assertTrue(receivedRpcs.none { it.first == "groups.retry" })
+
+        // Valid normal retry + prepare:<room_id> stall retry
+        gateway.retryGroup("room-1", "planner", "task-77", 3L, profile = "coder")
+        val retryParams = receivedRpcs.last { it.first == "groups.retry" }.second
+        assertEquals("room-1", retryParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("planner", retryParams["member_id"]?.jsonPrimitive?.content)
+        assertEquals("task-77", retryParams["task_id"]?.jsonPrimitive?.content)
+        assertEquals(3L, retryParams["execution_generation"]?.jsonPrimitive?.long)
+        assertEquals("coder", retryParams["profile"]?.jsonPrimitive?.content)
+
+        val stallAction = snapshot.pendingRetries[1]
+        gateway.retryGroup("room-1", stallAction.memberId, stallAction.taskId, stallAction.executionGeneration)
+        val stallRetryParams = receivedRpcs.last { it.first == "groups.retry" }.second
+        assertEquals("prepare:room-1", stallRetryParams["task_id"]?.jsonPrimitive?.content)
+        assertEquals(1L, stallRetryParams["execution_generation"]?.jsonPrimitive?.long)
+
+        // 4. groups.stop sends room_id + cancel_id
+        gateway.stopGroup("room-1", cancelId = "cancel-42", profile = "default")
+        val stopParams = receivedRpcs.last { it.first == "groups.stop" }.second
+        assertEquals("room-1", stopParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("cancel-42", stopParams["cancel_id"]?.jsonPrimitive?.content)
+        assertEquals("default", stopParams["profile"]?.jsonPrimitive?.content)
+
+        gateway.disconnect()
+        gateway.close()
+    }
+
+    @Test
+    fun `parses tool_complete rich media, message_complete usage, resume image attachments, and ws invalidation events`() {
+        // 1. tool.complete inline_diff & image_path
+        val toolDone = HermesEventParser.parseFrame(
+            """
+            {
+              "jsonrpc": "2.0",
+              "method": "session.event",
+              "params": {
+                "session_id": "sess-rich",
+                "seq": 50,
+                "type": "tool.complete",
+                "payload": {
+                  "tool_id": "t-patch",
+                  "summary": "Patched MainActivity.kt",
+                  "duration_s": 0.42,
+                  "inline_diff": "--- a/Main.kt\n+++ b/Main.kt\n@@ -1 +1 @@\n-old\n+new",
+                  "image_path": "/tmp/hermes/preview.png"
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as HermesGatewayEvent.ToolComplete
+        assertEquals("t-patch", toolDone.toolId)
+        assertTrue(toolDone.inlineDiff?.contains("+new") == true)
+        assertEquals("/tmp/hermes/preview.png", toolDone.imagePath)
+
+        // 2. message.complete usage (input_tokens, output_tokens, cost_usd, duration_s / duration_seconds) & reasoning
+        val msgDone = HermesEventParser.parseFrame(
+            """
+            {
+              "jsonrpc": "2.0",
+              "method": "session.event",
+              "params": {
+                "session_id": "sess-rich",
+                "seq": 51,
+                "type": "message.complete",
+                "payload": {
+                  "text": "Applied patch.",
+                  "reasoning": "Verified diff lines",
+                  "usage": {
+                    "input_tokens": 1240,
+                    "output_tokens": 310,
+                    "cost_usd": 0.0045,
+                    "duration_s": 2.35
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as HermesGatewayEvent.MessageComplete
+        assertEquals("Applied patch.", msgDone.text)
+        assertEquals("Verified diff lines", msgDone.reasoning)
+        val usage = msgDone.usage
+        assertNotNull(usage)
+        assertEquals(1240, usage!!.inputTokens)
+        assertEquals(310, usage.outputTokens)
+        assertEquals(0.0045, usage.costUsd ?: 0.0, 0.00001)
+        assertEquals(2.35, usage.durationSeconds ?: 0.0, 0.001)
+
+        val msgDoneAlt = HermesEventParser.parseFrame(
+            """
+            {
+              "jsonrpc": "2.0",
+              "method": "session.event",
+              "params": {
+                "session_id": "sess-rich",
+                "seq": 52,
+                "type": "message.complete",
+                "payload": {
+                  "text": "Done",
+                  "duration_seconds": 1.8,
+                  "usage": {"input": 500, "output": 120, "cost_usd": 0.0012}
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as HermesGatewayEvent.MessageComplete
+        assertEquals(500, msgDoneAlt.usage?.inputTokens)
+        assertEquals(120, msgDoneAlt.usage?.outputTokens)
+        assertEquals(1.8, msgDoneAlt.usage?.durationSeconds ?: 0.0, 0.001)
+
+        // 3. session.resume image attachments across image_url, input_image, image, url, path, plus thinking preservation
+        val resumeRaw = """
+            {
+              "session_id": "sess-mm",
+              "messages": [
+                {
+                  "row_id": 10,
+                  "role": "user",
+                  "content": [
+                    {"type": "text", "text": "Compare these"},
+                    {"type": "image_url", "image_url": {"url": "https://cdn.example.com/a.jpg"}},
+                    {"type": "input_image", "input_image": "/srv/uploads/b.webp"},
+                    {"type": "image", "image": {"path": "/srv/uploads/c.png"}},
+                    {"type": "image_url", "url": "https://cdn.example.com/d.png"}
+                  ]
+                },
+                {
+                  "row_id": 11,
+                  "role": "assistant",
+                  "content": [
+                    {"type": "thinking", "thinking": "Comparing layouts"},
+                    {"type": "text", "text": "Here is the comparison."}
+                  ],
+                  "image_path": "/srv/out/diff.png"
+                }
+              ]
+            }
+        """.trimIndent()
+        val resumed = HermesEventParser.parseSessionResume(HermesJson.parseToJsonElement(resumeRaw).jsonObject)
+        assertEquals(2, resumed.messages.size)
+        val userMsg = resumed.messages[0]
+        assertEquals("Compare these", userMsg.content)
+        assertEquals(4, userMsg.attachments.size)
+        assertEquals("https://cdn.example.com/a.jpg", userMsg.attachments[0].previewUri)
+        assertEquals(null, userMsg.attachments[0].stagedServerPath)
+        assertEquals("/srv/uploads/b.webp", userMsg.attachments[1].previewUri)
+        assertEquals("/srv/uploads/b.webp", userMsg.attachments[1].stagedServerPath)
+        assertEquals("/srv/uploads/c.png", userMsg.attachments[2].previewUri)
+        assertEquals("https://cdn.example.com/d.png", userMsg.attachments[3].previewUri)
+
+        val assistantMsg = resumed.messages[1]
+        assertEquals("Here is the comparison.", assistantMsg.content)
+        assertEquals("Comparing layouts", assistantMsg.reasoning)
+        assertEquals(1, assistantMsg.attachments.size)
+        assertEquals("/srv/out/diff.png", assistantMsg.attachments[0].previewUri)
+
+        // 4. WS invalidation events: cron.changed, skills.changed, skin.changed (never Unknown)
+        val cronChanged = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"cron.changed","params":{"profile":"default","broadcast_id":"c-1"}}""",
+        ) as HermesGatewayEvent.CronChanged
+        assertEquals("default", cronChanged.profile)
+        assertEquals("c-1", cronChanged.broadcastId)
+
+        val skillsChanged = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"skills.changed","params":{"profile":"coder","broadcast_id":"s-1"}}""",
+        ) as HermesGatewayEvent.SkillsChanged
+        assertEquals("coder", skillsChanged.profile)
+        assertEquals("s-1", skillsChanged.broadcastId)
+
+        val skinChanged = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"skin.changed","params":{"name":"tinta-paper","profile":"default"}}""",
+        ) as HermesGatewayEvent.SkinChanged
+        assertEquals("tinta-paper", skinChanged.name)
+        assertEquals("default", skinChanged.profile)
     }
 
     private fun attemptWatermarks(): Boolean = true

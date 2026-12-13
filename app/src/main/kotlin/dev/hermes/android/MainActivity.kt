@@ -2,9 +2,11 @@ package dev.hermes.android
 
 import android.Manifest
 import android.app.Application
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,7 +20,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import dev.hermes.android.core.model.ThemeMode
@@ -28,10 +34,46 @@ import dev.hermes.android.widget.DoomieDeepLinks
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+data class PendingSharePayload(
+    val text: String? = null,
+    val uris: List<String> = emptyList(),
+    val mimeType: String? = null,
+    val isProcessText: Boolean = false,
+)
+
 sealed interface DeepLinkTarget {
-    data class Chat(val agentId: String?, val sessionKey: String?) : DeepLinkTarget
+    data class Chat(
+        val agentId: String?,
+        val sessionKey: String?,
+        val startDictation: Boolean = false,
+    ) : DeepLinkTarget
+
     data class NewChat(val agentId: String?) : DeepLinkTarget
     data class Project(val projectId: String) : DeepLinkTarget
+    data class ConnectPairing(val rawUri: String) : DeepLinkTarget
+    data class Share(
+        val text: String?,
+        val uris: List<String>,
+        val mimeType: String?,
+    ) : DeepLinkTarget
+
+    data class ProcessText(val selectedText: String) : DeepLinkTarget
+}
+
+fun DeepLinkTarget.toPendingSharePayloadOrNull(): PendingSharePayload? = when (this) {
+    is DeepLinkTarget.Share -> PendingSharePayload(
+        text = text,
+        uris = uris,
+        mimeType = mimeType,
+        isProcessText = false,
+    )
+    is DeepLinkTarget.ProcessText -> PendingSharePayload(
+        text = selectedText,
+        uris = emptyList(),
+        mimeType = "text/plain",
+        isProcessText = true,
+    )
+    else -> null
 }
 
 class HermesViewModel(application: Application) : AndroidViewModel(application) {
@@ -56,7 +98,10 @@ class MainActivity : ComponentActivity() {
     ) { /* Permission result handled automatically by NotificationHandler on next alert */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        splashScreen.setKeepOnScreenCondition { !viewModel.repository.state.value.isHydrated }
+
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -71,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> systemDark
             }
+            val view = LocalView.current
             LaunchedEffect(useDark) {
                 if (useDark) {
                     enableEdgeToEdge(
@@ -82,6 +128,10 @@ class MainActivity : ComponentActivity() {
                         statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
                         navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
                     )
+                }
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !useDark
+                    isAppearanceLightNavigationBars = !useDark
                 }
             }
             HermesApp(
@@ -122,6 +172,11 @@ class MainActivity : ComponentActivity() {
         viewModel.repository.setAppInForeground(true)
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.repository.setAppInForeground(true)
+    }
+
     override fun onStop() {
         super.onStop()
         viewModel.repository.setAppInForeground(false)
@@ -136,6 +191,75 @@ class MainActivity : ComponentActivity() {
     companion object {
         fun extractDeepLink(intent: Intent?): DeepLinkTarget? {
             if (intent == null) return null
+
+            when (intent.action) {
+                Intent.ACTION_SEND -> {
+                    val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    val extraText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    val clipText = if (extraText == null) extractClipText(intent.clipData) else null
+                    val primaryText = extraText ?: clipText
+                    val combinedText = when {
+                        subject != null && primaryText != null && !primaryText.startsWith(subject) ->
+                            "$subject\n$primaryText"
+                        primaryText != null -> primaryText
+                        else -> subject
+                    }
+                    val uris = buildList {
+                        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                            ?.let { add(it.toString()) }
+                        addAll(extractClipUris(intent.clipData))
+                    }.distinct()
+                    val mimeType = intent.type?.trim()?.takeIf { it.isNotEmpty() }
+                    return if (combinedText != null || uris.isNotEmpty()) {
+                        DeepLinkTarget.Share(
+                            text = combinedText,
+                            uris = uris,
+                            mimeType = mimeType,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: extractClipText(intent.clipData)
+                    val uris = buildList {
+                        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                            ?.forEach { uri ->
+                                if (uri != null) add(uri.toString())
+                            }
+                        addAll(extractClipUris(intent.clipData))
+                    }.distinct()
+                    val mimeType = intent.type?.trim()?.takeIf { it.isNotEmpty() }
+                    return if (text != null || uris.isNotEmpty()) {
+                        DeepLinkTarget.Share(
+                            text = text,
+                            uris = uris,
+                            mimeType = mimeType,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                Intent.ACTION_PROCESS_TEXT -> {
+                    val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                        ?.toString()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: return null
+                    return DeepLinkTarget.ProcessText(selectedText = selectedText)
+                }
+                Intent.ACTION_VIEW -> {
+                    DoomieDeepLinks.parseHermesUri(intent.data)?.let { return it }
+                }
+            }
+
             val agentId = intent.getStringExtra(DoomieDeepLinks.EXTRA_AGENT_ID)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -150,20 +274,40 @@ class MainActivity : ComponentActivity() {
                 DoomieDeepLinks.ACTION_OPEN_VOICE -> DeepLinkTarget.Chat(
                     agentId = agentId,
                     sessionKey = sessionKey,
+                    startDictation = true,
                 )
                 DoomieDeepLinks.ACTION_NEW_CHAT -> DeepLinkTarget.NewChat(agentId = agentId)
                 DoomieDeepLinks.ACTION_OPEN_PROJECT -> projectId?.let { DeepLinkTarget.Project(projectId = it) }
                 DoomieDeepLinks.ACTION_OPEN_CHAT -> DeepLinkTarget.Chat(
                     agentId = agentId,
                     sessionKey = sessionKey,
+                    startDictation = false,
                 )
-                else -> when {
+                else -> DoomieDeepLinks.parseHermesUri(intent.data) ?: when {
                     projectId != null -> DeepLinkTarget.Project(projectId = projectId)
                     sessionKey != null -> DeepLinkTarget.Chat(agentId = agentId, sessionKey = sessionKey)
                     agentId != null -> DeepLinkTarget.Chat(agentId = agentId, sessionKey = null)
                     else -> null
                 }
             }
+        }
+
+        private fun extractClipText(clipData: ClipData?): String? {
+            if (clipData == null) return null
+            for (i in 0 until clipData.itemCount) {
+                val text = clipData.getItemAt(i)?.text?.toString()?.trim()
+                if (!text.isNullOrEmpty()) return text
+            }
+            return null
+        }
+
+        private fun extractClipUris(clipData: ClipData?): List<String> {
+            if (clipData == null) return emptyList()
+            val uris = mutableListOf<String>()
+            for (i in 0 until clipData.itemCount) {
+                clipData.getItemAt(i)?.uri?.let { uris.add(it.toString()) }
+            }
+            return uris
         }
     }
 }

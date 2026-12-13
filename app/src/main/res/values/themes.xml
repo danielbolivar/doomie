@@ -1,8 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="Theme.HermesAndroid" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/midnight_bg</item>
-        <item name="android:statusBarColor">@color/midnight_bg</item>
-        <item name="android:navigationBarColor">@color/midnight_bg</item>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.Doomie" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper_bg</item>
+        <item name="android:statusBarColor">@color/paper_bg</item>
+        <item name="android:navigationBarColor">@color/paper_surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
+    </style>
+
+    <style name="Theme.HermesAndroid" parent="Theme.Doomie" />
+
+    <style name="Theme.Doomie.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/paper_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.Doomie</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
     </style>
 </resources>

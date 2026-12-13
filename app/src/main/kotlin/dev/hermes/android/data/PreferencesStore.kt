@@ -15,10 +15,13 @@ import dev.hermes.android.core.model.BackgroundSyncMode
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
+import dev.hermes.android.core.model.SavedServerEntry
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ThemeMode
+import dev.hermes.android.core.protocol.HermesJson
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
 
 private val Context.hermesDataStore: DataStore<Preferences> by preferencesDataStore(name = "hermes_prefs")
 
@@ -38,6 +41,7 @@ data class StoredSettings(
     val enabledCapabilities: Set<PhoneCapabilityKind> = emptySet(),
     val pushRelayUrl: String = "",
     val agentBuddyShapes: Map<String, BuddyShape> = emptyMap(),
+    val agentBuddyVisors: Map<String, Long> = emptyMap(),
     val sttEngineMode: SttEngineMode = SttEngineMode.SERVER_HERMES,
     val lastNotifiedSignatures: Map<String, String> = emptyMap(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -51,6 +55,9 @@ data class StoredSettings(
     val showRoutines: Boolean = true,
     val showAgentTechnicalTags: Boolean = false,
     val universalSearchEnabled: Boolean = true,
+    val savedServers: List<SavedServerEntry> = emptyList(),
+    val pushEnabled: Boolean = false,
+    val pushEndpoint: String = "",
 ) {
     fun isAgentNotificationsAllowed(agentId: String?, defaultAgentId: String): Boolean {
         if (!privateNotificationsEnabled) return false
@@ -87,6 +94,7 @@ class PreferencesStore(
         val ENABLED_CAPABILITIES = stringSetPreferencesKey("enabled_capabilities")
         val PUSH_RELAY_URL = stringPreferencesKey("push_relay_url")
         val AGENT_BUDDY_SHAPES = stringSetPreferencesKey("agent_buddy_shapes")
+        val AGENT_BUDDY_VISORS = stringSetPreferencesKey("agent_buddy_visors")
         val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
         val LAST_NOTIFIED_SIGNATURES = stringSetPreferencesKey("last_notified_signatures")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -100,6 +108,9 @@ class PreferencesStore(
         val SHOW_ROUTINES = booleanPreferencesKey("show_routines")
         val SHOW_AGENT_TECHNICAL_TAGS = booleanPreferencesKey("show_agent_technical_tags")
         val UNIVERSAL_SEARCH_ENABLED = booleanPreferencesKey("universal_search_enabled")
+        val SAVED_SERVERS = stringPreferencesKey("saved_servers")
+        val PUSH_ENABLED = booleanPreferencesKey("push_enabled")
+        val PUSH_ENDPOINT = stringPreferencesKey("push_endpoint")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -124,6 +135,22 @@ class PreferencesStore(
                 val id = entry.substring(0, sep).trim()
                 val shape = BuddyShape.fromWire(entry.substring(sep + 1)) ?: return@mapNotNull null
                 id to shape
+            }
+            .toMap()
+
+        val parsedBuddyVisors = prefs[Keys.AGENT_BUDDY_VISORS]
+            .orEmpty()
+            .mapNotNull { entry ->
+                val sep = entry.indexOf('=')
+                if (sep <= 0) return@mapNotNull null
+                val id = entry.substring(0, sep).trim()
+                val rawHex = entry.substring(sep + 1).trim().removePrefix("#").removePrefix("0x").removePrefix("0X")
+                val hex = when (rawHex.length) {
+                    6 -> rawHex.toLongOrNull(16)?.let { 0xFF000000L or it }
+                    8 -> rawHex.toLongOrNull(16)
+                    else -> null
+                } ?: return@mapNotNull null
+                id to hex
             }
             .toMap()
 
@@ -165,6 +192,8 @@ class PreferencesStore(
             }
             .toMap()
 
+        val parsedSavedServers = decodeSavedServers(prefs[Keys.SAVED_SERVERS])
+
         StoredSettings(
             serverUrl = prefs[Keys.SERVER_URL]?.trim().orEmpty(),
             authMode = parsedAuthMode,
@@ -177,6 +206,7 @@ class PreferencesStore(
             enabledCapabilities = parsedCapabilities,
             pushRelayUrl = prefs[Keys.PUSH_RELAY_URL].orEmpty(),
             agentBuddyShapes = parsedBuddyShapes,
+            agentBuddyVisors = parsedBuddyVisors,
             sttEngineMode = parsedSttEngineMode,
             lastNotifiedSignatures = parsedNotifiedSigs,
             themeMode = parsedThemeMode,
@@ -190,6 +220,9 @@ class PreferencesStore(
             showRoutines = prefs[Keys.SHOW_ROUTINES] ?: true,
             showAgentTechnicalTags = prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] ?: false,
             universalSearchEnabled = prefs[Keys.UNIVERSAL_SEARCH_ENABLED] ?: true,
+            savedServers = parsedSavedServers,
+            pushEnabled = prefs[Keys.PUSH_ENABLED] ?: false,
+            pushEndpoint = prefs[Keys.PUSH_ENDPOINT].orEmpty(),
         )
     }
 
@@ -233,12 +266,15 @@ class PreferencesStore(
     }
 
     suspend fun setDefaultTalkAgent(agentId: String, agentName: String = "") {
+        val cleanId = agentId.trim()
+        val cleanName = agentName.trim()
         dataStore.edit { prefs ->
             prefs.stripLegacy()
-            prefs[Keys.DEFAULT_TALK_AGENT_ID] = agentId.trim()
-            if (agentName.isNotBlank()) {
-                prefs[Keys.DEFAULT_TALK_AGENT_NAME] = agentName.trim()
-            } else if (agentId.isBlank()) {
+            val previousId = prefs[Keys.DEFAULT_TALK_AGENT_ID]?.trim().orEmpty()
+            prefs[Keys.DEFAULT_TALK_AGENT_ID] = cleanId
+            if (cleanName.isNotEmpty()) {
+                prefs[Keys.DEFAULT_TALK_AGENT_NAME] = cleanName
+            } else if (cleanId.isEmpty() || !cleanId.equals(previousId, ignoreCase = false)) {
                 prefs.remove(Keys.DEFAULT_TALK_AGENT_NAME)
             }
         }
@@ -293,6 +329,77 @@ class PreferencesStore(
         }
     }
 
+    suspend fun setPushEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.PUSH_ENABLED] = enabled
+        }
+    }
+
+    suspend fun savePushEndpoint(endpoint: String) {
+        val cleanEndpoint = endpoint.trim()
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            if (cleanEndpoint.isEmpty()) {
+                prefs.remove(Keys.PUSH_ENDPOINT)
+            } else {
+                prefs[Keys.PUSH_ENDPOINT] = cleanEndpoint
+            }
+        }
+    }
+
+    suspend fun saveServerEntry(entry: SavedServerEntry) {
+        val cleanUrl = normalizeServerUrl(entry.serverUrl)
+        if (cleanUrl.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val existing = decodeSavedServers(prefs[Keys.SAVED_SERVERS])
+            val previousMatch = existing.firstOrNull {
+                normalizeServerUrl(it.serverUrl).equals(cleanUrl, ignoreCase = true)
+            }
+            val resolvedLabel = entry.displayLabel.trim().ifEmpty {
+                previousMatch?.displayLabel?.trim().orEmpty()
+            }
+            val resolvedTimestamp = if (entry.lastConnectedAtMillis > 0L) {
+                entry.lastConnectedAtMillis
+            } else {
+                previousMatch?.lastConnectedAtMillis ?: 0L
+            }
+            val normalizedEntry = SavedServerEntry(
+                serverUrl = cleanUrl,
+                displayLabel = resolvedLabel,
+                lastConnectedAtMillis = resolvedTimestamp,
+            )
+            val updated = (listOf(normalizedEntry) + existing.filterNot {
+                normalizeServerUrl(it.serverUrl).equals(cleanUrl, ignoreCase = true)
+            }).take(MAX_SAVED_SERVERS)
+            prefs[Keys.SAVED_SERVERS] = HermesJson.encodeToString(
+                ListSerializer(SavedServerEntry.serializer()),
+                updated,
+            )
+        }
+    }
+
+    suspend fun removeSavedServer(serverUrl: String) {
+        val targetUrl = normalizeServerUrl(serverUrl)
+        if (targetUrl.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val existing = decodeSavedServers(prefs[Keys.SAVED_SERVERS])
+            val updated = existing.filterNot {
+                normalizeServerUrl(it.serverUrl).equals(targetUrl, ignoreCase = true)
+            }
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.SAVED_SERVERS)
+            } else {
+                prefs[Keys.SAVED_SERVERS] = HermesJson.encodeToString(
+                    ListSerializer(SavedServerEntry.serializer()),
+                    updated,
+                )
+            }
+        }
+    }
+
     suspend fun saveAgentBuddyShape(agentId: String, shape: BuddyShape) {
         val cleanId = agentId.trim()
         if (cleanId.isEmpty()) return
@@ -304,6 +411,21 @@ class PreferencesStore(
                 .toMutableSet()
             updated.add("$cleanId=${shape.wireValue}")
             prefs[Keys.AGENT_BUDDY_SHAPES] = updated
+        }
+    }
+
+    suspend fun saveAgentBuddyVisor(agentId: String, visorHex: Long) {
+        val cleanId = agentId.trim()
+        if (cleanId.isEmpty()) return
+        val formatted = String.format("#%06X", visorHex and 0xFFFFFFL)
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            val updated = prefs[Keys.AGENT_BUDDY_VISORS]
+                .orEmpty()
+                .filterNot { it.startsWith("$cleanId=") }
+                .toMutableSet()
+            updated.add("$cleanId=$formatted")
+            prefs[Keys.AGENT_BUDDY_VISORS] = updated
         }
     }
 
@@ -421,6 +543,8 @@ class PreferencesStore(
             prefs.remove(Keys.SERVER_URL)
             prefs.remove(Keys.AUTH_MODE)
             prefs.remove(Keys.PUSH_RELAY_URL)
+            prefs.remove(Keys.PUSH_ENABLED)
+            prefs.remove(Keys.PUSH_ENDPOINT)
             prefs.remove(Keys.LAST_NOTIFIED_SIGNATURES)
         }
     }
@@ -428,5 +552,47 @@ class PreferencesStore(
     private fun MutablePreferences.stripLegacy() {
         remove(Keys.LEGACY_BEARER_TOKEN)
         remove(Keys.LEGACY_DEMO_MODE)
+    }
+
+    private fun decodeSavedServers(rawJson: String?): List<SavedServerEntry> {
+        val trimmed = rawJson?.trim().orEmpty()
+        if (trimmed.isEmpty()) return emptyList()
+        val decoded = runCatching {
+            HermesJson.decodeFromString(ListSerializer(SavedServerEntry.serializer()), trimmed)
+        }.getOrDefault(emptyList())
+        if (decoded.isEmpty()) return emptyList()
+        val deduped = mutableListOf<SavedServerEntry>()
+        val seenUrls = mutableSetOf<String>()
+        for (entry in decoded) {
+            val cleanUrl = normalizeServerUrl(entry.serverUrl)
+            if (cleanUrl.isEmpty()) continue
+            val dedupKey = cleanUrl.lowercase()
+            if (seenUrls.add(dedupKey)) {
+                deduped.add(
+                    entry.copy(
+                        serverUrl = cleanUrl,
+                        displayLabel = entry.displayLabel.trim(),
+                    ),
+                )
+            }
+            if (deduped.size >= MAX_SAVED_SERVERS) break
+        }
+        return deduped
+    }
+
+    companion object {
+        const val MAX_SAVED_SERVERS = 10
+
+        internal fun normalizeServerUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return ""
+            return when {
+                trimmed.startsWith("https://", ignoreCase = true) ->
+                    "https://" + trimmed.substring(8).trimEnd('/')
+                trimmed.startsWith("http://", ignoreCase = true) ->
+                    "http://" + trimmed.substring(7).trimEnd('/')
+                else -> "https://$trimmed"
+            }
+        }
     }
 }

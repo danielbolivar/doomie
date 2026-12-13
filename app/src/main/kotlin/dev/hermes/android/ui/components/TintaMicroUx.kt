@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
@@ -40,17 +41,26 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.ui.theme.LocalReducedMotion
+import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+
+/**
+ * Enforces an accessible minimum touch target (>= 44.dp by default) on interactive UI elements.
+ */
+fun Modifier.tintaMinTouchTarget(minSize: Dp = MintTouch.icon): Modifier =
+    defaultMinSize(minWidth = minSize, minHeight = minSize)
 
 /**
  * Mechanical odometer-style vertical rolling digits for timers, unread counts, and percentages.
@@ -64,11 +74,14 @@ fun RollingCounterText(
 ) {
     val reducedMotion = LocalReducedMotion.current
     val tabularStyle = style.copy(fontFeatureSettings = "tnum")
+    val semanticsModifier = modifier.semantics(mergeDescendants = true) {
+        contentDescription = text
+    }
     if (reducedMotion) {
-        Text(text = text, style = tabularStyle, color = color, modifier = modifier)
+        Text(text = text, style = tabularStyle, color = color, modifier = semanticsModifier)
         return
     }
-    Row(modifier = modifier) {
+    Row(modifier = semanticsModifier) {
         text.forEachIndexed { idx, ch ->
             // Key right-to-left so 9 -> 10 or 0:59 -> 1:00 never scrambles existing slots
             key(text.length - idx) {

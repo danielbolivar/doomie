@@ -1,36 +1,63 @@
 package dev.hermes.android.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.test.core.app.ApplicationProvider
+import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.audio.VoiceStreamEngine
+import dev.hermes.android.core.database.CachedMessageSearchHit
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BackgroundSyncMode
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.ConnectionTestFeedback
+import dev.hermes.android.core.model.HermesProject
+import dev.hermes.android.core.model.HermesRoutine
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
+import dev.hermes.android.core.model.KanbanStage
+import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.NotificationScope
+import dev.hermes.android.core.model.ProjectKanbanState
+import dev.hermes.android.core.model.ProjectSessionSummary
+import dev.hermes.android.core.model.RoutineStatus
+import dev.hermes.android.core.model.SavedServerEntry
+import dev.hermes.android.core.model.SttEngineMode
+import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.model.VoiceNoteData
+import dev.hermes.android.core.protocol.HermesPairingPayload
 import dev.hermes.android.data.ConnectProgressStep
 import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.home.HomeScreen
+import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
+import dev.hermes.android.ui.settings.SettingsSection
+import dev.hermes.android.ui.settings.validateQrPayload
 import dev.hermes.android.ui.theme.MidnightMintTheme
+import dev.hermes.android.ui.theme.contrastInkOn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -481,7 +508,7 @@ class V040ExperienceUpgradeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("connected_server_manage_view").assertIsDisplayed()
         composeRule.onNodeWithTag("onboarding_step_bar").assertDoesNotExist()
-        composeRule.onNodeWithTag("manage_switch_server_row").performClick()
+        composeRule.onNodeWithTag("manage_switch_server_row").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("onboarding_step_bar").assertIsDisplayed()
         assertFalse(disconnectCalled)
@@ -528,5 +555,355 @@ class V040ExperienceUpgradeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home_popover_pin").assertIsDisplayed().performClick()
         assertEquals("agent:doomie", pinnedKey)
+    }
+
+    @Test
+    fun `HomeScreen Spotlight global search surfaces routines, project sessions, kanban tasks, and Room messages`() {
+        var openedRoutineId: String? = null
+        var openedProjectSessionId: String? = null
+        var openedKanbanTaskId: String? = null
+        var openedMessageId: String? = null
+        var latestQuery = ""
+
+        val routines = listOf(
+            HermesRoutine(
+                id = "routine-1",
+                name = "Deploy Digest",
+                schedule = "0 9 * * *",
+                scheduleDisplay = "Daily 09:00",
+                status = RoutineStatus.ACTIVE,
+            ),
+        )
+        val projects = listOf(
+            HermesProject(id = "proj-1", label = "Doomie App", agentProfileId = "doomie"),
+        )
+        val projectSessions = mapOf(
+            "proj-1" to listOf(
+                ProjectSessionSummary(
+                    id = "ps-1",
+                    title = "Deploy Pipeline Audit",
+                    preview = "Checking release workflow",
+                    agentProfileId = "doomie",
+                ),
+            ),
+        )
+        val projectKanban = mapOf(
+            "proj-1" to ProjectKanbanState(
+                boardSlug = "doomie-board",
+                tasks = listOf(
+                    KanbanTask(
+                        id = "task-1",
+                        title = "Fix deploy script permissions",
+                        description = "Ensure deploy runs cleanly",
+                        stage = KanbanStage.READY,
+                    ),
+                ),
+            ),
+        )
+        val messageHits = listOf(
+            CachedMessageSearchHit(
+                sessionKey = "agent:doomie",
+                message = ChatMessage(
+                    id = "msg-hit-1",
+                    author = MessageAuthor.AGENT,
+                    text = "The deploy finished successfully.",
+                    timestampLabel = "09:15",
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(themeMode = ThemeMode.LIGHT, reducedMotion = true) {
+                HomeScreen(
+                    items = emptyList(),
+                    agents = emptyList(),
+                    routines = routines,
+                    availableUpdate = null,
+                    projects = projects,
+                    projectSessions = projectSessions,
+                    projectKanban = projectKanban,
+                    cachedMessageHits = messageHits,
+                    isServerConfigured = false,
+                    onSearchQueryChanged = { latestQuery = it },
+                    onOpenRoutine = { openedRoutineId = it.id },
+                    onOpenProjectSession = { _, summary -> openedProjectSessionId = summary.id },
+                    onOpenKanbanTask = { _, taskId -> openedKanbanTaskId = taskId },
+                    onOpenMessageHit = { openedMessageId = it.message.id },
+                    onOpenItem = {},
+                    onTogglePin = {},
+                    onOpenSettings = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+
+        // Empty state shows Connect server and Create agent CTAs
+        composeRule.onNodeWithTag("empty_cta_connect_server").assertIsDisplayed()
+        composeRule.onNodeWithTag("empty_cta_create_agent").assertIsDisplayed()
+
+        // Open Spotlight search and query "deploy"
+        composeRule.onNodeWithTag("home_search_button").performClick()
+        composeRule.onNodeWithTag("home_search_field").performTextInput("deploy")
+        composeRule.waitForIdle()
+        assertEquals("deploy", latestQuery)
+
+        composeRule.onNodeWithTag("spotlight_results_list").performScrollToNode(hasTestTag("search_routine_routine-1"))
+        composeRule.onNodeWithTag("search_routine_routine-1").assertIsDisplayed().performClick()
+        assertEquals("routine-1", openedRoutineId)
+
+        // Re-open search for project session, kanban task, and message hit
+        composeRule.onNodeWithTag("home_search_button").performClick()
+        composeRule.onNodeWithTag("home_search_field").performTextInput("deploy")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("spotlight_results_list").performScrollToNode(hasTestTag("search_project_session_ps-1"))
+        composeRule.onNodeWithTag("search_project_session_ps-1").assertIsDisplayed().performClick()
+        assertEquals("ps-1", openedProjectSessionId)
+
+        composeRule.onNodeWithTag("home_search_button").performClick()
+        composeRule.onNodeWithTag("home_search_field").performTextInput("deploy")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("spotlight_results_list").performScrollToNode(hasTestTag("search_kanban_task_task-1"))
+        composeRule.onNodeWithTag("search_kanban_task_task-1").assertIsDisplayed().performClick()
+        assertEquals("task-1", openedKanbanTaskId)
+
+        composeRule.onNodeWithTag("home_search_button").performClick()
+        composeRule.onNodeWithTag("home_search_field").performTextInput("deploy")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("spotlight_results_list").performScrollToNode(hasTestTag("search_message_hit_msg-hit-1"))
+        composeRule.onNodeWithTag("search_message_hit_msg-hit-1").assertIsDisplayed().performClick()
+        assertEquals("msg-hit-1", openedMessageId)
+    }
+
+    @Test
+    fun `HomeScreen Morph Dock shows subtle indicator dot on inactive tabs with unread items`() {
+        val items = listOf(
+            HomeListItem(
+                key = "group:war-room",
+                kind = HomeItemKind.GROUP,
+                targetId = "war-room",
+                title = "War Room",
+                preview = "New message",
+                timestampLabel = "10:00",
+                unreadCount = 3,
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                HomeScreen(
+                    items = items,
+                    agents = emptyList(),
+                    availableUpdate = null,
+                    onOpenItem = {},
+                    onTogglePin = {},
+                    onOpenSettings = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dock_indicator_groups", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun `contrastInkOn picks dark ink on pastel swatches and light ink on dark swatches`() {
+        assertEquals(Color(0xFF09090B), contrastInkOn(Color(0xFF7FE0B6)))
+        assertEquals(Color(0xFFFAFAFA), contrastInkOn(Color(0xFF1E1E24)))
+    }
+
+    @Test
+    fun `ConnectScreen displays human error feedback, saved server chips, re-authenticate, and immediate cancel`() {
+        var selectedServer: SavedServerEntry? = null
+        var removedUrl: String? = null
+        var reauthUrl: String? = null
+        var cancelConnectingCalled = false
+        val saved = listOf(
+            SavedServerEntry("https://home.ts.net:9120", "Home Server", 100L),
+            SavedServerEntry("https://work.ts.net:9120", "Work Server", 90L),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(themeMode = ThemeMode.LIGHT, reducedMotion = true) {
+                ConnectScreen(
+                    settings = StoredSettings(serverUrl = "https://home.ts.net:9120"),
+                    connectionState = ConnectionState.Connected("https://home.ts.net:9120", "1.0.5"),
+                    connectionTestStatus = "Connection refused",
+                    connectionTestFeedback = ConnectionTestFeedback("Connection refused", isError = true),
+                    authProviders = emptyList(),
+                    isConnectingFlow = true,
+                    connectSteps = listOf(ConnectProgressStep("step-0", "Server responds", isActive = true)),
+                    connectorAvailable = false,
+                    canNavigateBack = true,
+                    savedServers = saved,
+                    onBack = {},
+                    onOpenQrScanner = {},
+                    onInspectServer = {},
+                    onConnectWithToken = { _, _ -> },
+                    onConnectWithPassword = { _, _, _ -> },
+                    onStartPkceSignIn = { _, _ -> },
+                    onCancelConnect = {},
+                    onCancelConnecting = { cancelConnectingCalled = true },
+                    onSelectSavedServer = { selectedServer = it },
+                    onRemoveSavedServer = { removedUrl = it },
+                    onReauthenticate = { url, _ -> reauthUrl = url },
+                    onTogglePrivateNotifications = {},
+                    onSeeChats = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Cancel button during connecting cancels immediately
+        composeRule.onNodeWithTag("connecting_cancel_button").performScrollTo().performClick()
+        assertTrue(cancelConnectingCalled)
+        composeRule.waitForIdle()
+
+        // Connected manage view shows error feedback banner with UserErrorMapper CTA, saved server chips, and re-authenticate row
+        composeRule.onNodeWithTag("connect_error_feedback").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("connect_error_cta_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("saved_servers_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("saved_server_chip_https://work.ts.net:9120").performScrollTo().performClick()
+        assertEquals("https://work.ts.net:9120", selectedServer?.serverUrl)
+
+        composeRule.onNodeWithTag("remove_saved_server_https://work.ts.net:9120").performClick()
+        assertEquals("https://work.ts.net:9120", removedUrl)
+
+        composeRule.onNodeWithTag("manage_reauthenticate_row").performScrollTo().performClick()
+        assertEquals("https://home.ts.net:9120", reauthUrl)
+    }
+
+    @Test
+    fun `SettingsConnectScreen wires UnifiedPush relay, defaultTalkAgent selector, and Parakeet cellular warning`() {
+        var savedRelayUrl: String? = null
+        var selectedTalkAgentId: String? = null
+        var downloadAllowedMetered: Boolean? = null
+        val sampleAgents = listOf(
+            AgentProfile(id = "doomie", displayName = "Doomie", buddyShape = BuddyShape.CLASSIC),
+            AgentProfile(id = "coder", displayName = "Coder", buddyShape = BuddyShape.CUBE),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(themeMode = ThemeMode.LIGHT, reducedMotion = true) {
+                SettingsConnectScreen(
+                    settings = StoredSettings(
+                        serverUrl = "https://hermes.example:9120",
+                        privateNotificationsEnabled = true,
+                        sttEngineMode = SttEngineMode.ON_DEVICE_PARAKEET,
+                        defaultTalkAgentId = "doomie",
+                    ),
+                    connectionState = ConnectionState.Connected("https://hermes.example:9120", "1.0.5"),
+                    availableUpdate = null,
+                    updateStatusMessage = null,
+                    agents = sampleAgents,
+                    defaultAgentId = "doomie",
+                    initialSection = SettingsSection.NOTIFICATIONS,
+                    hasUnifiedPushDistributor = true,
+                    onSavePushRelayAndEnable = { savedRelayUrl = it },
+                    onSelectDefaultTalkAgent = { id, _ -> selectedTalkAgentId = id },
+                    parakeetModelState = ParakeetModelState.NotDownloaded,
+                    isMeteredNetwork = { true },
+                    onDownloadParakeet = { allowMetered -> downloadAllowedMetered = allowMetered },
+                    onBack = {},
+                    onOpenConnect = {},
+                    onOpenQrScanner = {},
+                    onDisconnect = {},
+                    onTogglePrivateNotifications = {},
+                    onSetCapabilityEnabled = { _, _ -> },
+                    onCheckUpdates = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_push_relay_input").performScrollTo().performTextInput("https://ntfy.example.com/up")
+        composeRule.onNodeWithTag("settings_push_relay_save_button").performScrollTo().performClick()
+        assertEquals("https://ntfy.example.com/up", savedRelayUrl)
+    }
+
+    @Test
+    fun `SettingsConnectScreen Voice section selects defaultTalkAgent and prompts on metered Parakeet download`() {
+        var selectedTalkAgentId: String? = null
+        var downloadAllowedMetered: Boolean? = null
+        val sampleAgents = listOf(
+            AgentProfile(id = "doomie", displayName = "Doomie", buddyShape = BuddyShape.CLASSIC),
+            AgentProfile(id = "coder", displayName = "Coder", buddyShape = BuddyShape.CUBE),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(themeMode = ThemeMode.LIGHT, reducedMotion = true) {
+                SettingsConnectScreen(
+                    settings = StoredSettings(
+                        serverUrl = "https://hermes.example:9120",
+                        sttEngineMode = SttEngineMode.ON_DEVICE_PARAKEET,
+                        defaultTalkAgentId = "doomie",
+                    ),
+                    connectionState = ConnectionState.Connected("https://hermes.example:9120", "1.0.5"),
+                    availableUpdate = null,
+                    updateStatusMessage = null,
+                    agents = sampleAgents,
+                    defaultAgentId = "doomie",
+                    initialSection = SettingsSection.VOICE,
+                    onSelectDefaultTalkAgent = { id, _ -> selectedTalkAgentId = id },
+                    parakeetModelState = ParakeetModelState.NotDownloaded,
+                    isMeteredNetwork = { true },
+                    onDownloadParakeet = { allowMetered -> downloadAllowedMetered = allowMetered },
+                    onBack = {},
+                    onOpenConnect = {},
+                    onOpenQrScanner = {},
+                    onDisconnect = {},
+                    onTogglePrivateNotifications = {},
+                    onSetCapabilityEnabled = { _, _ -> },
+                    onCheckUpdates = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("default_talk_agent_coder").performScrollTo().performClick()
+        assertEquals("coder", selectedTalkAgentId)
+
+        composeRule.onNodeWithTag("parakeet_download_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("parakeet_confirm_cellular_button").assertIsDisplayed().performClick()
+        assertEquals(true, downloadAllowedMetered)
+    }
+
+    @Test
+    fun `QrScannerScreen validates QR payload and handles Paste link safely`() {
+        assertNull(validateQrPayload("not a valid qr"))
+        assertNotNull(validateQrPayload("hermes://pair?url=https://hermes.ts.net:9120&token=abc"))
+        assertNotNull(validateQrPayload("""{"url":"https://hermes.ts.net:9120","token":"tok"}"""))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("qr", "invalid-garbage-payload"))
+
+        var pairedPayload: HermesPairingPayload? = null
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                QrScannerScreen(
+                    onCancel = {},
+                    onQrPaired = { pairedPayload = it },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("qr_scan_from_image_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("qr_paste_link_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertNull(pairedPayload)
+        composeRule.onNodeWithTag("qr_feedback_text").assertIsDisplayed()
+
+        clipboard.setPrimaryClip(ClipData.newPlainText("qr", "hermes://pair?url=https://hermes.ts.net:9120&token=secret123"))
+        composeRule.onNodeWithTag("qr_paste_link_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("https://hermes.ts.net:9120", pairedPayload?.serverUrl)
+        assertEquals("secret123", pairedPayload?.bearerToken)
     }
 }

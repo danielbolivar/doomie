@@ -1,19 +1,27 @@
 package dev.hermes.android.ui.project
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +43,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -43,14 +54,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ViewColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,8 +72,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,24 +82,43 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import dev.hermes.android.R
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MintHaptics
@@ -94,16 +128,47 @@ import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.tactilePress
 import kotlinx.coroutines.launch
 
+private val AllWorkflowStages: List<KanbanStage> = listOf(
+    KanbanStage.TRIAGE,
+    KanbanStage.TODO,
+    KanbanStage.READY,
+    KanbanStage.RUNNING,
+    KanbanStage.REVIEW,
+    KanbanStage.BLOCKED,
+    KanbanStage.DONE,
+)
+
+private val PriorityKeys: List<String> = listOf("low", "medium", "high", "urgent")
+
+@Composable
+fun kanbanStageLabel(stage: KanbanStage): String = when (stage) {
+    KanbanStage.TRIAGE -> stringResource(R.string.kanban_stage_triage)
+    KanbanStage.TODO -> stringResource(R.string.kanban_stage_todo)
+    KanbanStage.READY -> stringResource(R.string.kanban_stage_ready)
+    KanbanStage.RUNNING -> stringResource(R.string.kanban_stage_running)
+    KanbanStage.REVIEW -> stringResource(R.string.kanban_stage_review)
+    KanbanStage.BLOCKED -> stringResource(R.string.kanban_stage_blocked)
+    KanbanStage.DONE -> stringResource(R.string.kanban_stage_done)
+}
+
+@Composable
+private fun priorityLabel(priority: String): String = when (priority.trim().lowercase()) {
+    "low" -> stringResource(R.string.kanban_priority_low)
+    "high" -> stringResource(R.string.kanban_priority_high)
+    "urgent" -> stringResource(R.string.kanban_priority_urgent)
+    else -> stringResource(R.string.kanban_priority_medium)
+}
+
 @Composable
 fun kanbanStageDotColor(stage: KanbanStage): Color {
     val colors = Tinta.colors
     return when (stage) {
-        KanbanStage.RUNNING -> if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+        KanbanStage.RUNNING -> colors.accent
         KanbanStage.BLOCKED -> colors.amber
         KanbanStage.READY -> colors.inkSecondary
         KanbanStage.TODO, KanbanStage.TRIAGE -> colors.inkMuted
-        KanbanStage.REVIEW -> colors.inkSecondary
-        KanbanStage.DONE -> if (colors.isDark) Color(0xFF7FE0B6) else Color(0xFF169868)
+        KanbanStage.REVIEW -> colors.accent.copy(alpha = 0.78f)
+        KanbanStage.DONE -> colors.success
     }
 }
 
@@ -139,7 +204,7 @@ fun KanbanS3StagePill(
 
     Row(
         modifier = modifier
-            .height(34.dp)
+            .tintaMinTouchTarget()
             .tactilePress(interaction, 0.95f)
             .clip(CircleShape)
             .background(bg)
@@ -148,7 +213,7 @@ fun KanbanS3StagePill(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -164,7 +229,7 @@ fun KanbanS3StagePill(
             Text(
                 text = count.toString(),
                 style = MaterialTheme.typography.labelSmall,
-                color = textColor.copy(alpha = if (selected) 0.78f else 0.65f),
+                color = textColor.copy(alpha = if (selected) 0.84f else 0.72f),
                 maxLines = 1,
             )
         }
@@ -220,17 +285,18 @@ private fun KanbanRunningDots(
 /**
  * Vista 1 Column Pager + S3 Flat Tonal Selector inside ProjectScreen.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectKanbanBoard(
     kanbanState: ProjectKanbanState,
     agents: List<AgentProfile>,
     projectAccentHex: Long,
-    onRefresh: () -> Unit,
+    onRefresh: () -> Unit = {},
     onOpenTask: (KanbanTask) -> Unit,
     onDispatchBoard: () -> Unit,
     onCreateBoard: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onMoveTask: (taskId: String, stage: KanbanStage) -> Unit = { _, _ -> },
+    onActiveStageChanged: (KanbanStage) -> Unit = {},
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
@@ -240,23 +306,25 @@ fun ProjectKanbanBoard(
         KanbanStage.visibleStagesFor(kanbanState.tasks)
     }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { stages.size })
+    val pillListState = rememberLazyListState()
     var lastHapticPage by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(Unit) {
+        onRefresh()
+    }
+
+    LaunchedEffect(pagerState.currentPage, stages) {
+        if (pagerState.currentPage in stages.indices) {
+            onActiveStageChanged(stages[pagerState.currentPage])
+            pillListState.animateScrollToItem(pagerState.currentPage)
+        }
         if (pagerState.currentPage != lastHapticPage) {
             lastHapticPage = pagerState.currentPage
             MintHaptics.tick(view)
         }
     }
 
-    PullToRefreshBox(
-        isRefreshing = kanbanState.isLoading,
-        onRefresh = {
-            MintHaptics.tick(view)
-            onRefresh()
-        },
-        modifier = modifier.fillMaxSize(),
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
         if (!kanbanState.isAvailable && kanbanState.tasks.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -280,15 +348,15 @@ fun ProjectKanbanBoard(
                     )
                 }
                 Text(
-                    text = "No Kanban board linked.",
+                    text = stringResource(R.string.kanban_no_board_title),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
                 Text(
-                    text = "Create a dedicated Kanban board for this project to track tasks here.",
+                    text = stringResource(R.string.kanban_no_board_subtitle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkMuted,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    textAlign = TextAlign.Center,
                 )
                 if (onCreateBoard != null) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -308,13 +376,16 @@ fun ProjectKanbanBoard(
                             .testTag("create_kanban_board_button"),
                     ) {
                         if (kanbanState.isLoading) {
-                            androidx.compose.material3.CircularProgressIndicator(
+                            CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = colors.onPrimary,
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Creating…", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = stringResource(R.string.action_creating),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
@@ -322,12 +393,15 @@ fun ProjectKanbanBoard(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Create Kanban board", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = stringResource(R.string.kanban_create_board),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                         }
                     }
                 }
             }
-            return@PullToRefreshBox
+            return@Box
         }
 
         Column(
@@ -345,7 +419,7 @@ fun ProjectKanbanBoard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "Board",
+                        text = stringResource(R.string.kanban_board_title),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )
@@ -363,19 +437,21 @@ fun ProjectKanbanBoard(
                     )
                 }
             }
-            // S3 Flat Tonal Stage Selector Rail (0 borders, flat surface -> surface3)
-            Row(
+
+            // S3 Flat Tonal Stage Selector Rail (auto-scrolls with pager)
+            LazyRow(
+                state = pillListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .testTag("kanban_stage_pill_rail"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                stages.forEachIndexed { idx, stage ->
+                itemsIndexed(stages, key = { _, stage -> stage.wireValue }) { idx, stage ->
                     val count = kanbanState.tasks.count { it.stage == stage }
                     KanbanS3StagePill(
-                        label = stage.label,
+                        label = kanbanStageLabel(stage),
                         count = count,
                         selected = pagerState.currentPage == idx,
                         highlightAmber = stage == KanbanStage.BLOCKED && count > 0,
@@ -418,6 +494,7 @@ fun ProjectKanbanBoard(
                 val columnTasks = remember(kanbanState.tasks, stage) {
                     kanbanState.tasks.filter { it.stage == stage }
                 }
+                val stageName = kanbanStageLabel(stage)
 
                 Column(
                     modifier = Modifier
@@ -444,7 +521,7 @@ fun ProjectKanbanBoard(
                                     .background(kanbanStageDotColor(stage)),
                             )
                             Text(
-                                text = stage.label,
+                                text = stageName,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (stage == KanbanStage.BLOCKED && columnTasks.isNotEmpty()) {
                                     colors.amber
@@ -461,24 +538,25 @@ fun ProjectKanbanBoard(
                             if (stage == KanbanStage.READY && columnTasks.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
+                                        .tintaMinTouchTarget()
                                         .clip(CircleShape)
                                         .background(colors.surfaceElevated)
                                         .clickable {
                                             MintHaptics.confirm(view)
                                             onDispatchBoard()
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Dispatch ready tasks",
+                                        contentDescription = stringResource(R.string.kanban_dispatch_ready),
                                         tint = colors.ink,
-                                        modifier = Modifier.size(13.dp),
+                                        modifier = Modifier.size(14.dp),
                                     )
                                     Text(
-                                        text = "Dispatch",
+                                        text = stringResource(R.string.kanban_dispatch),
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                         color = colors.ink,
                                     )
@@ -502,7 +580,7 @@ fun ProjectKanbanBoard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "Nothing in ${stage.label.lowercase()}.",
+                                text = stringResource(R.string.kanban_stage_empty, stageName.lowercase()),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkMuted,
                             )
@@ -522,6 +600,9 @@ fun ProjectKanbanBoard(
                                         MintHaptics.tap(view)
                                         onOpenTask(task)
                                     },
+                                    onMoveStage = { targetStage ->
+                                        onMoveTask(task.id, targetStage)
+                                    },
                                 )
                             }
                         }
@@ -532,116 +613,290 @@ fun ProjectKanbanBoard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KanbanTaskCard(
     task: KanbanTask,
     agent: AgentProfile?,
     fallbackAccentHex: Long,
     onClick: () -> Unit,
+    onMoveStage: (KanbanStage) -> Unit,
 ) {
+    val view = LocalView.current
     val colors = Tinta.colors
     val interaction = remember { MutableInteractionSource() }
     val agentName = agent?.displayName ?: task.agentProfileId.replaceFirstChar { it.uppercase() }
     val isBlocked = task.stage == KanbanStage.BLOCKED
     val isRunning = task.stage == KanbanStage.RUNNING
+    var showQuickMoveMenu by remember(task.id) { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .tactilePress(interaction, 0.985f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.bg)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
+    val quickMoveLabel = stringResource(R.string.kanban_quick_move)
+    val moveToTodoLabel = "${stringResource(R.string.kanban_quick_move)}: ${kanbanStageLabel(KanbanStage.TODO)}"
+    val moveToReadyLabel = "${stringResource(R.string.kanban_quick_move)}: ${kanbanStageLabel(KanbanStage.READY)}"
+    val moveToReviewLabel = "${stringResource(R.string.kanban_quick_move)}: ${kanbanStageLabel(KanbanStage.REVIEW)}"
+    val moveToDoneLabel = "${stringResource(R.string.kanban_quick_move)}: ${kanbanStageLabel(KanbanStage.DONE)}"
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = MintTouch.std)
+                .tactilePress(interaction, 0.985f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.bg)
+                .semantics {
+                    customActions = listOf(
+                        CustomAccessibilityAction(quickMoveLabel) {
+                            showQuickMoveMenu = true
+                            true
+                        },
+                        CustomAccessibilityAction(moveToTodoLabel) {
+                            onMoveStage(KanbanStage.TODO)
+                            true
+                        },
+                        CustomAccessibilityAction(moveToReadyLabel) {
+                            onMoveStage(KanbanStage.READY)
+                            true
+                        },
+                        CustomAccessibilityAction(moveToReviewLabel) {
+                            onMoveStage(KanbanStage.REVIEW)
+                            true
+                        },
+                        CustomAccessibilityAction(moveToDoneLabel) {
+                            onMoveStage(KanbanStage.DONE)
+                            true
+                        },
+                    )
+                }
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick,
+                    onLongClick = {
+                        MintHaptics.longPress(view)
+                        showQuickMoveMenu = true
+                    },
+                )
+                .padding(horizontal = 13.dp, vertical = 12.dp)
+                .testTag("kanban_task_${task.id}"),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = task.title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            .padding(horizontal = 13.dp, vertical = 12.dp)
-            .testTag("kanban_task_${task.id}"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = task.title,
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            color = colors.ink,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
 
-        if (task.statusNote.isNotBlank()) {
-            if (isRunning) {
-                KanbanRunningDots(
-                    label = task.statusNote,
-                    tint = colors.inkSecondary,
-                )
-            } else {
-                Text(
-                    text = task.statusNote,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isBlocked) colors.amber else colors.inkMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (task.statusNote.isNotBlank()) {
+                if (isRunning) {
+                    KanbanRunningDots(
+                        label = task.statusNote,
+                        tint = colors.inkSecondary,
+                    )
+                } else {
+                    Text(
+                        text = task.statusNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isBlocked) colors.amber else colors.inkMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    AgentAvatar(
+                        mood = when {
+                            isBlocked -> BuddyMood.WAITING_APPROVAL
+                            isRunning -> BuddyMood.USING_TOOL
+                            else -> BuddyMood.IDLE
+                        },
+                        size = 20.dp,
+                        accentColor = Color(agent?.accentHex ?: fallbackAccentHex),
+                        visorColor = Color(agent?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
+                        avatarDataUrl = agent?.avatarDataUrl,
+                        buddyShape = agent?.buddyShape ?: BuddyShape.defaultFor(task.agentProfileId),
+                        animationSeed = "task:${task.id}",
+                        showDisc = false,
+                    )
+                    Text(
+                        text = agentName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (task.branch.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = task.branch,
+                        style = HermesMonoStyle.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.surface)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                AgentAvatar(
-                    mood = when {
-                        isBlocked -> BuddyMood.WAITING_APPROVAL
-                        isRunning -> BuddyMood.USING_TOOL
-                        else -> BuddyMood.IDLE
-                    },
-                    size = 20.dp,
-                    accentColor = Color(agent?.accentHex ?: fallbackAccentHex),
-                    avatarDataUrl = agent?.avatarDataUrl,
-                    buddyShape = agent?.buddyShape ?: BuddyShape.defaultFor(task.agentProfileId),
-                    animationSeed = "task:${task.id}",
-                    showDisc = false,
-                )
-                Text(
-                    text = agentName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        KanbanQuickMovePopup(
+            expanded = showQuickMoveMenu,
+            task = task,
+            onDismiss = { showQuickMoveMenu = false },
+            onSelectStage = { targetStage ->
+                showQuickMoveMenu = false
+                if (targetStage != task.stage) {
+                    MintHaptics.confirm(view)
+                    onMoveStage(targetStage)
+                }
+            },
+        )
+    }
+}
 
-            if (task.branch.isNotBlank()) {
-                Spacer(modifier = Modifier.width(8.dp))
+@Composable
+private fun KanbanQuickMovePopup(
+    expanded: Boolean,
+    task: KanbanTask,
+    onDismiss: () -> Unit,
+    onSelectStage: (KanbanStage) -> Unit,
+) {
+    if (!expanded) return
+    val colors = Tinta.colors
+    val density = LocalDensity.current
+    val marginPx = with(density) { 14.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val topSafePx = with(density) { 56.dp.roundToPx() }
+
+    val positionProvider = remember(marginPx, gapPx, topSafePx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                val x = (anchorBounds.right - popupContentSize.width - marginPx).coerceIn(marginPx, maxX)
+                val belowY = anchorBounds.bottom + gapPx
+                val maxY = (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(topSafePx)
+                val y = if (belowY <= maxY) {
+                    belowY
+                } else {
+                    (anchorBounds.top - popupContentSize.height - gapPx).coerceIn(topSafePx, maxY)
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        val enterAnim = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            )
+        }
+        Surface(
+            color = colors.surfaceElevated,
+            shape = RoundedCornerShape(16.dp),
+            shadowElevation = 10.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .width(216.dp)
+                .graphicsLayer {
+                    val p = enterAnim.value
+                    alpha = p.coerceIn(0f, 1f)
+                    val s = 0.90f + 0.10f * p
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(0.85f, 0f)
+                }
+                .testTag("kanban_quick_move_menu_${task.id}"),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 6.dp)) {
                 Text(
-                    text = task.branch,
-                    style = HermesMonoStyle.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                    text = stringResource(R.string.kanban_quick_move),
+                    style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.surface)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
                 )
+                HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                AllWorkflowStages.forEach { st ->
+                    val isCurrent = st == task.stage
+                    val interaction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = MintTouch.icon)
+                            .tactilePress(interaction, 0.97f)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                onSelectStage(st)
+                            }
+                            .padding(horizontal = 15.dp, vertical = 10.dp)
+                            .testTag("kanban_quick_move_${st.wireValue}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(kanbanStageDotColor(st)),
+                        )
+                        Text(
+                            text = kanbanStageLabel(st),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isCurrent) colors.ink else colors.inkSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isCurrent) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 /**
- * Full-screen Kanban Task Detail (zero modal) — flat S3 tonal column mover + worker session jump.
+ * Full-screen Kanban Task Detail (zero modal) — flat S3 tonal column mover, full task editing,
+ * delete confirmation dialog, and worker session jump.
  */
 @Composable
 fun KanbanTaskDetailScreen(
@@ -653,9 +908,47 @@ fun KanbanTaskDetailScreen(
     onMoveStage: (KanbanStage) -> Unit,
     onOpenWorkerSession: (() -> Unit)?,
     onDeleteTask: () -> Unit,
+    onUpdateTask: (
+        title: String?,
+        description: String?,
+        stage: KanbanStage?,
+        assignee: String?,
+        branch: String?,
+        priority: String?,
+    ) -> Unit = { _, _, _, _, _, _ -> },
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+    var isEditing by rememberSaveable(task.id) { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable(task.id) { mutableStateOf(false) }
+
+    BackHandler(enabled = isEditing) {
+        isEditing = false
+    }
+
+    if (isEditing) {
+        KanbanTaskFormScreen(
+            headerTitle = stringResource(R.string.kanban_edit_task),
+            confirmLabel = stringResource(R.string.action_save),
+            submitLabel = stringResource(R.string.action_save_changes),
+            projectLabel = projectLabel,
+            agents = agents,
+            initialTitle = task.title,
+            initialDescription = task.description,
+            initialStage = task.stage,
+            initialAssignee = task.agentProfileId,
+            initialBranch = task.branch,
+            initialPriority = task.priority.ifBlank { "medium" },
+            testTag = "edit_kanban_task_screen",
+            onCancel = { isEditing = false },
+            onConfirm = { title, desc, stage, assignee, branch, priority ->
+                onUpdateTask(title, desc, stage, assignee, branch, priority)
+                isEditing = false
+            },
+        )
+        return
+    }
+
     val agent = agents.firstOrNull { it.id == task.agentProfileId }
     val agentName = agent?.displayName ?: task.agentProfileId.replaceFirstChar { it.uppercase() }
     val isBlocked = task.stage == KanbanStage.BLOCKED
@@ -682,11 +975,11 @@ fun KanbanTaskDetailScreen(
                         MintHaptics.tap(view)
                         onBack()
                     },
-                    modifier = Modifier.size(MintTouch.icon),
+                    modifier = Modifier.tintaMinTouchTarget(),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to board",
+                        contentDescription = stringResource(R.string.kanban_back_to_board),
                         tint = colors.ink,
                     )
                 }
@@ -713,15 +1006,33 @@ fun KanbanTaskDetailScreen(
 
                 IconButton(
                     onClick = {
-                        MintHaptics.reject(view)
-                        onDeleteTask()
-                        onBack()
+                        MintHaptics.tap(view)
+                        isEditing = true
                     },
-                    modifier = Modifier.size(MintTouch.icon),
+                    modifier = Modifier
+                        .tintaMinTouchTarget()
+                        .testTag("kanban_edit_task_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = stringResource(R.string.kanban_edit_task),
+                        tint = colors.ink,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showDeleteConfirm = true
+                    },
+                    modifier = Modifier
+                        .tintaMinTouchTarget()
+                        .testTag("kanban_delete_task_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Delete task",
+                        contentDescription = stringResource(R.string.kanban_delete_task),
                         tint = colors.inkMuted,
                         modifier = Modifier.size(20.dp),
                     )
@@ -755,6 +1066,7 @@ fun KanbanTaskDetailScreen(
                     },
                     size = 38.dp,
                     accentColor = Color(agent?.accentHex ?: fallbackAccentHex),
+                    visorColor = Color(agent?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
                     avatarDataUrl = agent?.avatarDataUrl,
                     buddyShape = agent?.buddyShape ?: BuddyShape.defaultFor(task.agentProfileId),
                     animationSeed = "task-detail:${task.id}",
@@ -774,6 +1086,23 @@ fun KanbanTaskDetailScreen(
                         )
                     }
                 }
+                if (task.priority.isNotBlank()) {
+                    val pNorm = task.priority.trim().lowercase()
+                    val pColor = when (pNorm) {
+                        "urgent" -> colors.danger
+                        "high" -> colors.amber
+                        else -> colors.inkSecondary
+                    }
+                    Text(
+                        text = priorityLabel(pNorm),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = pColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surface)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
                 if (task.branch.isNotBlank()) {
                     Text(
                         text = task.branch,
@@ -787,10 +1116,10 @@ fun KanbanTaskDetailScreen(
                 }
             }
 
-            // Column mover (flat S3 tonal pills)
+            // Column mover (flat S3 tonal pills across all workflow stages including Triage & Review)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Stage",
+                    text = stringResource(R.string.kanban_stage_label),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.inkMuted,
                 )
@@ -800,9 +1129,9 @@ fun KanbanTaskDetailScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    KanbanStage.coreOrder.forEach { st ->
+                    AllWorkflowStages.forEach { st ->
                         KanbanS3StagePill(
-                            label = st.label,
+                            label = kanbanStageLabel(st),
                             selected = task.stage == st,
                             highlightAmber = st == KanbanStage.BLOCKED && task.stage != st,
                             onClick = {
@@ -811,6 +1140,7 @@ fun KanbanTaskDetailScreen(
                                     onMoveStage(st)
                                 }
                             },
+                            modifier = Modifier.testTag("kanban_detail_stage_${st.wireValue}"),
                         )
                     }
                 }
@@ -826,7 +1156,7 @@ fun KanbanTaskDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "Details",
+                        text = stringResource(R.string.kanban_details_label),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.inkMuted,
                     )
@@ -854,12 +1184,68 @@ fun KanbanTaskDetailScreen(
                     ),
                 ) {
                     Text(
-                        text = if (isBlocked) "Open worker chat to unblock" else "Inspect worker session",
+                        text = if (isBlocked) {
+                            stringResource(R.string.kanban_unblock_worker_cta)
+                        } else {
+                            stringResource(R.string.kanban_inspect_worker_cta)
+                        },
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.ink,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = stringResource(R.string.kanban_delete_task_confirm_title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.kanban_delete_task_confirm_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        MintHaptics.reject(view)
+                        showDeleteConfirm = false
+                        onDeleteTask()
+                        onBack()
+                    },
+                    modifier = Modifier
+                        .tintaMinTouchTarget()
+                        .testTag("kanban_delete_confirm_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_delete),
+                        color = colors.danger,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.tintaMinTouchTarget(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        color = colors.inkSecondary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -881,17 +1267,68 @@ fun CreateKanbanTaskScreen(
         branch: String,
         priority: String,
     ) -> Unit,
+    initialStage: KanbanStage = KanbanStage.TODO,
+    backHandlerEnabled: Boolean = true,
+) {
+    BackHandler(enabled = backHandlerEnabled, onBack = onCancel)
+
+    KanbanTaskFormScreen(
+        headerTitle = stringResource(R.string.kanban_new_task),
+        confirmLabel = stringResource(R.string.action_create),
+        submitLabel = stringResource(R.string.kanban_create_task),
+        projectLabel = projectLabel,
+        agents = agents,
+        initialTitle = "",
+        initialDescription = "",
+        initialStage = initialStage,
+        initialAssignee = defaultAgentId.ifBlank { agents.firstOrNull()?.id ?: "default" },
+        initialBranch = defaultBranch,
+        initialPriority = "medium",
+        testTag = "create_kanban_task_screen",
+        onCancel = onCancel,
+        onConfirm = onConfirm,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KanbanTaskFormScreen(
+    headerTitle: String,
+    confirmLabel: String,
+    submitLabel: String,
+    projectLabel: String,
+    agents: List<AgentProfile>,
+    initialTitle: String,
+    initialDescription: String,
+    initialStage: KanbanStage,
+    initialAssignee: String,
+    initialBranch: String,
+    initialPriority: String,
+    testTag: String,
+    onCancel: () -> Unit,
+    onConfirm: (
+        title: String,
+        description: String,
+        stage: KanbanStage,
+        assignee: String,
+        branch: String,
+        priority: String,
+    ) -> Unit,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
-    val accentSky = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
 
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var stage by remember { mutableStateOf(KanbanStage.TODO) }
-    var assignee by remember { mutableStateOf(defaultAgentId.ifBlank { agents.firstOrNull()?.id ?: "default" }) }
-    var branch by remember { mutableStateOf(defaultBranch) }
-    var priority by remember { mutableStateOf("medium") }
+    var title by rememberSaveable(initialTitle) { mutableStateOf(initialTitle) }
+    var description by rememberSaveable(initialDescription) { mutableStateOf(initialDescription) }
+    var stageName by rememberSaveable(initialStage.name) { mutableStateOf(initialStage.name) }
+    val stage = remember(stageName) {
+        runCatching { KanbanStage.valueOf(stageName) }.getOrDefault(initialStage)
+    }
+    var assignee by rememberSaveable(initialAssignee) {
+        mutableStateOf(initialAssignee.ifBlank { agents.firstOrNull()?.id ?: "default" })
+    }
+    var branch by rememberSaveable(initialBranch) { mutableStateOf(initialBranch) }
+    var priority by rememberSaveable(initialPriority) { mutableStateOf(initialPriority.ifBlank { "medium" }) }
 
     val canSubmit = title.isNotBlank()
 
@@ -906,7 +1343,7 @@ fun CreateKanbanTaskScreen(
             )
             .navigationBarsPadding()
             .imePadding()
-            .testTag("create_kanban_task_screen"),
+            .testTag(testTag),
     ) {
         Row(
             modifier = Modifier
@@ -916,18 +1353,26 @@ fun CreateKanbanTaskScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "Cancel",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.inkMuted,
+            Box(
                 modifier = Modifier
+                    .tintaMinTouchTarget()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onCancel)
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-            )
+                    .clickable {
+                        MintHaptics.tap(view)
+                        onCancel()
+                    }
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkMuted,
+                )
+            }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "New task",
+                    text = headerTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
@@ -937,18 +1382,23 @@ fun CreateKanbanTaskScreen(
                     color = colors.inkMuted,
                 )
             }
-            Text(
-                text = "Create",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = if (canSubmit) accentSky else colors.inkMuted.copy(alpha = 0.45f),
+            Box(
                 modifier = Modifier
+                    .tintaMinTouchTarget()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = canSubmit) {
                         MintHaptics.confirm(view)
                         onConfirm(title.trim(), description.trim(), stage, assignee, branch.trim(), priority)
                     }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-            )
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = confirmLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (canSubmit) colors.accent else colors.inkDim,
+                )
+            }
         }
         HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
 
@@ -957,51 +1407,51 @@ fun CreateKanbanTaskScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .testTag("task_form_scroll"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             KanbanTextField(
                 value = title,
                 onValueChange = { title = it },
-                label = "Task title",
-                placeholder = "e.g. Add offline cache for board tasks",
+                label = stringResource(R.string.kanban_task_title_label),
+                placeholder = stringResource(R.string.kanban_task_title_hint),
                 modifier = Modifier.testTag("create_task_title_field"),
             )
 
             Text(
-                text = "Column",
+                text = stringResource(R.string.kanban_column_label),
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.inkSecondary,
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf(KanbanStage.TODO, KanbanStage.READY, KanbanStage.RUNNING, KanbanStage.BLOCKED).forEach { st ->
+                AllWorkflowStages.forEach { st ->
                     KanbanS3StagePill(
-                        label = st.label,
+                        label = kanbanStageLabel(st),
                         selected = stage == st,
                         onClick = {
                             MintHaptics.tap(view)
-                            stage = st
+                            stageName = st.name
                         },
+                        modifier = Modifier.testTag("task_form_stage_${st.wireValue}"),
                     )
                 }
             }
 
             if (agents.isNotEmpty()) {
                 Text(
-                    text = "Assignee",
+                    text = stringResource(R.string.kanban_assignee_label),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.inkSecondary,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     agents.forEach { agent ->
                         KanbanS3StagePill(
@@ -1016,21 +1466,47 @@ fun CreateKanbanTaskScreen(
                 }
             }
 
+            Text(
+                text = stringResource(R.string.kanban_priority_label),
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.inkSecondary,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PriorityKeys.forEach { pKey ->
+                    KanbanS3StagePill(
+                        label = priorityLabel(pKey),
+                        selected = priority.equals(pKey, ignoreCase = true),
+                        highlightAmber = pKey == "urgent" && !priority.equals(pKey, ignoreCase = true),
+                        onClick = {
+                            MintHaptics.tap(view)
+                            priority = pKey
+                        },
+                        modifier = Modifier.testTag("task_form_priority_$pKey"),
+                    )
+                }
+            }
+
             KanbanTextField(
                 value = branch,
                 onValueChange = { branch = it },
-                label = "Branch (optional)",
-                placeholder = "main",
+                label = stringResource(R.string.kanban_branch_label),
+                placeholder = stringResource(R.string.kanban_branch_hint),
+                modifier = Modifier.testTag("task_form_branch_field"),
             )
 
             KanbanTextField(
                 value = description,
                 onValueChange = { description = it },
-                label = "Description (optional)",
-                placeholder = "Acceptance criteria or context for the worker",
+                label = stringResource(R.string.kanban_description_label),
+                placeholder = stringResource(R.string.kanban_description_hint),
                 singleLine = false,
                 minLines = 3,
                 maxLines = 6,
+                modifier = Modifier.testTag("task_form_description_field"),
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -1042,14 +1518,15 @@ fun CreateKanbanTaskScreen(
                 enabled = canSubmit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(MintTouch.std),
+                    .height(MintTouch.std)
+                    .testTag("task_form_submit_button"),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.primary,
                     contentColor = colors.onPrimary,
                 ),
             ) {
-                Text("Create task", style = MaterialTheme.typography.labelLarge)
+                Text(submitLabel, style = MaterialTheme.typography.labelLarge)
             }
         }
     }

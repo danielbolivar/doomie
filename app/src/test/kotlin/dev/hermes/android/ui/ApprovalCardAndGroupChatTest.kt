@@ -1,5 +1,7 @@
 package dev.hermes.android.ui
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
@@ -11,6 +13,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -19,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import dev.hermes.android.TestFixtures
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ChatMessage
+import dev.hermes.android.core.model.GroupPendingRetryAction
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.ui.chat.ApprovalCard
 import dev.hermes.android.ui.chat.ChatScreen
@@ -29,8 +33,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w412dp-h915dp-420dpi")
 class ApprovalCardAndGroupChatTest {
 
     @get:Rule
@@ -273,5 +280,143 @@ class ApprovalCardAndGroupChatTest {
         composeRule.onNodeWithTag("clarify_custom_input_q-notes").performTextReplacement("")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("clarify_submit_button").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `ApprovalCard shows host in details and copies command to clipboard`() {
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = TestFixtures.highRiskApprovalSession(),
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("approval_details_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("workstation").assertExists()
+
+        composeRule.onNodeWithTag("approval_copy_command_button").performClick()
+        composeRule.waitForIdle()
+
+        val clipboard = RuntimeEnvironment.getApplication()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(
+            "rm -rf /var/tmp/hermes-build-cache",
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+        )
+    }
+
+    @Test
+    fun `ClarifyCard displays ClarifyOption descriptions beneath option labels`() {
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = TestFixtures.clarifySession(),
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Pre-release cluster").assertExists()
+        composeRule.onNodeWithText("Live traffic").assertExists()
+    }
+
+    @Test
+    fun `Group Turn Controls show inline status bar for paused and retry states and gate ManageGroup buttons`() {
+        var continuedGroupId: String? = null
+        var retriedGroupId: String? = null
+        val session = TestFixtures.groupRoomSession().copy(
+            isStreaming = false,
+            pausedDiscussionEventId = "evt-round-limit",
+            pendingGroupRetries = listOf(
+                GroupPendingRetryAction(
+                    kind = "retry",
+                    memberId = "spark",
+                    taskId = "task-9",
+                    executionGeneration = 1L,
+                ),
+            ),
+            groupLastError = "Spark timed out",
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = session,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                    onContinueGroup = { continuedGroupId = it },
+                    onRetryGroup = { retriedGroupId = it },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("group_turn_status_bar").assertExists()
+        composeRule.onNodeWithText("Spark timed out").assertExists()
+        composeRule.onNodeWithTag("group_status_continue_button").performClick()
+        assertEquals("room-squad", continuedGroupId)
+
+        composeRule.onNodeWithTag("group_status_retry_button").performClick()
+        assertEquals("room-squad", retriedGroupId)
+
+        composeRule.onNodeWithTag("group_manage_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("manage_group_continue_button").assertIsEnabled()
+        composeRule.onNodeWithTag("manage_group_retry_button").assertIsEnabled()
+        composeRule.onNodeWithText("Discussion reached round limit").assertExists()
+    }
+
+    @Test
+    fun `Group chat supports @all autocomplete chip and tappable speaker headers`() {
+        var sentMentions: List<String>? = null
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = TestFixtures.groupRoomSession(),
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, mentions -> sentMentions = mentions },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Tap first speaker header -> inserts "@Doomie "
+        composeRule.onAllNodesWithTag("group_turn_header").onFirst().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasTestTag("chat_composer_input") and hasText("@Doomie ", substring = true)).assertExists()
+
+        // Type "@" -> pick "@all" autocomplete chip
+        composeRule.onNodeWithTag("chat_composer_input").performTextReplacement("@")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("mention_all_chip").assertExists().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("doomie", "spark", "coder"), sentMentions)
     }
 }

@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import dev.hermes.android.R
 
 /**
  * Registers Doomie's Android notification channels on API 26+.
@@ -20,26 +21,26 @@ object NotificationChannels {
 
         val approvals = NotificationChannel(
             CHANNEL_APPROVALS,
-            "Approvals & Prompts",
+            context.getString(R.string.notif_channel_approvals_name),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Actionable approval, clarify, sudo, and secret requests from Hermes agents."
+            description = context.getString(R.string.notif_channel_approvals_desc)
         }
 
         val replies = NotificationChannel(
             CHANNEL_REPLIES,
-            "Agent Replies",
+            context.getString(R.string.notif_channel_replies_name),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Background chat replies and scheduled deliveries from Doomie."
+            description = context.getString(R.string.notif_channel_replies_desc)
         }
 
         val voice = NotificationChannel(
             CHANNEL_VOICE,
-            "Active Voice",
+            context.getString(R.string.notif_channel_voice_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Active voice capture session indicator."
+            description = context.getString(R.string.notif_channel_voice_desc)
             setShowBadge(false)
         }
 
@@ -47,10 +48,10 @@ object NotificationChannels {
         // and users can safely disable this channel alone in Android Settings for 0 visual noise.
         val sync = NotificationChannel(
             CHANNEL_SYNC,
-            "Background Sync (Optional Indicator)",
+            context.getString(R.string.notif_channel_sync_name),
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "Silent background connection keep-alive. Safe to turn off here without affecting agent alerts."
+            description = context.getString(R.string.notif_channel_sync_desc)
             setShowBadge(false)
             enableLights(false)
             enableVibration(false)

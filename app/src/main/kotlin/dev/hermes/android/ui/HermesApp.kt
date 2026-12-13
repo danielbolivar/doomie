@@ -1,5 +1,10 @@
 package dev.hermes.android.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -19,33 +24,40 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -53,49 +65,72 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.DeepLinkTarget
-import dev.hermes.android.audio.ParakeetModelState
+import dev.hermes.android.PendingSharePayload
+import dev.hermes.android.R
 import dev.hermes.android.audio.VoiceNotePlayer
+import dev.hermes.android.core.database.CachedMessageSearchHit
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
+import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.HomeFilter
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.PinnedEntry
+import dev.hermes.android.core.model.ProjectKanbanState
+import dev.hermes.android.core.model.ProjectSessionSummary
+import dev.hermes.android.core.model.ThemeMode
+import dev.hermes.android.core.protocol.HermesQrParser
+import dev.hermes.android.data.AppUiState
 import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.shortcuts.DoomieShortcuts
+import dev.hermes.android.toPendingSharePayloadOrNull
 import dev.hermes.android.ui.chat.ChatScreen
+import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.LocalServerMediaBridge
 import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.ServerMediaBridge
 import dev.hermes.android.ui.components.UpdateBottomSheet
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.home.HomeScreen
 import dev.hermes.android.ui.home.UniversalSearchAction
 import dev.hermes.android.ui.project.KanbanTaskDetailScreen
 import dev.hermes.android.ui.project.ProjectScreen
 import dev.hermes.android.ui.routines.RoutineDetailScreen
+import dev.hermes.android.ui.routines.RoutineRunDetailScreen
 import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.settings.SettingsSection
-import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.LocalAnimatedVisibilityScope
+import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.LocalSharedTransitionScope
 import dev.hermes.android.ui.theme.MidnightMintTheme
 import dev.hermes.android.ui.theme.MintHaptics
@@ -104,20 +139,110 @@ import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.Tinta
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 sealed interface ScreenRoute {
     data object Connect : ScreenRoute
     data object Home : ScreenRoute
     data class Project(val projectId: String) : ScreenRoute
     data class RoutineDetail(val routineId: String) : ScreenRoute
+    data class RoutineRunDetail(val routineId: String, val runId: String) : ScreenRoute
     data class KanbanTaskDetail(val projectId: String, val taskId: String) : ScreenRoute
     data class Chat(val sessionKey: String) : ScreenRoute
     data class Settings(val initialSection: SettingsSection = SettingsSection.ROOT) : ScreenRoute
     data object QrScanner : ScreenRoute
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+private fun encodeScreenRoute(route: ScreenRoute): String = when (route) {
+    ScreenRoute.Connect -> "connect"
+    ScreenRoute.Home -> "home"
+    ScreenRoute.QrScanner -> "qr"
+    is ScreenRoute.Project -> "project:${Uri.encode(route.projectId)}"
+    is ScreenRoute.RoutineDetail -> "routine:${Uri.encode(route.routineId)}"
+    is ScreenRoute.RoutineRunDetail -> "routine_run:${Uri.encode(route.routineId)}|${Uri.encode(route.runId)}"
+    is ScreenRoute.KanbanTaskDetail -> "kanban:${Uri.encode(route.projectId)}|${Uri.encode(route.taskId)}"
+    is ScreenRoute.Chat -> "chat:${Uri.encode(route.sessionKey)}"
+    is ScreenRoute.Settings -> "settings:${route.initialSection.name}"
+}
+
+private fun decodeScreenRoute(encoded: String): ScreenRoute? = when {
+    encoded == "connect" -> ScreenRoute.Connect
+    encoded == "home" -> ScreenRoute.Home
+    encoded == "qr" -> ScreenRoute.QrScanner
+    encoded.startsWith("project:") -> {
+        val projectId = Uri.decode(encoded.removePrefix("project:"))
+        projectId.takeIf { it.isNotEmpty() }?.let { ScreenRoute.Project(it) }
+    }
+    encoded.startsWith("routine:") -> {
+        val routineId = Uri.decode(encoded.removePrefix("routine:"))
+        routineId.takeIf { it.isNotEmpty() }?.let { ScreenRoute.RoutineDetail(it) }
+    }
+    encoded.startsWith("routine_run:") -> {
+        val parts = encoded.removePrefix("routine_run:").split("|", limit = 2)
+        if (parts.size == 2) {
+            val routineId = Uri.decode(parts[0])
+            val runId = Uri.decode(parts[1])
+            if (routineId.isNotEmpty() && runId.isNotEmpty()) {
+                ScreenRoute.RoutineRunDetail(routineId, runId)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    }
+    encoded.startsWith("kanban:") -> {
+        val parts = encoded.removePrefix("kanban:").split("|", limit = 2)
+        if (parts.size == 2) {
+            val projectId = Uri.decode(parts[0])
+            val taskId = Uri.decode(parts[1])
+            if (projectId.isNotEmpty() && taskId.isNotEmpty()) {
+                ScreenRoute.KanbanTaskDetail(projectId, taskId)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    }
+    encoded.startsWith("chat:") -> {
+        val sessionKey = Uri.decode(encoded.removePrefix("chat:"))
+        sessionKey.takeIf { it.isNotEmpty() }?.let { ScreenRoute.Chat(it) }
+    }
+    encoded.startsWith("settings:") -> {
+        val sectionName = encoded.removePrefix("settings:")
+        val section = SettingsSection.entries.firstOrNull { it.name == sectionName }
+            ?: SettingsSection.ROOT
+        ScreenRoute.Settings(section)
+    }
+    else -> null
+}
+
+private data class ShareRecipient(
+    val sessionKey: String,
+    val title: String,
+    val subtitle: String,
+    val kind: HomeItemKind,
+    val accentHex: Long,
+    val buddyShape: BuddyShape,
+    val avatarDataUrl: String? = null,
+    val secondaryAccentHex: Long = 0xFFA78BFA,
+    val secondaryBuddyShape: BuddyShape = BuddyShape.CIRCLE,
+    val visorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
+    val secondaryVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
+    val projectId: String? = null,
+    val projectSummary: ProjectSessionSummary? = null,
+)
+
+private data class StagedShareReadResult(
+    val attachments: List<ChatAttachment>,
+    val bytesMap: Map<String, ByteArray>,
+)
+
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HermesApp(
     repository: HermesRepository,
@@ -127,12 +252,15 @@ fun HermesApp(
     val state by repository.state.collectAsState()
     val context = LocalContext.current
     val view = LocalView.current
-    var showUpdateSheet by remember { mutableStateOf(false) }
-    var pendingQrAuthUrl by remember { mutableStateOf<String?>(null) }
-    val voiceNotePlayer = remember { VoiceNotePlayer() }
+    val coroutineScope = rememberCoroutineScope()
+    var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingQrAuthUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingShare by remember { mutableStateOf<PendingSharePayload?>(null) }
+
+    val voiceNotePlayer = remember(context) { VoiceNotePlayer(context) }
     val voicePlaybackState by voiceNotePlayer.state.collectAsState()
     DisposableEffect(voiceNotePlayer) {
-        onDispose { voiceNotePlayer.stop() }
+        onDispose { voiceNotePlayer.release() }
     }
 
     MidnightMintTheme(themeMode = state.settings.themeMode) {
@@ -154,11 +282,43 @@ fun HermesApp(
                 ScreenRoute.Home
             }
         }
-        val backStack = remember { mutableStateListOf<ScreenRoute>(initialRoute) }
-        var activeHomeFilter by remember { mutableStateOf(HomeFilter.ALL) }
+        val backStack = rememberSaveable(
+            saver = listSaver<SnapshotStateList<ScreenRoute>, String>(
+                save = { list -> list.map(::encodeScreenRoute) },
+                restore = { saved ->
+                    val decoded = saved.mapNotNull(::decodeScreenRoute)
+                    mutableStateListOf<ScreenRoute>().apply {
+                        addAll(decoded.ifEmpty { listOf(initialRoute) })
+                    }
+                },
+            ),
+        ) {
+            mutableStateListOf(initialRoute)
+        }
+
+        var activeHomeFilterName by rememberSaveable { mutableStateOf(HomeFilter.ALL.name) }
+        val activeHomeFilter = remember(activeHomeFilterName) {
+            HomeFilter.entries.firstOrNull { it.name == activeHomeFilterName } ?: HomeFilter.ALL
+        }
         val homeListStates = remember {
             HomeFilter.entries.associateWith { LazyListState() }
         }
+
+        var homeSearchQuery by rememberSaveable { mutableStateOf("") }
+        var cachedMessageHits by remember { mutableStateOf<List<CachedMessageSearchHit>>(emptyList()) }
+        LaunchedEffect(homeSearchQuery) {
+            val trimmed = homeSearchQuery.trim()
+            if (trimmed.isEmpty()) {
+                cachedMessageHits = emptyList()
+            } else {
+                delay(120L)
+                cachedMessageHits = repository.searchCachedMessages(trimmed)
+            }
+        }
+
+        val configuration = LocalConfiguration.current
+        val isTwoPane = configuration.screenWidthDp >= 840 ||
+            (configuration.screenWidthDp >= 600 && configuration.screenHeightDp < configuration.screenWidthDp)
 
         fun pushRoute(target: ScreenRoute) {
             if (backStack.lastOrNull() != target) {
@@ -166,10 +326,104 @@ fun HermesApp(
             }
         }
 
+        fun openFromHome(target: ScreenRoute) {
+            if (isTwoPane && target !is ScreenRoute.QrScanner) {
+                val homeIdx = backStack.indexOf(ScreenRoute.Home)
+                if (homeIdx >= 0) {
+                    while (backStack.size > homeIdx + 1) {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    if (target != ScreenRoute.Home) {
+                        backStack.add(target)
+                    }
+                    return
+                }
+            }
+            pushRoute(target)
+        }
+
+        fun openFromProject(projectId: String, target: ScreenRoute) {
+            if (isTwoPane && target !is ScreenRoute.QrScanner) {
+                val projIdx = backStack.indexOfLast { it == ScreenRoute.Project(projectId) }
+                if (projIdx >= 0) {
+                    while (backStack.size > projIdx + 1) {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    backStack.add(target)
+                    return
+                }
+            }
+            pushRoute(target)
+        }
+
         fun popRoute() {
             if (backStack.size > 1) {
                 backStack.removeAt(backStack.lastIndex)
             }
+        }
+
+        fun openMessageHit(hit: CachedMessageSearchHit) {
+            val key = hit.sessionKey
+            when {
+                key.startsWith("agent:") -> {
+                    val agentId = key.removePrefix("agent:")
+                    if (agentId.isNotBlank()) repository.openAgentSession(agentId)
+                }
+                key.startsWith("group:") -> {
+                    val groupId = key.removePrefix("group:")
+                    if (groupId.isNotBlank()) repository.openGroupSession(groupId)
+                }
+                key.startsWith("project:") -> {
+                    val rest = key.removePrefix("project:")
+                    val sep = rest.indexOf(':')
+                    if (sep > 0) {
+                        val projectId = rest.substring(0, sep)
+                        val sessionId = rest.substring(sep + 1)
+                        val summary = state.projectSessions[projectId]
+                            ?.firstOrNull { it.id == sessionId }
+                            ?: ProjectSessionSummary(
+                                id = sessionId,
+                                title = hit.message.senderName.ifBlank { sessionId },
+                                agentProfileId = state.projects.firstOrNull { it.id == projectId }?.agentProfileId
+                                    ?: state.defaultTalkAgent.id,
+                            )
+                        repository.openProjectSession(projectId, summary)
+                    }
+                }
+            }
+            openFromHome(ScreenRoute.Chat(key))
+        }
+
+        val shareRecipients = remember(
+            context,
+            state.agents,
+            state.groups,
+            state.projects,
+            state.projectSessions,
+            state.settings.showGroups,
+            state.settings.showProjects,
+        ) {
+            buildShareRecipients(context, state)
+        }
+
+        suspend fun stageAndOpenShare(payload: PendingSharePayload, recipient: ShareRecipient) {
+            val readResult = withContext(Dispatchers.IO) {
+                readSharedAttachments(context, payload.uris, payload.mimeType)
+            }
+            if (recipient.projectId != null && recipient.projectSummary != null) {
+                repository.openProjectSession(recipient.projectId, recipient.projectSummary)
+            }
+            repository.stageSharedContent(
+                sessionKey = recipient.sessionKey,
+                sharedText = payload.text,
+                sharedAttachments = readResult.attachments,
+                attachmentBytes = readResult.bytesMap,
+            )
+            if (backStack.isEmpty()) backStack.add(ScreenRoute.Home)
+            if (backStack.lastOrNull() != ScreenRoute.Chat(recipient.sessionKey)) {
+                openFromHome(ScreenRoute.Chat(recipient.sessionKey))
+            }
+            pendingShare = null
         }
 
         LaunchedEffect(
@@ -208,7 +462,11 @@ fun HermesApp(
                     onConsumeDeepLink()
                 }
                 is DeepLinkTarget.Chat -> {
-                    val resolvedKey = target.sessionKey?.let { raw ->
+                    val rawKey = target.sessionKey?.takeIf { it.isNotBlank() }
+                    val fallbackAgentId = target.agentId?.takeIf { it.isNotBlank() }
+                        ?: if (target.startDictation && rawKey == null) state.defaultTalkAgent.id else null
+
+                    val resolvedKey = rawKey?.let { raw ->
                         state.sessions.entries.firstOrNull { it.key == raw || it.value.id == raw }?.key
                             ?: when {
                                 raw.startsWith("group:") -> {
@@ -229,19 +487,80 @@ fun HermesApp(
                                         null
                                     }
                                 }
+                                raw.startsWith("project:") -> {
+                                    val rest = raw.removePrefix("project:")
+                                    val sep = rest.indexOf(':')
+                                    if (sep > 0) {
+                                        val projectId = rest.substring(0, sep)
+                                        val sessionId = rest.substring(sep + 1)
+                                        val summary = state.projectSessions[projectId]
+                                            ?.firstOrNull { it.id == sessionId }
+                                            ?: ProjectSessionSummary(
+                                                id = sessionId,
+                                                title = state.projects.firstOrNull { it.id == projectId }?.label ?: projectId,
+                                                agentProfileId = state.projects.firstOrNull { it.id == projectId }?.agentProfileId
+                                                    ?: state.defaultTalkAgent.id,
+                                            )
+                                        repository.openProjectSession(projectId, summary)
+                                        raw
+                                    } else {
+                                        null
+                                    }
+                                }
                                 else -> null
                             }
-                    } ?: target.agentId?.takeIf { it.isNotBlank() }?.let { agentId ->
+                    } ?: fallbackAgentId?.let { agentId ->
                         repository.openAgentSession(agentId)
                         PinnedEntry.keyFor(HomeItemKind.AGENT, agentId)
                     }
+
                     if (resolvedKey != null) {
                         if (backStack.isEmpty()) backStack.add(ScreenRoute.Home)
                         pushRoute(ScreenRoute.Chat(resolvedKey))
+                        if (target.startDictation) {
+                            val dictationAgentId = state.sessions[resolvedKey]?.agentProfileId
+                                ?: fallbackAgentId
+                                ?: state.defaultTalkAgent.id
+                            repository.startChatDictation(dictationAgentId)
+                        }
                     } else {
                         repository.refreshCatalog()
                     }
                     onConsumeDeepLink()
+                }
+                is DeepLinkTarget.ConnectPairing -> {
+                    val payload = HermesQrParser.parse(target.rawUri)
+                    if (payload != null) {
+                        if (backStack.lastOrNull() != ScreenRoute.Connect) {
+                            pushRoute(ScreenRoute.Connect)
+                        }
+                        val token = payload.bearerToken
+                        if (!token.isNullOrBlank()) {
+                            repository.connectWithToken(payload.serverUrl, token)
+                        } else {
+                            pendingQrAuthUrl = payload.serverUrl
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.deep_link_invalid),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    onConsumeDeepLink()
+                }
+                is DeepLinkTarget.Share,
+                is DeepLinkTarget.ProcessText,
+                -> {
+                    val payload = target.toPendingSharePayloadOrNull()
+                    onConsumeDeepLink()
+                    if (payload != null) {
+                        if (shareRecipients.size == 1) {
+                            stageAndOpenShare(payload, shareRecipients.single())
+                        } else {
+                            pendingShare = payload
+                        }
+                    }
                 }
                 null -> Unit
             }
@@ -291,625 +610,676 @@ fun HermesApp(
             }
         }
 
+        @Composable
+        fun renderRoute(route: ScreenRoute) {
+            when (route) {
+                ScreenRoute.Connect -> {
+                    ConnectScreen(
+                        settings = state.settings,
+                        connectionState = state.connectionState,
+                        connectionTestStatus = state.connectionTestStatus,
+                        connectionTestFeedback = state.connectionTestFeedback,
+                        authProviders = state.authProviders,
+                        isConnectingFlow = state.isConnectingFlow,
+                        connectSteps = state.connectSteps,
+                        connectorAvailable = state.connectorAvailable,
+                        savedServers = state.savedServers,
+                        canNavigateBack = backStack.size > 1,
+                        agents = state.agents,
+                        initialAuthServerUrl = pendingQrAuthUrl,
+                        onConsumeInitialAuthUrl = { pendingQrAuthUrl = null },
+                        onBack = ::popRoute,
+                        onOpenQrScanner = { pushRoute(ScreenRoute.QrScanner) },
+                        onInspectServer = repository::inspectServer,
+                        onConnectWithToken = repository::connectWithToken,
+                        onConnectWithPassword = repository::connectWithPassword,
+                        onStartPkceSignIn = { url, provider ->
+                            repository.startPkceSignIn(context, url, provider)
+                        },
+                        onCancelConnect = repository::cancelConnecting,
+                        onCancelConnecting = { repository.cancelConnecting() },
+                        onSelectSavedServer = repository::switchSavedServer,
+                        onRemoveSavedServer = repository::removeSavedServer,
+                        onReauthenticate = { url, token ->
+                            if (token != null) {
+                                repository.reauthenticateServer(url, token)
+                            } else {
+                                repository.inspectServer(url)
+                            }
+                        },
+                        onTogglePrivateNotifications = { enabled ->
+                            repository.togglePrivateNotifications(enabled)
+                        },
+                        onSetThemeMode = repository::setThemeMode,
+                        onSetNotificationScope = repository::setNotificationScope,
+                        onDisconnect = {
+                            repository.disconnectServer()
+                            backStack.clear()
+                            backStack.add(ScreenRoute.Connect)
+                        },
+                        onSeeChats = {
+                            repository.clearConnectProgress()
+                            backStack.clear()
+                            backStack.add(ScreenRoute.Home)
+                        },
+                    )
+                }
+
+                ScreenRoute.Home -> {
+                    val homeItems = remember(
+                        state.agents,
+                        state.groups,
+                        state.projects,
+                        state.projectKanban,
+                        state.sessions,
+                        state.settings.pinnedKeys,
+                        state.settings.notificationScope,
+                        state.settings.notifiedAgentIds,
+                        state.settings.sessionDrafts,
+                        state.settings.showKanban,
+                    ) {
+                        state.buildHomeItems()
+                    }
+                    val canPinShortcuts = remember(context) {
+                        DoomieShortcuts.isPinShortcutSupported(context)
+                    }
+                    val universalSearchActions = remember(
+                        context,
+                        state.settings,
+                        state.connectionState,
+                        state.availableUpdate,
+                    ) {
+                        buildUniversalSearchActions(
+                            context = context,
+                            state = state,
+                            repository = repository,
+                            onNavigate = ::openFromHome,
+                            onOpenUpdateSheet = { showUpdateSheet = true },
+                        )
+                    }
+                    HomeScreen(
+                        items = homeItems,
+                        agents = state.agents,
+                        routines = state.routines,
+                        isLoadingRoutines = state.isLoadingRoutines,
+                        availableUpdate = state.availableUpdate,
+                        isOfflineBannerVisible = state.isOfflineBannerVisible,
+                        canPinShortcuts = canPinShortcuts,
+                        showGroups = state.settings.showGroups,
+                        showProjects = state.settings.showProjects,
+                        showRoutines = state.settings.showRoutines,
+                        universalSearchEnabled = state.settings.universalSearchEnabled,
+                        universalSearchActions = universalSearchActions,
+                        initialFilter = activeHomeFilter,
+                        onFilterChanged = { activeHomeFilterName = it.name },
+                        listStates = homeListStates,
+                        onOpenItem = { item ->
+                            if (item.kind == HomeItemKind.PROJECT) {
+                                repository.openProject(item.targetId)
+                                openFromHome(ScreenRoute.Project(item.targetId))
+                            } else {
+                                repository.getOrCreateSession(item)
+                                openFromHome(ScreenRoute.Chat(item.key))
+                            }
+                        },
+                        onOpenRoutine = { routine ->
+                            openFromHome(ScreenRoute.RoutineDetail(routine.id))
+                        },
+                        onRefreshRoutines = repository::refreshRoutines,
+                        onRunRoutine = repository::runRoutineNow,
+                        onTogglePauseRoutine = repository::toggleRoutinePaused,
+                        onDeleteRoutine = repository::deleteRoutine,
+                        onCreateRoutine = repository::createRoutine,
+                        onTogglePin = repository::togglePin,
+                        onMarkAsRead = repository::markAsRead,
+                        onToggleAgentMute = repository::toggleAgentNotification,
+                        onRefreshCatalog = repository::refreshCatalog,
+                        onPinToHomeScreen = { item ->
+                            DoomieShortcuts.requestPinHomeItemShortcut(context, item)
+                        },
+                        onCreateGroup = repository::createGroup,
+                        onCreateProject = repository::createProject,
+                        onCreateAgent = repository::createAgentProfile,
+                        onOpenSettings = { openFromHome(ScreenRoute.Settings()) },
+                        onOpenUpdateSheet = { showUpdateSheet = true },
+                        projects = state.projects,
+                        projectSessions = state.projectSessions,
+                        projectKanban = state.projectKanban,
+                        cachedMessageHits = cachedMessageHits,
+                        isServerConfigured = state.settings.serverUrl.isNotBlank(),
+                        onSearchQueryChanged = { homeSearchQuery = it },
+                        onOpenProjectSession = { projectId, summary ->
+                            repository.openProjectSession(projectId, summary)
+                            val key = HermesRepository.projectSessionKey(projectId, summary.id)
+                            openFromHome(ScreenRoute.Chat(key))
+                        },
+                        onOpenKanbanTask = { projectId, taskId ->
+                            repository.refreshProjectIfStale(projectId)
+                            openFromHome(ScreenRoute.KanbanTaskDetail(projectId, taskId))
+                        },
+                        onOpenMessageHit = ::openMessageHit,
+                        onOpenConnect = { openFromHome(ScreenRoute.Connect) },
+                        runningRoutineIds = state.runningRoutineIds,
+                        onEnterRoutines = repository::refreshRoutines,
+                    )
+                }
+
+                is ScreenRoute.Project -> {
+                    val project = state.projects.firstOrNull { it.id == route.projectId }
+                    if (project == null) {
+                        LaunchedEffect(route.projectId) {
+                            popRoute()
+                        }
+                    } else {
+                        ProjectScreen(
+                            project = project,
+                            sessions = state.projectSessions[project.id].orEmpty(),
+                            agents = state.agents,
+                            kanbanState = state.projectKanban[project.id]
+                                ?: ProjectKanbanState(boardSlug = project.boardSlug.orEmpty()),
+                            showKanban = state.settings.showKanban,
+                            onBack = ::popRoute,
+                            onOpenSession = { summary ->
+                                repository.openProjectSession(project.id, summary)
+                                val key = HermesRepository.projectSessionKey(project.id, summary.id)
+                                openFromProject(project.id, ScreenRoute.Chat(key))
+                            },
+                            onNewChat = {
+                                val resolvedAgentId = project.agentProfileId.takeIf { it.isNotBlank() }
+                                    ?: state.defaultTalkAgent.id
+                                val newSummary = ProjectSessionSummary(
+                                    id = "project-${project.id}-${System.currentTimeMillis()}",
+                                    title = project.label,
+                                    agentProfileId = resolvedAgentId,
+                                    preview = "",
+                                    lastActiveLabel = context.getString(R.string.chat_time_now),
+                                )
+                                repository.openProjectSession(project.id, newSummary)
+                                val key = HermesRepository.projectSessionKey(project.id, newSummary.id)
+                                repository.createNewSession(key)
+                                openFromProject(project.id, ScreenRoute.Chat(key))
+                            },
+                            onNewChatWithAgent = { agentId ->
+                                val resolvedAgentId = agentId.takeIf { it.isNotBlank() }
+                                    ?: state.defaultTalkAgent.id
+                                val newSummary = ProjectSessionSummary(
+                                    id = "project-${project.id}-${System.currentTimeMillis()}",
+                                    title = project.label,
+                                    agentProfileId = resolvedAgentId,
+                                    preview = "",
+                                    lastActiveLabel = context.getString(R.string.chat_time_now),
+                                )
+                                repository.openProjectSession(project.id, newSummary)
+                                val key = HermesRepository.projectSessionKey(project.id, newSummary.id)
+                                repository.createNewSession(key)
+                                openFromProject(project.id, ScreenRoute.Chat(key))
+                            },
+                            onRefreshKanban = { repository.refreshProjectKanban(project.id) },
+                            onCreateKanbanBoard = { repository.createProjectKanbanBoard(project.id) },
+                            onOpenTask = { task ->
+                                openFromProject(project.id, ScreenRoute.KanbanTaskDetail(project.id, task.id))
+                            },
+                            onCreateTask = { title, desc, stage, assignee, branch, priority ->
+                                repository.createKanbanTask(
+                                    projectId = project.id,
+                                    title = title,
+                                    description = desc,
+                                    stage = stage,
+                                    assignee = assignee,
+                                    branch = branch,
+                                    priority = priority,
+                                )
+                            },
+                            onMoveTask = { taskId, targetStage ->
+                                repository.moveKanbanTask(project.id, taskId, targetStage)
+                            },
+                            onDispatchKanban = { repository.dispatchProjectKanban(project.id) },
+                            onUpdateProject = { name, desc ->
+                                repository.updateProject(project.id, name, desc)
+                            },
+                            onOpenSettings = { pushRoute(ScreenRoute.Settings()) },
+                            onEnterProject = { projectId ->
+                                repository.refreshProjectIfStale(projectId)
+                            },
+                        )
+                    }
+                }
+
+                is ScreenRoute.RoutineDetail -> {
+                    val routine = state.routines.firstOrNull { it.id == route.routineId }
+                    if (routine == null) {
+                        LaunchedEffect(route.routineId) {
+                            popRoute()
+                        }
+                    } else {
+                        RoutineDetailScreen(
+                            routine = routine,
+                            agents = state.agents,
+                            onBack = ::popRoute,
+                            onLoadRuns = { repository.loadRoutineRuns(routine.id) },
+                            onRunNow = { repository.runRoutineNow(routine.id) },
+                            onTogglePause = { repository.toggleRoutinePaused(routine.id) },
+                            onUpdateRoutine = { name, schedule, prompt, deliver ->
+                                repository.updateRoutine(routine.id, name, schedule, prompt, deliver)
+                            },
+                            onDeleteRoutine = { repository.deleteRoutine(routine.id) },
+                            onOpenRunSession = { sid ->
+                                val key = repository.openRoutineRunSession(routine, sid)
+                                pushRoute(ScreenRoute.Chat(key))
+                            },
+                            onOpenRun = { run ->
+                                pushRoute(ScreenRoute.RoutineRunDetail(routine.id, run.id))
+                            },
+                            runningRoutineIds = state.runningRoutineIds,
+                            onEnterRoutineDetail = { routineId ->
+                                repository.refreshRoutineDetail(routineId)
+                            },
+                        )
+                    }
+                }
+
+                is ScreenRoute.RoutineRunDetail -> {
+                    val routine = state.routines.firstOrNull { it.id == route.routineId }
+                    val run = routine?.recentRuns?.firstOrNull { it.id == route.runId }
+                    if (routine == null || run == null) {
+                        LaunchedEffect(route.routineId, route.runId) {
+                            popRoute()
+                        }
+                    } else {
+                        RoutineRunDetailScreen(
+                            routine = routine,
+                            run = run,
+                            onBack = ::popRoute,
+                            onOpenSession = run.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+                                {
+                                    val key = repository.openRoutineRunSession(routine, sid)
+                                    pushRoute(ScreenRoute.Chat(key))
+                                }
+                            },
+                        )
+                    }
+                }
+
+                is ScreenRoute.KanbanTaskDetail -> {
+                    val project = state.projects.firstOrNull { it.id == route.projectId }
+                    val task = state.projectKanban[route.projectId]?.tasks?.firstOrNull { it.id == route.taskId }
+                    if (project == null || task == null) {
+                        LaunchedEffect(route.projectId, route.taskId) {
+                            popRoute()
+                        }
+                    } else {
+                        KanbanTaskDetailScreen(
+                            projectLabel = project.label,
+                            task = task,
+                            agents = state.agents,
+                            fallbackAccentHex = project.accentHex,
+                            onBack = ::popRoute,
+                            onMoveStage = { targetStage ->
+                                repository.moveKanbanTask(project.id, task.id, targetStage)
+                            },
+                            onOpenWorkerSession = task.sessionId?.takeIf { it.isNotBlank() }?.let {
+                                {
+                                    val key = repository.openKanbanTaskSession(project.id, task)
+                                    if (key != null) {
+                                        pushRoute(ScreenRoute.Chat(key))
+                                    }
+                                }
+                            },
+                            onDeleteTask = {
+                                repository.deleteKanbanTask(project.id, task.id)
+                            },
+                            onUpdateTask = { title, description, stage, assignee, branch, priority ->
+                                repository.updateKanbanTask(
+                                    projectId = project.id,
+                                    taskId = task.id,
+                                    title = title,
+                                    description = description,
+                                    stage = stage,
+                                    assignee = assignee,
+                                    branch = branch,
+                                    priority = priority,
+                                )
+                            },
+                        )
+                    }
+                }
+
+                is ScreenRoute.Chat -> {
+                    val session = state.sessions[route.sessionKey]
+                    if (session == null) {
+                        LaunchedEffect(route.sessionKey) {
+                            popRoute()
+                        }
+                    } else {
+                        val serverMediaBridge = remember(route.sessionKey, session.id, session.agentProfileId) {
+                            ServerMediaBridge(
+                                fetchText = { path, forceRefresh ->
+                                    repository.fetchServerFileText(
+                                        path = path,
+                                        profile = session.agentProfileId,
+                                        sessionId = session.id,
+                                        forceRefresh = forceRefresh,
+                                    )
+                                },
+                                fetchBytes = { path, forceRefresh ->
+                                    repository.fetchServerFileBytes(
+                                        path = path,
+                                        profile = session.agentProfileId,
+                                        sessionId = session.id,
+                                        forceRefresh = forceRefresh,
+                                    )
+                                },
+                                onWidgetPrompt = { prompt ->
+                                    repository.sendMessage(route.sessionKey, prompt)
+                                },
+                            )
+                        }
+                        CompositionLocalProvider(LocalServerMediaBridge provides serverMediaBridge) {
+                            key(route.sessionKey) {
+                                ChatScreen(
+                                    session = session,
+                                    allAgents = state.agents,
+                                    onBack = ::popRoute,
+                                    onNewSession = {
+                                        repository.createNewSession(route.sessionKey)
+                                    },
+                                    onSendMessage = { text, mentions ->
+                                        repository.sendMessage(route.sessionKey, text, mentions)
+                                    },
+                                    onSteer = { text ->
+                                        repository.steerSession(route.sessionKey, text)
+                                    },
+                                    onStop = {
+                                        repository.stopStreaming(route.sessionKey)
+                                    },
+                                    onRespondApproval = { choice ->
+                                        repository.respondApproval(route.sessionKey, choice)
+                                    },
+                                    onLockClarifyAnswer = { reqId, qId, ans ->
+                                        repository.lockClarifyAnswer(route.sessionKey, reqId, qId, ans)
+                                    },
+                                    onRespondClarify = { reqId, answers ->
+                                        repository.respondClarify(route.sessionKey, reqId, answers)
+                                    },
+                                    onRespondSensitivePrompt = { reqId, value, cancelled ->
+                                        repository.respondSensitivePrompt(route.sessionKey, reqId, value, cancelled)
+                                    },
+                                    onStageImage = { name, mime, bytes, previewUri ->
+                                        repository.stageImageAttachment(route.sessionKey, name, mime, bytes, previewUri)
+                                    },
+                                    onStageFile = { name, mime, bytes, previewUri ->
+                                        repository.stageFileAttachment(route.sessionKey, name, mime, bytes, previewUri)
+                                    },
+                                    onRemoveStagedAttachment = { attId ->
+                                        repository.removeStagedAttachment(route.sessionKey, attId)
+                                    },
+                                    onRenameGroup = repository::renameGroup,
+                                    onUpdateGroupMembers = repository::updateGroupMembers,
+                                    onStopGroup = repository::stopGroup,
+                                    onContinueGroup = repository::continueGroup,
+                                    onRetryGroup = repository::retryGroup,
+                                    profileDetails = state.profileDetails[session.agentProfileId],
+                                    isSavingProfile = state.isSavingProfile,
+                                    profileSaveCounter = state.profileSaveCounter,
+                                    onLoadProfileDetails = repository::loadAgentProfileDetails,
+                                    onUpdateAgentProfile = repository::updateAgentProfile,
+                                    onUploadAgentAvatar = { pid, dataUrl ->
+                                        repository.updateAgentAvatar(pid, dataUrl = dataUrl, clear = false)
+                                    },
+                                    onClearAgentAvatar = { pid ->
+                                        repository.updateAgentAvatar(pid, dataUrl = null, clear = true)
+                                    },
+                                    onRefreshSessionIfStale = {
+                                        repository.refreshSessionIfStale(route.sessionKey)
+                                    },
+                                    onRetryOutbox = { messageId ->
+                                        repository.retryOutboxMessage(route.sessionKey, messageId)
+                                    },
+                                    onEditOutbox = { messageId ->
+                                        repository.editFailedOutboxMessage(route.sessionKey, messageId)
+                                    },
+                                    onCancelOutbox = { messageId ->
+                                        repository.cancelOutboxMessage(route.sessionKey, messageId)
+                                    },
+                                    voiceState = state.voiceState,
+                                    onStartDictation = {
+                                        repository.startChatDictation(session.agentProfileId)
+                                    },
+                                    onFinishDictation = { onTranscript ->
+                                        repository.finishChatDictation(onTranscript)
+                                    },
+                                    onSendVoiceNote = {
+                                        repository.sendVoiceNote(route.sessionKey)
+                                    },
+                                    onCancelDictation = repository::cancelChatDictation,
+                                    voicePlaybackState = voicePlaybackState,
+                                    onToggleVoiceNotePlay = voiceNotePlayer::togglePlay,
+                                    onSeekVoiceNote = voiceNotePlayer::seekToFraction,
+                                    onCycleVoiceNoteSpeed = voiceNotePlayer::cycleSpeed,
+                                    initialDraft = state.settings.sessionDrafts[route.sessionKey].orEmpty(),
+                                    onDraftChanged = { text ->
+                                        repository.saveDraft(route.sessionKey, text)
+                                    },
+                                    savedScrollPosition = remember(route.sessionKey) {
+                                        repository.getChatScrollPosition(route.sessionKey)
+                                    },
+                                    onSaveScrollPosition = { index, offset ->
+                                        repository.saveChatScrollPosition(route.sessionKey, index, offset)
+                                    },
+                                    isReconnecting = state.connectionState is ConnectionState.Connecting || state.isReconnecting,
+                                    agentSessions = state.agentSessions[session.agentProfileId].orEmpty(),
+                                    isLoadingAgentSessions = state.isLoadingAgentSessions,
+                                    onLoadAgentSessions = {
+                                        repository.loadAgentSessions(session.agentProfileId)
+                                    },
+                                    onSelectAgentSession = { summary ->
+                                        repository.openAgentHistoricalSession(session.agentProfileId, summary)
+                                    },
+                                    showAgentTechnicalTags = state.settings.showAgentTechnicalTags,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is ScreenRoute.Settings -> {
+                    SettingsConnectScreen(
+                        settings = state.settings,
+                        connectionState = state.connectionState,
+                        availableUpdate = state.availableUpdate,
+                        updateStatusMessage = state.updateStatusMessage,
+                        agents = state.agents,
+                        defaultAgentId = state.defaultTalkAgent.id,
+                        initialSection = route.initialSection,
+                        onBack = ::popRoute,
+                        onOpenConnect = { pushRoute(ScreenRoute.Connect) },
+                        onOpenQrScanner = { pushRoute(ScreenRoute.QrScanner) },
+                        onDisconnect = {
+                            repository.disconnectServer()
+                            backStack.clear()
+                            backStack.add(ScreenRoute.Connect)
+                        },
+                        onTogglePrivateNotifications = { enabled ->
+                            repository.togglePrivateNotifications(enabled)
+                        },
+                        onSetNotificationScope = repository::setNotificationScope,
+                        onToggleAgentNotification = repository::toggleAgentNotification,
+                        onSetBackgroundSyncMode = repository::setBackgroundSyncMode,
+                        hasUnifiedPushDistributor = remember(context) {
+                            repository.hasUnifiedPushDistributor()
+                        },
+                        onSavePushRelayAndEnable = repository::savePushRelayAndEnable,
+                        onSetCapabilityEnabled = repository::setCapabilityEnabled,
+                        parakeetModelState = state.parakeetModelState,
+                        onSetSttEngineMode = repository::setSttEngineMode,
+                        onDownloadParakeetModel = { repository.downloadParakeetModel(allowMetered = false) },
+                        onCancelParakeetDownload = repository::cancelParakeetDownload,
+                        onDeleteParakeetModel = repository::deleteParakeetModel,
+                        onSetThemeMode = repository::setThemeMode,
+                        onSetShowGroups = repository::setShowGroups,
+                        onSetShowProjects = repository::setShowProjects,
+                        onSetShowKanban = repository::setShowKanban,
+                        onSetShowRoutines = repository::setShowRoutines,
+                        onSetShowAgentTechnicalTags = repository::setShowAgentTechnicalTags,
+                        onSetUniversalSearchEnabled = repository::setUniversalSearchEnabled,
+                        onCheckUpdates = { repository.checkForUpdates(force = true) },
+                        onOpenUpdateSheet = { showUpdateSheet = true },
+                        onSelectDefaultTalkAgent = { agentId, displayName ->
+                            repository.setDefaultTalkAgent(agentId, displayName)
+                        },
+                        isMeteredNetwork = { repository.isParakeetMeteredNetwork() },
+                        onDownloadParakeet = { allowMetered ->
+                            repository.downloadParakeetModel(allowMetered = allowMetered)
+                        },
+                    )
+                }
+
+                ScreenRoute.QrScanner -> {
+                    QrScannerScreen(
+                        onCancel = ::popRoute,
+                        onQrPaired = { payload ->
+                            if (backStack.size > 1) {
+                                backStack.removeAt(backStack.lastIndex)
+                            }
+                            if (backStack.lastOrNull() != ScreenRoute.Connect) {
+                                backStack.add(ScreenRoute.Connect)
+                            }
+                            val token = payload.bearerToken
+                            if (!token.isNullOrBlank()) {
+                                repository.connectWithToken(payload.serverUrl, token)
+                            } else {
+                                pendingQrAuthUrl = payload.serverUrl
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        val showFullScreenSinglePane = !isTwoPane ||
+            currentRoute is ScreenRoute.QrScanner ||
+            (currentRoute is ScreenRoute.Connect && ScreenRoute.Home !in backStack)
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.bg),
         ) {
-            SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-            AnimatedContent(
-                targetState = currentRoute,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val p = backSwipeAnim.value
-                        if (p > 0f) {
-                            translationX = p * size.width * 0.12f
-                            val scale = 1f - (p * 0.04f)
-                            scaleX = scale
-                            scaleY = scale
-                        }
-                    },
-                transitionSpec = {
-                    val easing = MintMotion.SheetEasing
-                    when {
-                        skipDoublePopAnim -> {
-                            fadeIn(tween(60)) togetherWith fadeOut(tween(60))
-                        }
-                        reducedMotion -> {
-                            fadeIn(tween(150)) togetherWith fadeOut(tween(150))
-                        }
-                        isPop -> {
-                            (scaleIn(tween(300, easing = easing), initialScale = 0.96f) +
-                                slideInHorizontally(tween(300, easing = easing)) { -it / 10 } +
-                                fadeIn(tween(220))) togetherWith
-                                (slideOutHorizontally(tween(300, easing = easing)) { it / 3 } + fadeOut(tween(180)))
-                        }
-                        else -> {
-                            (slideInHorizontally(tween(320, easing = easing)) { it / 3 } + fadeIn(tween(220))) togetherWith
-                                (scaleOut(tween(320, easing = easing), targetScale = 0.96f) +
-                                    slideOutHorizontally(tween(320, easing = easing)) { -it / 10 } +
-                                    fadeOut(tween(200)))
+            if (showFullScreenSinglePane) {
+                SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+                    AnimatedContent(
+                        targetState = currentRoute,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = backSwipeAnim.value
+                                if (p > 0f) {
+                                    translationX = p * size.width * 0.12f
+                                    val scale = 1f - (p * 0.04f)
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                            },
+                        transitionSpec = {
+                            val easing = MintMotion.SheetEasing
+                            when {
+                                skipDoublePopAnim -> {
+                                    fadeIn(tween(60)) togetherWith fadeOut(tween(60))
+                                }
+                                reducedMotion -> {
+                                    fadeIn(tween(150)) togetherWith fadeOut(tween(150))
+                                }
+                                isPop -> {
+                                    (scaleIn(tween(300, easing = easing), initialScale = 0.96f) +
+                                        slideInHorizontally(tween(300, easing = easing)) { -it / 10 } +
+                                        fadeIn(tween(220))) togetherWith
+                                        (slideOutHorizontally(tween(300, easing = easing)) { it / 3 } + fadeOut(tween(180)))
+                                }
+                                else -> {
+                                    (slideInHorizontally(tween(320, easing = easing)) { it / 3 } + fadeIn(tween(220))) togetherWith
+                                        (scaleOut(tween(320, easing = easing), targetScale = 0.96f) +
+                                            slideOutHorizontally(tween(320, easing = easing)) { -it / 10 } +
+                                            fadeOut(tween(200)))
+                                }
+                            }
+                        },
+                        label = "hermesRouteTransition",
+                    ) { route ->
+                        CompositionLocalProvider(
+                            LocalSharedTransitionScope provides this@SharedTransitionLayout,
+                            LocalAnimatedVisibilityScope provides this@AnimatedContent,
+                        ) {
+                            renderRoute(route)
                         }
                     }
-                },
-                label = "hermesRouteTransition",
-            ) { route ->
-                CompositionLocalProvider(
-                    LocalSharedTransitionScope provides this@SharedTransitionLayout,
-                    LocalAnimatedVisibilityScope provides this@AnimatedContent,
+                }
+            } else {
+                val previousRoute = if (backStack.size >= 2) backStack[backStack.lastIndex - 1] else null
+                val masterRoute: ScreenRoute = if (
+                    previousRoute is ScreenRoute.Project &&
+                    (currentRoute is ScreenRoute.Chat || currentRoute is ScreenRoute.KanbanTaskDetail)
                 ) {
-                when (route) {
-                    ScreenRoute.Connect -> {
-                        ConnectScreen(
-                            settings = state.settings,
-                            connectionState = state.connectionState,
-                            connectionTestStatus = state.connectionTestStatus,
-                            authProviders = state.authProviders,
-                            isConnectingFlow = state.isConnectingFlow,
-                            connectSteps = state.connectSteps,
-                            connectorAvailable = state.connectorAvailable,
-                            canNavigateBack = backStack.size > 1,
-                            agents = state.agents,
-                            initialAuthServerUrl = pendingQrAuthUrl,
-                            onConsumeInitialAuthUrl = { pendingQrAuthUrl = null },
-                            onBack = ::popRoute,
-                            onOpenQrScanner = { pushRoute(ScreenRoute.QrScanner) },
-                            onInspectServer = repository::inspectServer,
-                            onConnectWithToken = repository::connectWithToken,
-                            onConnectWithPassword = repository::connectWithPassword,
-                            onStartPkceSignIn = { url, provider ->
-                                repository.startPkceSignIn(context, url, provider)
-                            },
-                            onCancelConnect = repository::cancelPkceSignIn,
-                            onTogglePrivateNotifications = { enabled ->
-                                repository.togglePrivateNotifications(enabled)
-                            },
-                            onSetThemeMode = repository::setThemeMode,
-                            onSetNotificationScope = repository::setNotificationScope,
-                            onDisconnect = {
-                                repository.disconnectServer()
-                                backStack.clear()
-                                backStack.add(ScreenRoute.Connect)
-                            },
-                            onSeeChats = {
-                                repository.clearConnectProgress()
-                                backStack.clear()
-                                backStack.add(ScreenRoute.Home)
-                            },
-                        )
-                    }
+                    previousRoute
+                } else {
+                    ScreenRoute.Home
+                }
+                val detailRoute: ScreenRoute? = if (currentRoute == masterRoute) null else currentRoute
 
-                    ScreenRoute.Home -> {
-                        val homeItems = remember(
-                            state.agents,
-                            state.groups,
-                            state.projects,
-                            state.projectKanban,
-                            state.sessions,
-                            state.settings.pinnedKeys,
-                            state.settings.notificationScope,
-                            state.settings.notifiedAgentIds,
-                            state.settings.sessionDrafts,
-                            state.settings.showKanban,
+                CompositionLocalProvider(
+                    LocalSharedTransitionScope provides null,
+                    LocalAnimatedVisibilityScope provides null,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.bg)
+                            .testTag("two_pane_layout"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(380.dp)
+                                .fillMaxHeight()
+                                .testTag("two_pane_master"),
                         ) {
-                            state.buildHomeItems()
+                            renderRoute(masterRoute)
                         }
-                        val canPinShortcuts = remember(context) {
-                            DoomieShortcuts.isPinShortcutSupported(context)
-                        }
-                        val universalSearchActions = remember(
-                            state.settings,
-                            state.connectionState,
-                            state.availableUpdate,
-                        ) {
-                            if (!state.settings.universalSearchEnabled) {
-                                emptyList()
-                            } else {
-                                val s = state.settings
-                                val themeLabel = when (s.themeMode) {
-                                    dev.hermes.android.core.model.ThemeMode.SYSTEM -> "Auto"
-                                    dev.hermes.android.core.model.ThemeMode.DARK -> "Dark"
-                                    dev.hermes.android.core.model.ThemeMode.LIGHT -> "Light"
-                                }
-                                listOf(
-                                    UniversalSearchAction(
-                                        id = "appearance",
-                                        title = "Appearance",
-                                        subtitle = "Tap to cycle Auto / Dark / Light",
-                                        keywords = "theme dark light auto appearance tema oscuro claro modo",
-                                        badge = themeLabel,
-                                        dismissOnInvoke = false,
-                                        onInvoke = {
-                                            val next = when (s.themeMode) {
-                                                dev.hermes.android.core.model.ThemeMode.SYSTEM -> dev.hermes.android.core.model.ThemeMode.DARK
-                                                dev.hermes.android.core.model.ThemeMode.DARK -> dev.hermes.android.core.model.ThemeMode.LIGHT
-                                                dev.hermes.android.core.model.ThemeMode.LIGHT -> dev.hermes.android.core.model.ThemeMode.SYSTEM
-                                            }
-                                            repository.setThemeMode(next)
-                                        },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "notifications_toggle",
-                                        title = "Private notifications",
-                                        subtitle = if (s.privateNotificationsEnabled) "Enabled · Tap to mute" else "Muted · Tap to enable",
-                                        keywords = "notifications alerts mute notificaciones alertas silencio",
-                                        isToggle = true,
-                                        checked = s.privateNotificationsEnabled,
-                                        dismissOnInvoke = false,
-                                        onInvoke = { repository.togglePrivateNotifications(!s.privateNotificationsEnabled) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "notifications_sync",
-                                        title = "Notifications & sync",
-                                        subtitle = "Agent filters, Quiet or Live background sync",
-                                        keywords = "notifications sync quiet live background agents notificaciones sincronizar",
-                                        onInvoke = { pushRoute(ScreenRoute.Settings(SettingsSection.NOTIFICATIONS)) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "voice_stt",
-                                        title = "Voice & Parakeet v3",
-                                        subtitle = if (s.sttEngineMode == dev.hermes.android.core.model.SttEngineMode.ON_DEVICE_PARAKEET) {
-                                            "On-device Parakeet v3"
-                                        } else {
-                                            "Hermes server transcription"
-                                        },
-                                        keywords = "voice speech stt parakeet offline audio transcripcion voz microfono",
-                                        onInvoke = { pushRoute(ScreenRoute.Settings(SettingsSection.VOICE)) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "universal_search",
-                                        title = "Universal search",
-                                        subtitle = "Include settings & actions in Search",
-                                        keywords = "universal search spotlight buscar configuracion ajustes",
-                                        isToggle = true,
-                                        checked = s.universalSearchEnabled,
-                                        dismissOnInvoke = false,
-                                        onInvoke = { repository.setUniversalSearchEnabled(!s.universalSearchEnabled) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "module_groups",
-                                        title = "Group chats module",
-                                        subtitle = "Show Groups tab and multi-agent rooms",
-                                        keywords = "groups group chats workspace grupos salas",
-                                        isToggle = true,
-                                        checked = s.showGroups,
-                                        dismissOnInvoke = false,
-                                        onInvoke = { repository.setShowGroups(!s.showGroups) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "module_projects",
-                                        title = "Projects module",
-                                        subtitle = "Show Projects tab and workspace chats",
-                                        keywords = "projects workspace proyectos",
-                                        isToggle = true,
-                                        checked = s.showProjects,
-                                        dismissOnInvoke = false,
-                                        onInvoke = { repository.setShowProjects(!s.showProjects) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "module_kanban",
-                                        title = "Kanban boards",
-                                        subtitle = "Show Board view inside projects",
-                                        keywords = "kanban board tablero tareas projects",
-                                        isToggle = true,
-                                        checked = s.showKanban,
-                                        dismissOnInvoke = false,
-                                        onInvoke = { repository.setShowKanban(!s.showKanban) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "module_routines",
-                                        title = "Routines module",
-                                        subtitle = "Show Routines tab and scheduled jobs",
-                                        keywords = "routines cron schedule rutinas programadas",
-                                        isToggle = true,
-                                        checked = s.showRoutines,
-                                        dismissOnInvoke = false,
-                                        onInvoke = { repository.setShowRoutines(!s.showRoutines) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "module_agent_tags",
-                                        title = "Agent technical tags",
-                                        subtitle = "Show @id, model and skill count in profiles",
-                                        keywords = "agent technical tags model skills etiquetas modelo",
-                                        isToggle = true,
-                                        checked = s.showAgentTechnicalTags,
-                                        dismissOnInvoke = false,
-                                        onInvoke = { repository.setShowAgentTechnicalTags(!s.showAgentTechnicalTags) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "phone_capabilities",
-                                        title = "Phone capabilities",
-                                        subtitle = "${s.enabledCapabilities.size} of 4 active · Alarms, timers, reminders, calendar",
-                                        keywords = "phone capabilities alarms timers reminders calendar alarmas temporizador calendario",
-                                        onInvoke = { pushRoute(ScreenRoute.Settings(SettingsSection.CAPABILITIES)) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "connection",
-                                        title = "Server connection",
-                                        subtitle = s.serverUrl.ifBlank { "Pair a Hermes server" },
-                                        keywords = "server connection connect qr host disconnect servidor conectar",
-                                        onInvoke = { pushRoute(ScreenRoute.Connect) },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "updates",
-                                        title = if (state.availableUpdate != null) "Install update ${state.availableUpdate!!.versionTag}" else "Check for updates",
-                                        subtitle = "Doomie v${dev.hermes.android.BuildConfig.VERSION_NAME}",
-                                        keywords = "update version changelog upgrade actualizar",
-                                        onInvoke = {
-                                            if (state.availableUpdate != null) {
-                                                showUpdateSheet = true
-                                            } else {
-                                                repository.checkForUpdates(force = true)
-                                                pushRoute(ScreenRoute.Settings())
-                                            }
-                                        },
-                                    ),
-                                    UniversalSearchAction(
-                                        id = "open_settings",
-                                        title = "Open Settings",
-                                        subtitle = "Connection, appearance, voice, workspace",
-                                        keywords = "settings preferences configuracion ajustes",
-                                        onInvoke = { pushRoute(ScreenRoute.Settings()) },
-                                    ),
-                                )
-                            }
-                        }
-                        HomeScreen(
-                            items = homeItems,
-                            agents = state.agents,
-                            routines = state.routines,
-                            isLoadingRoutines = state.isLoadingRoutines,
-                            availableUpdate = state.availableUpdate,
-                            isOfflineBannerVisible = state.isOfflineBannerVisible,
-                            canPinShortcuts = canPinShortcuts,
-                            showGroups = state.settings.showGroups,
-                            showProjects = state.settings.showProjects,
-                            showRoutines = state.settings.showRoutines,
-                            universalSearchEnabled = state.settings.universalSearchEnabled,
-                            universalSearchActions = universalSearchActions,
-                            initialFilter = activeHomeFilter,
-                            onFilterChanged = { activeHomeFilter = it },
-                            listStates = homeListStates,
-                            onOpenItem = { item ->
-                                if (item.kind == HomeItemKind.PROJECT) {
-                                    repository.openProject(item.targetId)
-                                    pushRoute(ScreenRoute.Project(item.targetId))
-                                } else {
-                                    repository.getOrCreateSession(item)
-                                    pushRoute(ScreenRoute.Chat(item.key))
-                                }
-                            },
-                            onOpenRoutine = { routine ->
-                                pushRoute(ScreenRoute.RoutineDetail(routine.id))
-                            },
-                            onRefreshRoutines = repository::refreshRoutines,
-                            onRunRoutine = repository::runRoutineNow,
-                            onTogglePauseRoutine = repository::toggleRoutinePaused,
-                            onDeleteRoutine = repository::deleteRoutine,
-                            onCreateRoutine = repository::createRoutine,
-                            onTogglePin = repository::togglePin,
-                            onMarkAsRead = repository::markAsRead,
-                            onToggleAgentMute = repository::toggleAgentNotification,
-                            onRefreshCatalog = repository::refreshCatalog,
-                            onPinToHomeScreen = { item ->
-                                DoomieShortcuts.requestPinHomeItemShortcut(context, item)
-                            },
-                            onCreateGroup = repository::createGroup,
-                            onCreateProject = repository::createProject,
-                            onCreateAgent = repository::createAgentProfile,
-                            onOpenSettings = { pushRoute(ScreenRoute.Settings()) },
-                            onOpenUpdateSheet = { showUpdateSheet = true },
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .width(1.dp)
+                                .background(colors.hairline),
                         )
-                    }
-
-                    is ScreenRoute.Project -> {
-                        val project = state.projects.firstOrNull { it.id == route.projectId }
-                        if (project == null) {
-                            LaunchedEffect(route.projectId) {
-                                popRoute()
-                            }
-                        } else {
-                            ProjectScreen(
-                                project = project,
-                                sessions = state.projectSessions[project.id].orEmpty(),
-                                agents = state.agents,
-                                kanbanState = state.projectKanban[project.id]
-                                    ?: dev.hermes.android.core.model.ProjectKanbanState(boardSlug = project.boardSlug.orEmpty()),
-                                showKanban = state.settings.showKanban,
-                                onBack = ::popRoute,
-                                onOpenSession = { summary ->
-                                    repository.openProjectSession(project.id, summary)
-                                    val key = HermesRepository.projectSessionKey(project.id, summary.id)
-                                    pushRoute(ScreenRoute.Chat(key))
-                                },
-                                onNewChat = {
-                                    val defaultAgent = state.defaultTalkAgent
-                                    val newSummary = dev.hermes.android.core.model.ProjectSessionSummary(
-                                        id = "project-${project.id}-${System.currentTimeMillis()}",
-                                        title = project.label,
-                                        agentProfileId = defaultAgent.id,
-                                        preview = "",
-                                        lastActiveLabel = "now",
-                                    )
-                                    repository.openProjectSession(project.id, newSummary)
-                                    val key = HermesRepository.projectSessionKey(project.id, newSummary.id)
-                                    repository.createNewSession(key)
-                                    pushRoute(ScreenRoute.Chat(key))
-                                },
-                                onRefreshKanban = { repository.refreshProjectKanban(project.id) },
-                                onCreateKanbanBoard = { repository.createProjectKanbanBoard(project.id) },
-                                onOpenTask = { task ->
-                                    pushRoute(ScreenRoute.KanbanTaskDetail(project.id, task.id))
-                                },
-                                onCreateTask = { title, desc, stage, assignee, branch, priority ->
-                                    repository.createKanbanTask(
-                                        projectId = project.id,
-                                        title = title,
-                                        description = desc,
-                                        stage = stage,
-                                        assignee = assignee,
-                                        branch = branch,
-                                        priority = priority,
-                                    )
-                                },
-                                onDispatchKanban = { repository.dispatchProjectKanban(project.id) },
-                                onUpdateProject = { name, desc ->
-                                    repository.updateProject(project.id, name, desc)
-                                },
-                                onOpenSettings = { pushRoute(ScreenRoute.Settings()) },
-                            )
-                        }
-                    }
-
-                    is ScreenRoute.RoutineDetail -> {
-                        val routine = state.routines.firstOrNull { it.id == route.routineId }
-                        if (routine == null) {
-                            LaunchedEffect(route.routineId) {
-                                popRoute()
-                            }
-                        } else {
-                            RoutineDetailScreen(
-                                routine = routine,
-                                agents = state.agents,
-                                onBack = ::popRoute,
-                                onLoadRuns = { repository.loadRoutineRuns(routine.id) },
-                                onRunNow = { repository.runRoutineNow(routine.id) },
-                                onTogglePause = { repository.toggleRoutinePaused(routine.id) },
-                                onUpdateRoutine = { name, schedule, prompt, deliver ->
-                                    repository.updateRoutine(routine.id, name, schedule, prompt, deliver)
-                                },
-                                onDeleteRoutine = { repository.deleteRoutine(routine.id) },
-                                onOpenRunSession = { sid ->
-                                    val key = repository.openRoutineRunSession(routine, sid)
-                                    pushRoute(ScreenRoute.Chat(key))
-                                },
-                            )
-                        }
-                    }
-
-                    is ScreenRoute.KanbanTaskDetail -> {
-                        val project = state.projects.firstOrNull { it.id == route.projectId }
-                        val task = state.projectKanban[route.projectId]?.tasks?.firstOrNull { it.id == route.taskId }
-                        if (project == null || task == null) {
-                            LaunchedEffect(route.projectId, route.taskId) {
-                                popRoute()
-                            }
-                        } else {
-                            KanbanTaskDetailScreen(
-                                projectLabel = project.label,
-                                task = task,
-                                agents = state.agents,
-                                fallbackAccentHex = project.accentHex,
-                                onBack = ::popRoute,
-                                onMoveStage = { targetStage ->
-                                    repository.moveKanbanTask(project.id, task.id, targetStage)
-                                },
-                                onOpenWorkerSession = task.sessionId?.takeIf { it.isNotBlank() }?.let {
-                                    {
-                                        val key = repository.openKanbanTaskSession(project.id, task)
-                                        if (key != null) {
-                                            pushRoute(ScreenRoute.Chat(key))
-                                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    val p = backSwipeAnim.value
+                                    if (p > 0f && detailRoute != null) {
+                                        translationX = p * size.width * 0.10f
+                                        val scale = 1f - (p * 0.03f)
+                                        scaleX = scale
+                                        scaleY = scale
                                     }
-                                },
-                                onDeleteTask = {
-                                    repository.deleteKanbanTask(project.id, task.id)
-                                },
-                            )
-                        }
-                    }
-
-                    is ScreenRoute.Chat -> {
-                        val session = state.sessions[route.sessionKey]
-                        if (session == null) {
-                            LaunchedEffect(route.sessionKey) {
-                                popRoute()
-                            }
-                        } else {
-                            val serverMediaBridge = remember(route.sessionKey, session.id, session.agentProfileId) {
-                                ServerMediaBridge(
-                                    fetchText = { path, forceRefresh ->
-                                        repository.fetchServerFileText(
-                                            path = path,
-                                            profile = session.agentProfileId,
-                                            sessionId = session.id,
-                                            forceRefresh = forceRefresh,
-                                        )
-                                    },
-                                    fetchBytes = { path, forceRefresh ->
-                                        repository.fetchServerFileBytes(
-                                            path = path,
-                                            profile = session.agentProfileId,
-                                            sessionId = session.id,
-                                            forceRefresh = forceRefresh,
-                                        )
-                                    },
-                                    onWidgetPrompt = { prompt ->
-                                        repository.sendMessage(route.sessionKey, prompt)
-                                    },
-                                )
-                            }
-                            CompositionLocalProvider(LocalServerMediaBridge provides serverMediaBridge) {
-                            ChatScreen(
-                                session = session,
-                                allAgents = state.agents,
-                                onBack = ::popRoute,
-                                onNewSession = {
-                                    repository.createNewSession(route.sessionKey)
-                                },
-                                onSendMessage = { text, mentions ->
-                                    repository.sendMessage(route.sessionKey, text, mentions)
-                                },
-                                onSteer = { text ->
-                                    repository.steerSession(route.sessionKey, text)
-                                },
-                                onStop = {
-                                    repository.stopStreaming(route.sessionKey)
-                                },
-                                onRespondApproval = { choice ->
-                                    repository.respondApproval(route.sessionKey, choice)
-                                },
-                                onLockClarifyAnswer = { reqId, qId, ans ->
-                                    repository.lockClarifyAnswer(route.sessionKey, reqId, qId, ans)
-                                },
-                                onRespondClarify = { reqId, answers ->
-                                    repository.respondClarify(route.sessionKey, reqId, answers)
-                                },
-                                onRespondSensitivePrompt = { reqId, value, cancelled ->
-                                    repository.respondSensitivePrompt(route.sessionKey, reqId, value, cancelled)
-                                },
-                                onStageImage = { name, mime, bytes, previewUri ->
-                                    repository.stageImageAttachment(route.sessionKey, name, mime, bytes, previewUri)
-                                },
-                                onStageFile = { name, mime, bytes, previewUri ->
-                                    repository.stageFileAttachment(route.sessionKey, name, mime, bytes, previewUri)
-                                },
-                                onRemoveStagedAttachment = { attId ->
-                                    repository.removeStagedAttachment(route.sessionKey, attId)
-                                },
-                                onRenameGroup = repository::renameGroup,
-                                onUpdateGroupMembers = repository::updateGroupMembers,
-                                onStopGroup = repository::stopGroup,
-                                onContinueGroup = repository::continueGroup,
-                                onRetryGroup = repository::retryGroup,
-                                profileDetails = state.profileDetails[session.agentProfileId],
-                                isSavingProfile = state.isSavingProfile,
-                                onLoadProfileDetails = repository::loadAgentProfileDetails,
-                                onUpdateAgentProfile = repository::updateAgentProfile,
-                                onUploadAgentAvatar = { pid, dataUrl ->
-                                    repository.updateAgentAvatar(pid, dataUrl = dataUrl, clear = false)
-                                },
-                                onClearAgentAvatar = { pid ->
-                                    repository.updateAgentAvatar(pid, dataUrl = null, clear = true)
-                                },
-                                voiceState = state.voiceState,
-                                onStartDictation = {
-                                    repository.startChatDictation(session.agentProfileId)
-                                },
-                                onFinishDictation = { onTranscript ->
-                                    repository.finishChatDictation(onTranscript)
-                                },
-                                onSendVoiceNote = {
-                                    repository.sendVoiceNote(route.sessionKey)
-                                },
-                                onCancelDictation = repository::cancelChatDictation,
-                                voicePlaybackState = voicePlaybackState,
-                                onToggleVoiceNotePlay = voiceNotePlayer::togglePlay,
-                                onSeekVoiceNote = voiceNotePlayer::seekToFraction,
-                                onCycleVoiceNoteSpeed = voiceNotePlayer::cycleSpeed,
-                                initialDraft = state.settings.sessionDrafts[route.sessionKey].orEmpty(),
-                                onDraftChanged = { text ->
-                                    repository.saveDraft(route.sessionKey, text)
-                                },
-                                savedScrollPosition = remember(route.sessionKey) {
-                                    repository.getChatScrollPosition(route.sessionKey)
-                                },
-                                onSaveScrollPosition = { index, offset ->
-                                    repository.saveChatScrollPosition(route.sessionKey, index, offset)
-                                },
-                                isReconnecting = state.connectionState is ConnectionState.Connecting,
-                                agentSessions = state.agentSessions[session.agentProfileId].orEmpty(),
-                                isLoadingAgentSessions = state.isLoadingAgentSessions,
-                                onLoadAgentSessions = {
-                                    repository.loadAgentSessions(session.agentProfileId)
-                                },
-                                onSelectAgentSession = { summary ->
-                                    repository.openAgentHistoricalSession(session.agentProfileId, summary)
-                                },
-                                showAgentTechnicalTags = state.settings.showAgentTechnicalTags,
-                            )
-                            }
-                        }
-                    }
-
-                    is ScreenRoute.Settings -> {
-                        SettingsConnectScreen(
-                            settings = state.settings,
-                            connectionState = state.connectionState,
-                            availableUpdate = state.availableUpdate,
-                            updateStatusMessage = state.updateStatusMessage,
-                            agents = state.agents,
-                            defaultAgentId = state.defaultTalkAgent.id,
-                            initialSection = route.initialSection,
-                            onBack = ::popRoute,
-                            onOpenConnect = { pushRoute(ScreenRoute.Connect) },
-                            onOpenQrScanner = { pushRoute(ScreenRoute.QrScanner) },
-                            onDisconnect = {
-                                repository.disconnectServer()
-                                backStack.clear()
-                                backStack.add(ScreenRoute.Connect)
-                            },
-                            onTogglePrivateNotifications = { enabled ->
-                                repository.togglePrivateNotifications(enabled)
-                            },
-                            onSetNotificationScope = repository::setNotificationScope,
-                            onToggleAgentNotification = repository::toggleAgentNotification,
-                            onSetBackgroundSyncMode = repository::setBackgroundSyncMode,
-                            hasUnifiedPushDistributor = remember(context) {
-                                repository.hasUnifiedPushDistributor()
-                            },
-                            onSavePushRelayAndEnable = repository::savePushRelayAndEnable,
-                            onSetCapabilityEnabled = repository::setCapabilityEnabled,
-                            parakeetModelState = state.parakeetModelState,
-                            onSetSttEngineMode = repository::setSttEngineMode,
-                            onDownloadParakeetModel = repository::downloadParakeetModel,
-                            onCancelParakeetDownload = repository::cancelParakeetDownload,
-                            onDeleteParakeetModel = repository::deleteParakeetModel,
-                            onSetThemeMode = repository::setThemeMode,
-                            onSetShowGroups = repository::setShowGroups,
-                            onSetShowProjects = repository::setShowProjects,
-                            onSetShowKanban = repository::setShowKanban,
-                            onSetShowRoutines = repository::setShowRoutines,
-                            onSetShowAgentTechnicalTags = repository::setShowAgentTechnicalTags,
-                            onSetUniversalSearchEnabled = repository::setUniversalSearchEnabled,
-                            onCheckUpdates = { repository.checkForUpdates(force = true) },
-                            onOpenUpdateSheet = { showUpdateSheet = true },
-                        )
-                    }
-
-                    ScreenRoute.QrScanner -> {
-                        QrScannerScreen(
-                            onCancel = ::popRoute,
-                            onQrPaired = { payload ->
-                                if (backStack.size > 1) {
-                                    backStack.removeAt(backStack.lastIndex)
                                 }
-                                if (backStack.lastOrNull() != ScreenRoute.Connect) {
-                                    backStack.add(ScreenRoute.Connect)
-                                }
-                                val token = payload.bearerToken
-                                if (!token.isNullOrBlank()) {
-                                    repository.connectWithToken(payload.serverUrl, token)
+                                .testTag("two_pane_detail"),
+                        ) {
+                            AnimatedContent(
+                                targetState = detailRoute,
+                                transitionSpec = {
+                                    fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                                },
+                                label = "twoPaneDetailTransition",
+                            ) { targetDetail ->
+                                if (targetDetail == null) {
+                                    TwoPaneEmptyDetailPlaceholder()
                                 } else {
-                                    pendingQrAuthUrl = payload.serverUrl
+                                    renderRoute(targetDetail)
                                 }
-                            },
-                        )
+                            }
+                        }
                     }
                 }
-                }
-            }
             }
 
             // Floating Tinta Toast pill (smooth enter/exit + IME-aware)
@@ -974,10 +1344,555 @@ fun HermesApp(
                         repository.resetUpdateDownloadState()
                     },
                     onDownload = { repository.downloadUpdate(release) },
+                    onCancelDownload = { repository.cancelUpdateDownload() },
+                )
+            }
+
+            val activeShare = pendingShare
+            if (activeShare != null) {
+                ShareRecipientPickerSheet(
+                    payload = activeShare,
+                    recipients = shareRecipients,
+                    isServerConfigured = state.settings.serverUrl.isNotBlank(),
+                    onSelectRecipient = { recipient ->
+                        MintHaptics.tap(view)
+                        coroutineScope.launch {
+                            stageAndOpenShare(activeShare, recipient)
+                        }
+                    },
+                    onOpenConnect = {
+                        pendingShare = null
+                        pushRoute(ScreenRoute.Connect)
+                    },
+                    onDismiss = { pendingShare = null },
                 )
             }
         }
     }
+}
+
+@Composable
+private fun TwoPaneEmptyDetailPlaceholder() {
+    val colors = Tinta.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .padding(32.dp)
+            .testTag("two_pane_empty_placeholder"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            MidnightMintBuddy(
+                mood = BuddyMood.IDLE,
+                size = 76.dp,
+                showDisc = false,
+            )
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.home_empty_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkMuted,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShareRecipientPickerSheet(
+    payload: PendingSharePayload,
+    recipients: List<ShareRecipient>,
+    isServerConfigured: Boolean,
+    onSelectRecipient: (ShareRecipient) -> Unit,
+    onOpenConnect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.ink,
+        shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp)
+                .testTag("share_recipient_picker_sheet"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (payload.isProcessText) R.string.ask_doomie_action else R.string.share_to_doomie_title,
+                    ),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
+                )
+                Text(
+                    text = stringResource(R.string.select_recipient),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
+                )
+                val preview = buildString {
+                    payload.text?.trim()?.takeIf { it.isNotEmpty() }?.let { append(it) }
+                    if (payload.uris.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("${payload.uris.size}")
+                    }
+                }
+                if (preview.isNotEmpty()) {
+                    Text(
+                        text = preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(MintShapes.sm))
+                            .background(colors.surfaceElevated)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (recipients.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.share_no_agents_available),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (!isServerConfigured) {
+                        TextButton(onClick = onOpenConnect) {
+                            Text(
+                                text = stringResource(R.string.home_empty_cta_connect),
+                                color = colors.accent,
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 120.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
+                    itemsIndexed(
+                        items = recipients,
+                        key = { _, item -> item.sessionKey },
+                    ) { index, recipient ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tintaMinTouchTarget()
+                                .clickable { onSelectRecipient(recipient) }
+                                .padding(horizontal = 24.dp, vertical = 12.dp)
+                                .testTag("share_recipient_${recipient.sessionKey}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            when (recipient.kind) {
+                                HomeItemKind.AGENT -> {
+                                    AgentAvatar(
+                                        mood = BuddyMood.IDLE,
+                                        size = 40.dp,
+                                        accentColor = Color(recipient.accentHex),
+                                        visorColor = Color(recipient.visorHex),
+                                        avatarDataUrl = recipient.avatarDataUrl,
+                                        buddyShape = recipient.buddyShape,
+                                        animationSeed = recipient.sessionKey,
+                                        showDisc = false,
+                                    )
+                                }
+                                HomeItemKind.GROUP -> {
+                                    GroupDuoBuddy(
+                                        primaryAccent = Color(recipient.accentHex),
+                                        secondaryAccent = Color(recipient.secondaryAccentHex),
+                                        primaryVisorColor = Color(recipient.visorHex),
+                                        secondaryVisorColor = Color(recipient.secondaryVisorHex),
+                                        size = 40.dp,
+                                        primaryShape = recipient.buddyShape,
+                                        secondaryShape = recipient.secondaryBuddyShape,
+                                        animationSeed = recipient.sessionKey,
+                                    )
+                                }
+                                HomeItemKind.PROJECT -> {
+                                    ProjectBuddyBadge(
+                                        accentColor = Color(recipient.accentHex),
+                                        size = 40.dp,
+                                        buddyShape = recipient.buddyShape,
+                                        animationSeed = recipient.sessionKey,
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = recipient.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (recipient.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = recipient.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildShareRecipients(
+    context: Context,
+    state: AppUiState,
+): List<ShareRecipient> = buildList {
+    state.agents.forEach { agent ->
+        add(
+            ShareRecipient(
+                sessionKey = PinnedEntry.keyFor(HomeItemKind.AGENT, agent.id),
+                title = agent.displayName,
+                subtitle = agent.description.ifBlank { agent.model },
+                kind = HomeItemKind.AGENT,
+                accentHex = agent.accentHex,
+                buddyShape = agent.buddyShape,
+                avatarDataUrl = agent.avatarDataUrl,
+                visorHex = agent.visorHex,
+            ),
+        )
+    }
+    if (state.settings.showGroups) {
+        state.groups.forEach { group ->
+            val firstAgent = state.agents.firstOrNull { it.id == group.memberIds.getOrNull(0) }
+            val secondAgent = state.agents.firstOrNull { it.id == group.memberIds.getOrNull(1) }
+            add(
+                ShareRecipient(
+                    sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, group.id),
+                    title = group.name,
+                    subtitle = context.getString(R.string.group_members_count, group.memberIds.size),
+                    kind = HomeItemKind.GROUP,
+                    accentHex = firstAgent?.accentHex ?: 0xFF60A5FA,
+                    buddyShape = firstAgent?.buddyShape ?: BuddyShape.defaultFor(group.memberIds.getOrNull(0) ?: group.id),
+                    secondaryAccentHex = secondAgent?.accentHex ?: 0xFFA78BFA,
+                    secondaryBuddyShape = secondAgent?.buddyShape ?: BuddyShape.defaultFor(group.memberIds.getOrNull(1) ?: "${group.id}:2"),
+                    visorHex = firstAgent?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX,
+                    secondaryVisorHex = secondAgent?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX,
+                ),
+            )
+        }
+    }
+    if (state.settings.showProjects) {
+        val projectById = state.projects.associateBy { it.id }
+        state.projectSessions.forEach { (projectId, summaries) ->
+            val project = projectById[projectId]
+            summaries.forEach { summary ->
+                val projAgent = state.agents.firstOrNull { it.id == summary.agentProfileId }
+                add(
+                    ShareRecipient(
+                        sessionKey = HermesRepository.projectSessionKey(projectId, summary.id),
+                        title = summary.title,
+                        subtitle = project?.label ?: projectId,
+                        kind = HomeItemKind.PROJECT,
+                        accentHex = project?.accentHex ?: projAgent?.accentHex ?: 0xFF60A5FA,
+                        buddyShape = projAgent?.buddyShape ?: BuddyShape.defaultFor(summary.agentProfileId),
+                        projectId = projectId,
+                        projectSummary = summary,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+private fun readSharedAttachments(
+    context: Context,
+    uris: List<String>,
+    fallbackMimeType: String?,
+): StagedShareReadResult {
+    if (uris.isEmpty()) return StagedShareReadResult(emptyList(), emptyMap())
+    val resolver = context.contentResolver
+    val sharedDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+    val attachments = mutableListOf<ChatAttachment>()
+    val bytesMap = linkedMapOf<String, ByteArray>()
+
+    uris.forEachIndexed { index, rawUri ->
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return@forEachIndexed
+        runCatching {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        val resolvedMime = runCatching { resolver.getType(uri) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackMimeType?.takeIf { it.isNotBlank() && it != "*/*" }
+            ?: "application/octet-stream"
+        val isImage = resolvedMime.startsWith("image/", ignoreCase = true)
+
+        var displayName = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() }
+            ?: if (isImage) "shared_image_${index + 1}.jpg" else "shared_file_${index + 1}"
+        var queriedSize: Long? = null
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        queriedSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+
+        val bytes = runCatching {
+            resolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull()
+
+        if (bytes != null) {
+            val attId = "att-${UUID.randomUUID()}"
+            val safeFileName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "shared_${index + 1}" }
+            val localCopy = File(sharedDir, "${attId}_$safeFileName")
+            val copiedOk = runCatching {
+                localCopy.writeBytes(bytes)
+                true
+            }.getOrDefault(false)
+
+            val localPath = if (copiedOk) localCopy.absolutePath else null
+            val previewUri = if (copiedOk) Uri.fromFile(localCopy).toString() else rawUri
+            attachments += ChatAttachment(
+                id = attId,
+                name = displayName,
+                mimeType = resolvedMime,
+                sizeBytes = queriedSize ?: bytes.size.toLong(),
+                isImage = isImage,
+                previewUri = previewUri,
+                localFilePath = localPath,
+            )
+            bytesMap[attId] = bytes
+        }
+    }
+
+    return StagedShareReadResult(attachments = attachments, bytesMap = bytesMap)
+}
+
+private fun buildUniversalSearchActions(
+    context: Context,
+    state: AppUiState,
+    repository: HermesRepository,
+    onNavigate: (ScreenRoute) -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+): List<UniversalSearchAction> {
+    if (!state.settings.universalSearchEnabled) return emptyList()
+    val s = state.settings
+    val themeLabel = when (s.themeMode) {
+        ThemeMode.SYSTEM -> context.getString(R.string.settings_theme_auto)
+        ThemeMode.DARK -> context.getString(R.string.settings_theme_dark)
+        ThemeMode.LIGHT -> context.getString(R.string.settings_theme_light)
+    }
+    return listOf(
+        UniversalSearchAction(
+            id = "appearance",
+            title = context.getString(R.string.settings_appearance),
+            subtitle = context.getString(R.string.search_action_appearance_subtitle),
+            keywords = "theme dark light auto appearance tema oscuro claro modo",
+            badge = themeLabel,
+            dismissOnInvoke = false,
+            onInvoke = {
+                val next = when (s.themeMode) {
+                    ThemeMode.SYSTEM -> ThemeMode.DARK
+                    ThemeMode.DARK -> ThemeMode.LIGHT
+                    ThemeMode.LIGHT -> ThemeMode.SYSTEM
+                }
+                repository.setThemeMode(next)
+            },
+        ),
+        UniversalSearchAction(
+            id = "notifications_toggle",
+            title = context.getString(R.string.connect_private_notifications),
+            subtitle = context.getString(
+                if (s.privateNotificationsEnabled) {
+                    R.string.search_action_notifications_enabled
+                } else {
+                    R.string.search_action_notifications_muted
+                },
+            ),
+            keywords = "notifications alerts mute notificaciones alertas silencio",
+            isToggle = true,
+            checked = s.privateNotificationsEnabled,
+            dismissOnInvoke = false,
+            onInvoke = { repository.togglePrivateNotifications(!s.privateNotificationsEnabled) },
+        ),
+        UniversalSearchAction(
+            id = "notifications_sync",
+            title = context.getString(R.string.settings_notifications_sync),
+            subtitle = context.getString(R.string.search_action_notifications_sync_subtitle),
+            keywords = "notifications sync quiet live background agents notificaciones sincronizar",
+            onInvoke = { onNavigate(ScreenRoute.Settings(SettingsSection.NOTIFICATIONS)) },
+        ),
+        UniversalSearchAction(
+            id = "voice_stt",
+            title = context.getString(R.string.search_action_voice_title),
+            subtitle = context.getString(
+                if (s.sttEngineMode == dev.hermes.android.core.model.SttEngineMode.ON_DEVICE_PARAKEET) {
+                    R.string.search_action_voice_parakeet
+                } else {
+                    R.string.search_action_voice_server
+                },
+            ),
+            keywords = "voice speech stt parakeet offline audio transcripcion voz microfono",
+            onInvoke = { onNavigate(ScreenRoute.Settings(SettingsSection.VOICE)) },
+        ),
+        UniversalSearchAction(
+            id = "universal_search",
+            title = context.getString(R.string.settings_universal_search),
+            subtitle = context.getString(R.string.search_action_universal_search_subtitle),
+            keywords = "universal search spotlight buscar configuracion ajustes",
+            isToggle = true,
+            checked = s.universalSearchEnabled,
+            dismissOnInvoke = false,
+            onInvoke = { repository.setUniversalSearchEnabled(!s.universalSearchEnabled) },
+        ),
+        UniversalSearchAction(
+            id = "module_groups",
+            title = context.getString(R.string.search_action_module_groups_title),
+            subtitle = context.getString(R.string.settings_module_groups_desc),
+            keywords = "groups group chats workspace grupos salas",
+            isToggle = true,
+            checked = s.showGroups,
+            dismissOnInvoke = false,
+            onInvoke = { repository.setShowGroups(!s.showGroups) },
+        ),
+        UniversalSearchAction(
+            id = "module_projects",
+            title = context.getString(R.string.search_action_module_projects_title),
+            subtitle = context.getString(R.string.search_action_module_projects_subtitle),
+            keywords = "projects workspace proyectos",
+            isToggle = true,
+            checked = s.showProjects,
+            dismissOnInvoke = false,
+            onInvoke = { repository.setShowProjects(!s.showProjects) },
+        ),
+        UniversalSearchAction(
+            id = "module_kanban",
+            title = context.getString(R.string.settings_module_kanban),
+            subtitle = context.getString(R.string.settings_module_kanban_desc),
+            keywords = "kanban board tablero tareas projects",
+            isToggle = true,
+            checked = s.showKanban,
+            dismissOnInvoke = false,
+            onInvoke = { repository.setShowKanban(!s.showKanban) },
+        ),
+        UniversalSearchAction(
+            id = "module_routines",
+            title = context.getString(R.string.search_action_module_routines_title),
+            subtitle = context.getString(R.string.settings_module_routines_desc),
+            keywords = "routines cron schedule rutinas programadas",
+            isToggle = true,
+            checked = s.showRoutines,
+            dismissOnInvoke = false,
+            onInvoke = { repository.setShowRoutines(!s.showRoutines) },
+        ),
+        UniversalSearchAction(
+            id = "module_agent_tags",
+            title = context.getString(R.string.settings_module_agent_tags),
+            subtitle = context.getString(R.string.settings_module_agent_tags_desc),
+            keywords = "agent technical tags model skills etiquetas modelo",
+            isToggle = true,
+            checked = s.showAgentTechnicalTags,
+            dismissOnInvoke = false,
+            onInvoke = { repository.setShowAgentTechnicalTags(!s.showAgentTechnicalTags) },
+        ),
+        UniversalSearchAction(
+            id = "phone_capabilities",
+            title = context.getString(R.string.settings_phone_capabilities),
+            subtitle = context.getString(R.string.search_action_capabilities_subtitle, s.enabledCapabilities.size),
+            keywords = "phone capabilities alarms timers reminders calendar alarmas temporizador calendario",
+            onInvoke = { onNavigate(ScreenRoute.Settings(SettingsSection.CAPABILITIES)) },
+        ),
+        UniversalSearchAction(
+            id = "connection",
+            title = context.getString(R.string.search_action_connection_title),
+            subtitle = s.serverUrl.ifBlank { context.getString(R.string.search_action_connection_subtitle) },
+            keywords = "server connection connect qr host disconnect servidor conectar",
+            onInvoke = { onNavigate(ScreenRoute.Connect) },
+        ),
+        UniversalSearchAction(
+            id = "updates",
+            title = if (state.availableUpdate != null) {
+                context.getString(R.string.search_action_install_update, state.availableUpdate!!.versionTag)
+            } else {
+                context.getString(R.string.search_action_check_updates)
+            },
+            subtitle = context.getString(R.string.settings_version_format, dev.hermes.android.BuildConfig.VERSION_NAME),
+            keywords = "update version changelog upgrade actualizar",
+            onInvoke = {
+                if (state.availableUpdate != null) {
+                    onOpenUpdateSheet()
+                } else {
+                    repository.checkForUpdates(force = true)
+                    onNavigate(ScreenRoute.Settings())
+                }
+            },
+        ),
+        UniversalSearchAction(
+            id = "open_settings",
+            title = context.getString(R.string.action_open_settings),
+            subtitle = context.getString(R.string.search_action_open_settings_subtitle),
+            keywords = "settings preferences configuracion ajustes",
+            onInvoke = { onNavigate(ScreenRoute.Settings()) },
+        ),
+    )
 }
 
 private val ERROR_TOAST_KEYWORDS = listOf(

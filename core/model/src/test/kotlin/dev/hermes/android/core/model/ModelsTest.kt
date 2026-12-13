@@ -183,4 +183,175 @@ class ModelsTest {
         assertEquals(capConfig, json.decodeFromString<PhoneCapabilityConfig>(json.encodeToString(capConfig)))
         assertEquals(projectSummary, json.decodeFromString<ProjectSessionSummary>(json.encodeToString(projectSummary)))
     }
+
+    @Test
+    fun `group turn controls outbox status rich media usage and connection models work cleanly`() {
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+
+        val retryAction = GroupPendingRetryAction(
+            memberId = "coder",
+            taskId = "task-42",
+        )
+        assertEquals("retry", retryAction.kind)
+        assertEquals(1L, retryAction.executionGeneration)
+        assertEquals(retryAction, json.decodeFromString<GroupPendingRetryAction>(json.encodeToString(retryAction)))
+
+        val prepareStallAction = GroupPendingRetryAction(
+            kind = "prepare_stall",
+            memberId = "reviewer",
+            taskId = "prepare:room-1",
+            executionGeneration = 3L,
+        )
+        assertEquals(3L, prepareStallAction.executionGeneration)
+
+        val boundedEvent = GroupRoomEvent(
+            seq = 12L,
+            eventId = "ev-12",
+            kind = "room.activity",
+            actor = "gateway",
+            text = "Bounded at round limit",
+            createdAt = "2026-12-13T08:00:00Z",
+            discussionEventId = "ev-9",
+            activityStatus = "bounded",
+            reasonCode = "bounded",
+        )
+        assertEquals(boundedEvent, json.decodeFromString<GroupRoomEvent>(json.encodeToString(boundedEvent)))
+
+        val room = GroupRoom(
+            id = "room-1",
+            name = "Core Squad",
+            memberIds = listOf("coder", "reviewer"),
+            pausedDiscussionEventId = "ev-9",
+            pendingGroupRetries = listOf(retryAction, prepareStallAction),
+            groupLastError = "Tool timed out",
+        )
+        assertEquals(room, json.decodeFromString<GroupRoom>(json.encodeToString(room)))
+
+        val session = ChatSession(
+            id = "group:room-1",
+            kind = HomeItemKind.GROUP,
+            targetId = "room-1",
+            title = "Core Squad",
+            pausedDiscussionEventId = "ev-9",
+            pendingGroupRetries = listOf(retryAction),
+            groupLastError = "Tool timed out",
+        )
+        assertEquals(session, json.decodeFromString<ChatSession>(json.encodeToString(session)))
+
+        val usage = MessageUsage(
+            inputTokens = 1200,
+            outputTokens = 340,
+            costUsd = 0.0125,
+            durationSeconds = 4.2,
+        )
+        assertEquals(usage, json.decodeFromString<MessageUsage>(json.encodeToString(usage)))
+        assertEquals(MessageUsage(), MessageUsage(0, 0, null, null))
+
+        val toolStep = ToolStep(
+            id = "tool-1",
+            name = "patch_file",
+            preview = "Models.kt",
+            summary = "Applied diff",
+            inlineDiff = "@@ -1,2 +1,3 @@\n+val x = 1",
+            imagePath = "/tmp/preview.png",
+        )
+        assertEquals(toolStep, json.decodeFromString<ToolStep>(json.encodeToString(toolStep)))
+
+        val outboxAttachment = ChatAttachment(
+            id = "att-outbox",
+            name = "photo.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 2048L,
+            isImage = true,
+            previewUri = "content://media/1",
+            localFilePath = "/data/user/0/dev.hermes.android/files/outbox_attachments/att-outbox",
+        )
+        assertEquals(outboxAttachment, json.decodeFromString<ChatAttachment>(json.encodeToString(outboxAttachment)))
+
+        val outboxMessage = ChatMessage(
+            id = "msg-1",
+            author = MessageAuthor.USER,
+            text = "Ship it",
+            thinkingText = "Plan first",
+            toolSteps = listOf(toolStep),
+            attachments = listOf(outboxAttachment),
+            outboxStatus = OutboxStatus.FAILED,
+            outboxError = "Network unreachable",
+            usage = usage,
+        )
+        assertEquals(
+            setOf(OutboxStatus.PENDING, OutboxStatus.FAILED, OutboxStatus.SENT),
+            OutboxStatus.entries.toSet(),
+        )
+        assertEquals(outboxMessage, json.decodeFromString<ChatMessage>(json.encodeToString(outboxMessage)))
+
+        val feedback = ConnectionTestFeedback(message = "Could not reach server", isError = true)
+        assertEquals(feedback, json.decodeFromString<ConnectionTestFeedback>(json.encodeToString(feedback)))
+
+        val serverEntry = SavedServerEntry(
+            serverUrl = "https://hermes.tailnet.ts.net:9120",
+            displayLabel = "Home Node",
+            lastConnectedAtMillis = 1790000000000L,
+        )
+        assertEquals(serverEntry, json.decodeFromString<SavedServerEntry>(json.encodeToString(serverEntry)))
+    }
+
+    @Test
+    fun `kanban stage supports review and triage wire values and visible stages`() {
+        assertEquals(KanbanStage.REVIEW, KanbanStage.fromWire("review"))
+        assertEquals(KanbanStage.REVIEW, KanbanStage.fromWire("in-review"))
+        assertEquals(KanbanStage.TRIAGE, KanbanStage.fromWire("triage"))
+        assertEquals(KanbanStage.TRIAGE, KanbanStage.fromWire("inbox"))
+
+        val visibleWithoutOptional = KanbanStage.visibleStagesFor(
+            listOf(KanbanTask(id = "t-1", title = "Build", stage = KanbanStage.TODO)),
+        )
+        assertEquals(KanbanStage.coreOrder, visibleWithoutOptional)
+
+        val visibleWithReviewAndTriage = KanbanStage.visibleStagesFor(
+            listOf(
+                KanbanTask(id = "t-1", title = "Inspect", stage = KanbanStage.REVIEW),
+                KanbanTask(id = "t-2", title = "Sort", stage = KanbanStage.TRIAGE),
+            ),
+        )
+        assertTrue(KanbanStage.REVIEW in visibleWithReviewAndTriage)
+        assertTrue(KanbanStage.TRIAGE in visibleWithReviewAndTriage)
+    }
+
+    @Test
+    fun `PreviewTextFormatter strips markdown syntax, directives, and links cleanly`() {
+        val raw = """
+            ### Daily **Brief** & *Highlights*
+            Check [the report](https://example.com/report) and `build.gradle.kts` — ~~old~~ new!
+            ```kotlin
+            println("code block")
+            ```
+            MEDIA:/tmp/chart.png
+            :::preview
+            {"kind":"image"}
+            :::
+        """.trimIndent()
+
+        val clean = PreviewTextFormatter.stripMarkdown(raw)
+        assertFalse("Should not contain bold markers: $clean", clean.contains("**"))
+        assertFalse("Should not contain heading hashes: $clean", clean.contains("###"))
+        assertFalse("Should not contain backticks: $clean", clean.contains("`"))
+        assertFalse("Should not contain strikethrough: $clean", clean.contains("~~"))
+        assertFalse("Should not contain raw URL: $clean", clean.contains("https://example.com"))
+        assertFalse("Should not contain MEDIA directive: $clean", clean.contains("MEDIA:"))
+        assertFalse("Should not contain preview directive: $clean", clean.contains(":::preview"))
+        assertTrue("Should keep human-readable words: $clean", clean.contains("Daily Brief & Highlights"))
+        assertTrue("Should keep link label: $clean", clean.contains("the report"))
+        assertTrue("Should keep inline code text: $clean", clean.contains("build.gradle.kts"))
+    }
+
+    @Test
+    fun `AgentProfile defaults to Obsidian visor and preserves custom visorHex`() {
+        val defaultAgent = AgentProfile(id = "doomie", displayName = "Doomie")
+        assertEquals(DEFAULT_BUDDY_VISOR_HEX, defaultAgent.visorHex)
+
+        val custom = defaultAgent.copy(visorHex = 0xFFF4F1EAL)
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+        assertEquals(custom, json.decodeFromString<AgentProfile>(json.encodeToString(custom)))
+    }
 }

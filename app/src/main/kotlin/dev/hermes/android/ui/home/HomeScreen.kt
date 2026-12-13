@@ -63,6 +63,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -83,16 +85,16 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.ViewKanban
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -106,15 +108,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -123,14 +126,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -140,38 +144,49 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import dev.hermes.android.R
+import dev.hermes.android.core.database.CachedMessageSearchHit
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
+import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.HermesRoutine
 import dev.hermes.android.core.model.HomeFilter
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
+import dev.hermes.android.core.model.KanbanTask
+import dev.hermes.android.core.model.PreviewTextFormatter
+import dev.hermes.android.core.model.ProjectKanbanState
+import dev.hermes.android.core.model.ProjectSessionSummary
+import dev.hermes.android.core.model.RoutineStatus
 import dev.hermes.android.core.model.sortHomeItems
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.ui.chat.BuddyShapeGrid
+import dev.hermes.android.ui.chat.BuddyVisorSwatchesRow
 import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
+import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
-import dev.hermes.android.ui.components.RollingCounterText
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.routines.CreateOrEditRoutineScreen
 import dev.hermes.android.ui.routines.RoutinesListContent
 import dev.hermes.android.ui.theme.LocalReducedMotion
@@ -180,11 +195,10 @@ import dev.hermes.android.ui.theme.MintMotion
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.contrastInkOn
 import dev.hermes.android.ui.theme.sharedBuddyElement
 import dev.hermes.android.ui.theme.tactilePress
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 data class UniversalSearchAction(
     val id: String,
@@ -230,12 +244,25 @@ fun HomeScreen(
     onPinToHomeScreen: (HomeListItem) -> Unit = {},
     onCreateGroup: (name: String, memberIds: List<String>, context: String?) -> Unit = { _, _, _ -> },
     onCreateProject: (name: String, path: String?, profile: String?, description: String?) -> Unit = { _, _, _, _ -> },
-    onCreateAgent: (name: String, description: String?, soul: String?, buddyShape: BuddyShape?, accentHex: Long?) -> Unit = { _, _, _, _, _ -> },
+    onCreateAgent: (name: String, description: String?, soul: String?, buddyShape: BuddyShape?, accentHex: Long?, visorHex: Long?) -> Unit = { _, _, _, _, _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
+    projects: List<HermesProject> = emptyList(),
+    projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
+    projectKanban: Map<String, ProjectKanbanState> = emptyMap(),
+    cachedMessageHits: List<CachedMessageSearchHit> = emptyList(),
+    isServerConfigured: Boolean = true,
+    onSearchQueryChanged: (String) -> Unit = {},
+    onOpenProjectSession: (String, ProjectSessionSummary) -> Unit = { _, _ -> },
+    onOpenKanbanTask: (String, String) -> Unit = { _, _ -> },
+    onOpenMessageHit: (CachedMessageSearchHit) -> Unit = {},
+    onOpenConnect: () -> Unit = {},
+    runningRoutineIds: Set<String> = emptySet(),
+    onEnterRoutines: () -> Unit = {},
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+    val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     val filters = remember(showGroups, showProjects, showRoutines) {
         buildList {
@@ -255,8 +282,12 @@ fun HomeScreen(
             }
         }
     }
-    val initialPageIndex = remember(initialFilter, filters) {
-        filters.indexOf(initialFilter).takeIf { it >= 0 } ?: 0
+    var savedFilterName by rememberSaveable(initialFilter) { mutableStateOf(initialFilter.name) }
+    val savedFilter = remember(savedFilterName) {
+        HomeFilter.entries.firstOrNull { it.name == savedFilterName } ?: initialFilter
+    }
+    val initialPageIndex = remember(savedFilter, filters) {
+        filters.indexOf(savedFilter).takeIf { it >= 0 } ?: 0
     }
     val pagerState = rememberPagerState(initialPage = initialPageIndex, pageCount = { filters.size })
     val activeFilter = filters.getOrElse(pagerState.currentPage) { HomeFilter.ALL }
@@ -265,17 +296,19 @@ fun HomeScreen(
             pagerState.scrollToPage(0)
         }
     }
-    var lastHapticPage by remember { mutableIntStateOf(initialPageIndex) }
+    var lastHapticPage by rememberSaveable { mutableIntStateOf(initialPageIndex) }
 
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var searchScope by remember { mutableStateOf(HomeFilter.ALL) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchScopeName by rememberSaveable { mutableStateOf(HomeFilter.ALL.name) }
+    val searchScope = HomeFilter.entries.firstOrNull { it.name == searchScopeName } ?: HomeFilter.ALL
     var contextRowItem by remember { mutableStateOf<HomeListItem?>(null) }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var showCreateAgentSheet by remember { mutableStateOf(false) }
-    var showCreateGroupSheet by remember { mutableStateOf(false) }
-    var showCreateProjectSheet by remember { mutableStateOf(false) }
-    var showCreateRoutineSheet by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showCreateAgentSheet by rememberSaveable { mutableStateOf(false) }
+    var showCreateGroupSheet by rememberSaveable { mutableStateOf(false) }
+    var showCreateProjectSheet by rememberSaveable { mutableStateOf(false) }
+    var showCreateRoutineSheet by rememberSaveable { mutableStateOf(false) }
+    var dockWidthPx by remember { mutableIntStateOf(0) }
 
     val homeElasticState = rememberTintaElasticOverscrollState(
         allowTop = true,
@@ -285,13 +318,14 @@ fun HomeScreen(
         topThresholdDisp = 42.dp,
         onTopThresholdCrossed = { MintHaptics.thresholdPop(view) },
         onTopThresholdRelease = {
-            searchScope = if (activeFilter == HomeFilter.ROUTINES) HomeFilter.ALL else activeFilter
+            searchScopeName = (if (activeFilter == HomeFilter.ROUTINES) HomeFilter.ALL else activeFilter).name
             searchOpen = true
         },
     )
 
     LaunchedEffect(pagerState.currentPage, filters) {
         val currentFilter = filters.getOrElse(pagerState.currentPage) { HomeFilter.ALL }
+        savedFilterName = currentFilter.name
         onFilterChanged(currentFilter)
         if (pagerState.currentPage != lastHapticPage) {
             lastHapticPage = pagerState.currentPage
@@ -316,6 +350,7 @@ fun HomeScreen(
             else -> {
                 searchOpen = false
                 searchQuery = ""
+                onSearchQueryChanged("")
             }
         }
     }
@@ -359,7 +394,11 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = if (activeFilter == HomeFilter.ROUTINES) "Routines" else "Doomie",
+                            text = if (activeFilter == HomeFilter.ROUTINES) {
+                                stringResource(R.string.home_tab_routines)
+                            } else {
+                                stringResource(R.string.app_name)
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.ink,
                         )
@@ -368,7 +407,7 @@ fun HomeScreen(
                             IconButton(
                                 onClick = {
                                     MintHaptics.tap(view)
-                                    searchScope = if (activeFilter == HomeFilter.ROUTINES) HomeFilter.ALL else activeFilter
+                                    searchScopeName = (if (activeFilter == HomeFilter.ROUTINES) HomeFilter.ALL else activeFilter).name
                                     searchOpen = true
                                 },
                                 interactionSource = searchInteraction,
@@ -379,7 +418,7 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
-                                    contentDescription = "Search",
+                                    contentDescription = stringResource(R.string.action_search),
                                     tint = colors.ink,
                                     modifier = Modifier.size(21.dp),
                                 )
@@ -398,7 +437,7 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Settings,
-                                    contentDescription = "Settings",
+                                    contentDescription = stringResource(R.string.settings_title),
                                     tint = colors.ink,
                                     modifier = Modifier.size(21.dp),
                                 )
@@ -429,6 +468,9 @@ fun HomeScreen(
                         onTogglePauseRoutine = onTogglePauseRoutine,
                         onDeleteRoutine = onDeleteRoutine,
                         listState = pageListState,
+                        runningRoutineIds = runningRoutineIds,
+                        onEnterRoutines = onEnterRoutines,
+                        onCreateRoutine = { showCreateRoutineSheet = true },
                     )
                     return@HorizontalPager
                 }
@@ -465,7 +507,7 @@ fun HomeScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Text(
-                                        text = "Can't reach your server. Retrying…",
+                                        text = stringResource(R.string.home_offline_banner),
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                         color = colors.amber,
                                     )
@@ -479,6 +521,7 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .tintaMinTouchTarget()
                                         .clip(RoundedCornerShape(MintShapes.md))
                                         .background(colors.surface)
                                         .clickable {
@@ -497,7 +540,7 @@ fun HomeScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Text(
-                                        text = "Version ${availableUpdate.versionTag} is ready",
+                                        text = stringResource(R.string.home_update_ready, availableUpdate.versionTag),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.inkSecondary,
                                         modifier = Modifier.weight(1f),
@@ -505,7 +548,7 @@ fun HomeScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "Update",
+                                        text = stringResource(R.string.action_update),
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.ink,
                                     )
@@ -518,7 +561,8 @@ fun HomeScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 80.dp, horizontal = 32.dp),
+                                        .padding(vertical = 72.dp, horizontal = 32.dp)
+                                        .testTag("home_empty_state_${pageFilter.name.lowercase()}"),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -528,15 +572,147 @@ fun HomeScreen(
                                         showDisc = false,
                                     )
                                     Text(
-                                        text = "Nothing here yet.",
+                                        text = stringResource(R.string.home_empty_title),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = "Your agents, groups, and projects will appear here.",
+                                        text = stringResource(R.string.home_empty_subtitle),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.inkMuted,
+                                        textAlign = TextAlign.Center,
                                     )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        when (pageFilter) {
+                                            HomeFilter.ALL -> {
+                                                if (!isServerConfigured) {
+                                                    Button(
+                                                        onClick = {
+                                                            MintHaptics.tap(view)
+                                                            onOpenConnect()
+                                                        },
+                                                        shape = CircleShape,
+                                                        modifier = Modifier
+                                                            .tintaMinTouchTarget()
+                                                            .testTag("empty_cta_connect_server"),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = colors.primary,
+                                                            contentColor = colors.onPrimary,
+                                                        ),
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(R.string.home_empty_cta_connect),
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                        )
+                                                    }
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        MintHaptics.tap(view)
+                                                        showCreateAgentSheet = true
+                                                    },
+                                                    shape = CircleShape,
+                                                    border = BorderStroke(1.dp, colors.hairlineStrong),
+                                                    modifier = Modifier
+                                                        .tintaMinTouchTarget()
+                                                        .testTag("empty_cta_create_agent"),
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.home_empty_cta_agent),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.ink,
+                                                    )
+                                                }
+                                                if (showGroups && agents.size >= 2) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            MintHaptics.tap(view)
+                                                            showCreateGroupSheet = true
+                                                        },
+                                                        shape = CircleShape,
+                                                        border = BorderStroke(1.dp, colors.hairlineStrong),
+                                                        modifier = Modifier
+                                                            .tintaMinTouchTarget()
+                                                            .testTag("empty_cta_create_group"),
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(R.string.home_empty_cta_group),
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = colors.ink,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            HomeFilter.AGENTS -> {
+                                                Button(
+                                                    onClick = {
+                                                        MintHaptics.tap(view)
+                                                        showCreateAgentSheet = true
+                                                    },
+                                                    shape = CircleShape,
+                                                    modifier = Modifier
+                                                        .tintaMinTouchTarget()
+                                                        .testTag("empty_cta_create_agent"),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = colors.primary,
+                                                        contentColor = colors.onPrimary,
+                                                    ),
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.home_empty_cta_agent),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                }
+                                            }
+                                            HomeFilter.GROUPS -> {
+                                                Button(
+                                                    onClick = {
+                                                        MintHaptics.tap(view)
+                                                        showCreateGroupSheet = true
+                                                    },
+                                                    shape = CircleShape,
+                                                    modifier = Modifier
+                                                        .tintaMinTouchTarget()
+                                                        .testTag("empty_cta_create_group"),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = colors.primary,
+                                                        contentColor = colors.onPrimary,
+                                                    ),
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.home_empty_cta_group),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                }
+                                            }
+                                            HomeFilter.PROJECTS -> {
+                                                Button(
+                                                    onClick = {
+                                                        MintHaptics.tap(view)
+                                                        showCreateProjectSheet = true
+                                                    },
+                                                    shape = CircleShape,
+                                                    modifier = Modifier
+                                                        .tintaMinTouchTarget()
+                                                        .testTag("empty_cta_create_project"),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = colors.primary,
+                                                        contentColor = colors.onPrimary,
+                                                    ),
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.home_empty_cta_project),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                }
+                                            }
+                                            HomeFilter.ROUTINES -> Unit
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -659,7 +835,11 @@ fun HomeScreen(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (ready) "Release to search" else "Pull to search",
+                            text = if (ready) {
+                                stringResource(R.string.home_release_to_search)
+                            } else {
+                                stringResource(R.string.home_pull_to_search)
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = if (ready) colors.onPrimary else colors.inkSecondary,
                         )
@@ -706,8 +886,13 @@ fun HomeScreen(
             exit = fadeOut(tween(110)) + slideOutVertically(tween(120)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .widthIn(max = 316.dp)
-                .fillMaxWidth()
+                .then(
+                    if (dockWidthPx > 0) {
+                        Modifier.width(with(density) { dockWidthPx.toDp() })
+                    } else {
+                        Modifier.widthIn(max = 316.dp).fillMaxWidth()
+                    },
+                )
                 .navigationBarsPadding()
                 .padding(end = 6.dp, bottom = 78.dp),
         ) {
@@ -721,7 +906,7 @@ fun HomeScreen(
             ) {
                 if (showRoutines) {
                     SpeedDialPill(
-                        label = "New routine",
+                        label = stringResource(R.string.home_new_routine),
                         icon = Icons.Rounded.Repeat,
                         tint = colors.ink,
                         borderColor = colors.hairline,
@@ -735,7 +920,7 @@ fun HomeScreen(
                 }
                 if (showProjects) {
                     SpeedDialPill(
-                        label = "New project",
+                        label = stringResource(R.string.home_new_project),
                         icon = Icons.Rounded.Folder,
                         tint = colors.ink,
                         borderColor = colors.hairline,
@@ -749,7 +934,7 @@ fun HomeScreen(
                 }
                 if (showGroups) {
                     SpeedDialPill(
-                        label = "New group",
+                        label = stringResource(R.string.home_new_group),
                         icon = Icons.Rounded.GroupAdd,
                         tint = colors.ink,
                         borderColor = colors.hairline,
@@ -762,7 +947,7 @@ fun HomeScreen(
                     )
                 }
                 SpeedDialPill(
-                    label = "New agent",
+                    label = stringResource(R.string.home_new_agent),
                     icon = Icons.Rounded.SmartToy,
                     tint = skyAccent,
                     borderColor = skyAccent.copy(alpha = 0.35f),
@@ -777,9 +962,24 @@ fun HomeScreen(
         }
 
         // D5-D Plano Tinta centered floating morph dock — active-tab tap scrolls to top or jumps to next unread
+        val dockIndicators = remember(visibleItems, routines, runningRoutineIds, activeFilter) {
+            mapOf(
+                HomeFilter.ALL to visibleItems.any { it.unreadCount > 0 || it.hasPendingApproval },
+                HomeFilter.AGENTS to visibleItems.any { it.kind == HomeItemKind.AGENT && (it.unreadCount > 0 || it.hasPendingApproval) },
+                HomeFilter.GROUPS to visibleItems.any { it.kind == HomeItemKind.GROUP && (it.unreadCount > 0 || it.hasPendingApproval) },
+                HomeFilter.PROJECTS to visibleItems.any { it.kind == HomeItemKind.PROJECT && (it.unreadCount > 0 || it.hasPendingApproval) },
+                HomeFilter.ROUTINES to routines.any {
+                    it.status == RoutineStatus.RUNNING ||
+                        it.id in runningRoutineIds ||
+                        it.status == RoutineStatus.ERROR ||
+                        it.status == RoutineStatus.WARNING
+                },
+            )
+        }
         TintaMorphDock(
             activeFilter = activeFilter,
             enabledFilters = filters,
+            tabIndicators = dockIndicators,
             isAddMenuOpen = showAddSheet,
             onSelectFilter = { next ->
                 val targetIndex = filters.indexOf(next).coerceAtLeast(0)
@@ -848,6 +1048,7 @@ fun HomeScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
+                .onSizeChanged { dockWidthPx = it.width }
                 .then(if (hasFullScreenOverlay) Modifier.clearAndSetSemantics {} else Modifier),
         )
 
@@ -861,6 +1062,10 @@ fun HomeScreen(
                 items = visibleItems,
                 agents = agents,
                 routines = if (showRoutines) routines else emptyList(),
+                projects = if (showProjects) projects else emptyList(),
+                projectSessions = if (showProjects) projectSessions else emptyMap(),
+                projectKanban = if (showProjects) projectKanban else emptyMap(),
+                cachedMessageHits = cachedMessageHits,
                 universalSearchEnabled = universalSearchEnabled,
                 universalSearchActions = if (universalSearchEnabled) universalSearchActions else emptyList(),
                 query = searchQuery,
@@ -868,25 +1073,52 @@ fun HomeScreen(
                 showGroups = showGroups,
                 showProjects = showProjects,
                 offline = isOfflineBannerVisible,
-                onQueryChange = { searchQuery = it },
+                onQueryChange = {
+                    searchQuery = it
+                    onSearchQueryChanged(it)
+                },
                 onScopeChange = {
                     MintHaptics.tick(view)
-                    searchScope = it
+                    searchScopeName = it.name
                 },
                 onClose = {
                     MintHaptics.tap(view)
                     searchOpen = false
                     searchQuery = ""
+                    onSearchQueryChanged("")
                 },
                 onOpenRoutine = { routine ->
                     searchOpen = false
                     searchQuery = ""
+                    onSearchQueryChanged("")
                     onOpenRoutine(routine)
+                },
+                onOpenProjectSession = { projectId, summary ->
+                    MintHaptics.tap(view)
+                    searchOpen = false
+                    searchQuery = ""
+                    onSearchQueryChanged("")
+                    onOpenProjectSession(projectId, summary)
+                },
+                onOpenKanbanTask = { projectId, taskId ->
+                    MintHaptics.tap(view)
+                    searchOpen = false
+                    searchQuery = ""
+                    onSearchQueryChanged("")
+                    onOpenKanbanTask(projectId, taskId)
+                },
+                onOpenMessageHit = { hit ->
+                    MintHaptics.tap(view)
+                    searchOpen = false
+                    searchQuery = ""
+                    onSearchQueryChanged("")
+                    onOpenMessageHit(hit)
                 },
                 onOpenItem = { item ->
                     MintHaptics.tap(view)
                     searchOpen = false
                     searchQuery = ""
+                    onSearchQueryChanged("")
                     onOpenItem(item)
                 },
             )
@@ -898,17 +1130,30 @@ fun HomeScreen(
             enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
             exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
         ) {
-            var agentName by remember { mutableStateOf("") }
-            var agentRole by remember { mutableStateOf("") }
-            var agentSoul by remember { mutableStateOf("") }
-            var selectedShape by remember { mutableStateOf(BuddyShape.CIRCLE) }
-            var selectedAccent by remember { mutableLongStateOf(AgentAccentSwatches.first()) }
+            var agentName by rememberSaveable { mutableStateOf("") }
+            var agentRole by rememberSaveable { mutableStateOf("") }
+            var agentSoul by rememberSaveable { mutableStateOf("") }
+            var selectedShapeName by rememberSaveable { mutableStateOf(BuddyShape.CIRCLE.name) }
+            val selectedShape = BuddyShape.entries.firstOrNull { it.name == selectedShapeName } ?: BuddyShape.CIRCLE
+            var selectedAccent by rememberSaveable { mutableLongStateOf(AgentAccentSwatches.first()) }
+            var selectedVisor by rememberSaveable { mutableLongStateOf(DEFAULT_BUDDY_VISOR_HEX) }
+            val resetAgentForm = {
+                agentName = ""
+                agentRole = ""
+                agentSoul = ""
+                selectedShapeName = BuddyShape.CIRCLE.name
+                selectedAccent = AgentAccentSwatches.first()
+                selectedVisor = DEFAULT_BUDDY_VISOR_HEX
+            }
             FullScreenCreateScaffold(
-                title = "New agent",
-                confirmLabel = "Create",
+                title = stringResource(R.string.home_create_agent_title),
+                confirmLabel = stringResource(R.string.action_create),
                 confirmEnabled = agentName.isNotBlank(),
                 testTag = "create_agent_sheet",
-                onCancel = { showCreateAgentSheet = false },
+                onCancel = {
+                    resetAgentForm()
+                    showCreateAgentSheet = false
+                },
                 onConfirm = {
                     MintHaptics.confirm(view)
                     onCreateAgent(
@@ -917,7 +1162,9 @@ fun HomeScreen(
                         agentSoul.trim().ifBlank { null },
                         selectedShape,
                         selectedAccent,
+                        selectedVisor,
                     )
+                    resetAgentForm()
                     showCreateAgentSheet = false
                 },
             ) {
@@ -931,76 +1178,92 @@ fun HomeScreen(
                         mood = BuddyMood.IDLE,
                         size = 84.dp,
                         accentColor = Color(selectedAccent),
+                        visorColor = Color(selectedVisor),
                         shape = selectedShape,
                         animationSeed = "create:${selectedShape.wireValue}",
                         showDisc = false,
                     )
                 }
                 Text(
-                    text = "Buddy style",
+                    text = stringResource(R.string.agent_profile_buddy_style),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.inkMuted,
                 )
                 BuddyShapeGrid(
                     selectedShape = selectedShape,
                     accentColor = Color(selectedAccent),
+                    visorColor = Color(selectedVisor),
                     onSelectShape = { shape ->
                         MintHaptics.tap(view)
-                        selectedShape = shape
+                        selectedShapeName = shape.name
                     },
                 )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AgentAccentSwatches.forEach { swatchHex ->
                         val isSelected = (swatchHex and 0xFFFFFFL) == (selectedAccent and 0xFFFFFFL)
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .tintaMinTouchTarget()
                                 .clip(CircleShape)
-                                .background(Color(swatchHex))
-                                .border(
-                                    width = if (isSelected) 2.dp else 0.dp,
-                                    color = if (isSelected) colors.ink else Color.Transparent,
-                                    shape = CircleShape,
-                                )
                                 .clickable {
                                     MintHaptics.tap(view)
                                     selectedAccent = swatchHex
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected color",
-                                    tint = Color(0xFF09090B),
-                                    modifier = Modifier.size(16.dp),
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(swatchHex))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 0.dp,
+                                        color = if (isSelected) colors.ink else Color.Transparent,
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = stringResource(R.string.cd_selected_color),
+                                        tint = contrastInkOn(Color(swatchHex)),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+                BuddyVisorSwatchesRow(
+                    selectedVisor = selectedVisor,
+                    onSelectVisor = { visorHex ->
+                        MintHaptics.tap(view)
+                        selectedVisor = visorHex
+                    },
+                )
                 TintaSheetTextField(
                     value = agentName,
                     onValueChange = { agentName = it },
-                    label = "Agent name",
-                    placeholder = "e.g. Research Lead",
+                    label = stringResource(R.string.home_create_agent_name_label),
+                    placeholder = stringResource(R.string.home_create_agent_name_hint),
                 )
                 TintaSheetTextField(
                     value = agentRole,
                     onValueChange = { agentRole = it },
-                    label = "Role / description (optional)",
-                    placeholder = "What this agent owns",
+                    label = stringResource(R.string.home_create_agent_role_label),
+                    placeholder = stringResource(R.string.home_create_agent_role_hint),
                 )
                 TintaSheetTextField(
                     value = agentSoul,
                     onValueChange = { agentSoul = it },
-                    label = "Instructions (optional)",
-                    placeholder = "Initial SOUL.md instructions",
+                    label = stringResource(R.string.home_create_agent_instructions_label),
+                    placeholder = stringResource(R.string.home_create_agent_instructions_hint),
                     singleLine = false,
                     minLines = 3,
                     maxLines = 6,
@@ -1015,7 +1278,9 @@ fun HomeScreen(
                             agentSoul.trim().ifBlank { null },
                             selectedShape,
                             selectedAccent,
+                            selectedVisor,
                         )
+                        resetAgentForm()
                         showCreateAgentSheet = false
                     },
                     enabled = agentName.isNotBlank(),
@@ -1028,7 +1293,7 @@ fun HomeScreen(
                         contentColor = colors.onPrimary,
                     ),
                 ) {
-                    Text("Create agent", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.home_create_agent_cta), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -1039,31 +1304,44 @@ fun HomeScreen(
             enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
             exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
         ) {
-            var groupName by remember { mutableStateOf("") }
-            var groupContext by remember { mutableStateOf("") }
-            val selectedMembers = remember(agents) {
-                mutableStateListOf<String>().apply {
-                    agents.take(2).forEach { add(it.id) }
-                }
+            var groupName by rememberSaveable { mutableStateOf("") }
+            var groupContext by rememberSaveable { mutableStateOf("") }
+            val memberListSaver = remember {
+                listSaver<List<String>, String>(
+                    save = { it },
+                    restore = { it },
+                )
+            }
+            var selectedMembers by rememberSaveable(agents, stateSaver = memberListSaver) {
+                mutableStateOf(agents.take(2).map { it.id })
             }
             val validGroupMembers = selectedMembers.size in 2..6
+            val resetGroupForm = {
+                groupName = ""
+                groupContext = ""
+                selectedMembers = agents.take(2).map { it.id }
+            }
             FullScreenCreateScaffold(
-                title = "New group",
-                confirmLabel = "Create",
+                title = stringResource(R.string.home_create_group_title),
+                confirmLabel = stringResource(R.string.action_create),
                 confirmEnabled = groupName.isNotBlank() && validGroupMembers,
                 testTag = "create_group_screen",
-                onCancel = { showCreateGroupSheet = false },
+                onCancel = {
+                    resetGroupForm()
+                    showCreateGroupSheet = false
+                },
                 onConfirm = {
                     MintHaptics.confirm(view)
-                    onCreateGroup(groupName.trim(), selectedMembers.toList(), groupContext.trim().ifBlank { null })
+                    onCreateGroup(groupName.trim(), selectedMembers, groupContext.trim().ifBlank { null })
+                    resetGroupForm()
                     showCreateGroupSheet = false
                 },
             ) {
                 TintaSheetTextField(
                     value = groupName,
                     onValueChange = { groupName = it },
-                    label = "Group name",
-                    placeholder = "e.g. Launch War Room",
+                    label = stringResource(R.string.home_create_group_name_label),
+                    placeholder = stringResource(R.string.home_create_group_name_hint),
                     modifier = Modifier.testTag("create_group_name_field"),
                 )
                 Row(
@@ -1072,12 +1350,12 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Agents",
+                        text = stringResource(R.string.home_create_group_agents_label),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkSecondary,
                     )
                     Text(
-                        text = "${selectedMembers.size} selected · choose 2–6",
+                        text = stringResource(R.string.home_create_group_selected_count, selectedMembers.size, 2, 6),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (validGroupMembers) colors.inkMuted else colors.amber,
                     )
@@ -1094,22 +1372,22 @@ fun HomeScreen(
                             shape = CircleShape,
                             color = if (picked) colors.primary else colors.surfaceElevated,
                             modifier = Modifier
-                                .height(42.dp)
+                                .tintaMinTouchTarget()
                                 .clip(CircleShape)
                                 .clickable {
                                     if (picked) {
                                         MintHaptics.tap(view)
-                                        selectedMembers.remove(agent.id)
+                                        selectedMembers = selectedMembers - agent.id
                                     } else if (selectedMembers.size < 6) {
                                         MintHaptics.tap(view)
-                                        selectedMembers.add(agent.id)
+                                        selectedMembers = selectedMembers + agent.id
                                     } else {
                                         MintHaptics.reject(view)
                                     }
                                 },
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -1134,8 +1412,8 @@ fun HomeScreen(
                 TintaSheetTextField(
                     value = groupContext,
                     onValueChange = { groupContext = it },
-                    label = "Shared context (optional)",
-                    placeholder = "Goal or rules for this room",
+                    label = stringResource(R.string.home_create_group_context_label),
+                    placeholder = stringResource(R.string.home_create_group_context_hint),
                     singleLine = false,
                     minLines = 3,
                     maxLines = 5,
@@ -1144,7 +1422,8 @@ fun HomeScreen(
                 Button(
                     onClick = {
                         MintHaptics.confirm(view)
-                        onCreateGroup(groupName.trim(), selectedMembers.toList(), groupContext.trim().ifBlank { null })
+                        onCreateGroup(groupName.trim(), selectedMembers, groupContext.trim().ifBlank { null })
+                        resetGroupForm()
                         showCreateGroupSheet = false
                     },
                     enabled = groupName.isNotBlank() && validGroupMembers,
@@ -1158,7 +1437,7 @@ fun HomeScreen(
                         contentColor = colors.onPrimary,
                     ),
                 ) {
-                    Text("Create group", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.home_create_group_cta), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -1169,16 +1448,25 @@ fun HomeScreen(
             enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
             exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
         ) {
-            var projectName by remember { mutableStateOf("") }
-            var projectPath by remember { mutableStateOf("") }
-            var projectDesc by remember { mutableStateOf("") }
-            var selectedAgentId by remember(agents) { mutableStateOf(agents.firstOrNull()?.id ?: "default") }
+            var projectName by rememberSaveable { mutableStateOf("") }
+            var projectPath by rememberSaveable { mutableStateOf("") }
+            var projectDesc by rememberSaveable { mutableStateOf("") }
+            var selectedAgentId by rememberSaveable(agents) { mutableStateOf(agents.firstOrNull()?.id ?: "default") }
+            val resetProjectForm = {
+                projectName = ""
+                projectPath = ""
+                projectDesc = ""
+                selectedAgentId = agents.firstOrNull()?.id ?: "default"
+            }
             FullScreenCreateScaffold(
-                title = "New project",
-                confirmLabel = "Create",
+                title = stringResource(R.string.home_create_project_title),
+                confirmLabel = stringResource(R.string.action_create),
                 confirmEnabled = projectName.isNotBlank(),
                 testTag = "create_project_screen",
-                onCancel = { showCreateProjectSheet = false },
+                onCancel = {
+                    resetProjectForm()
+                    showCreateProjectSheet = false
+                },
                 onConfirm = {
                     MintHaptics.confirm(view)
                     onCreateProject(
@@ -1187,25 +1475,26 @@ fun HomeScreen(
                         selectedAgentId,
                         projectDesc.trim().ifBlank { null },
                     )
+                    resetProjectForm()
                     showCreateProjectSheet = false
                 },
             ) {
                 TintaSheetTextField(
                     value = projectName,
                     onValueChange = { projectName = it },
-                    label = "Project name",
-                    placeholder = "e.g. Doomie Android",
+                    label = stringResource(R.string.home_create_project_name_label),
+                    placeholder = stringResource(R.string.home_create_project_name_hint),
                     modifier = Modifier.testTag("create_project_name_field"),
                 )
                 TintaSheetTextField(
                     value = projectPath,
                     onValueChange = { projectPath = it },
-                    label = "Workspace path (optional)",
-                    placeholder = "/home/user/projects/doomie",
+                    label = stringResource(R.string.home_create_project_path_label),
+                    placeholder = stringResource(R.string.home_create_project_path_hint),
                 )
                 if (agents.isNotEmpty()) {
                     Text(
-                        text = "Default agent",
+                        text = stringResource(R.string.home_create_project_default_agent),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkSecondary,
                     )
@@ -1231,8 +1520,8 @@ fun HomeScreen(
                 TintaSheetTextField(
                     value = projectDesc,
                     onValueChange = { projectDesc = it },
-                    label = "Description (optional)",
-                    placeholder = "What this workspace is for",
+                    label = stringResource(R.string.home_create_project_desc_label),
+                    placeholder = stringResource(R.string.home_create_project_desc_hint),
                     singleLine = false,
                     minLines = 3,
                     maxLines = 5,
@@ -1247,6 +1536,7 @@ fun HomeScreen(
                             selectedAgentId,
                             projectDesc.trim().ifBlank { null },
                         )
+                        resetProjectForm()
                         showCreateProjectSheet = false
                     },
                     enabled = projectName.isNotBlank(),
@@ -1260,7 +1550,7 @@ fun HomeScreen(
                         contentColor = colors.onPrimary,
                     ),
                 ) {
-                    Text("Create project", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.home_create_project_cta), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -1272,8 +1562,8 @@ fun HomeScreen(
             exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
         ) {
             CreateOrEditRoutineScreen(
-                title = "New routine",
-                confirmLabel = "Create",
+                title = stringResource(R.string.home_new_routine),
+                confirmLabel = stringResource(R.string.action_create),
                 agents = agents,
                 onCancel = { showCreateRoutineSheet = false },
                 onConfirm = { name, schedule, prompt, agentId, deliver, isScriptOnly ->
@@ -1299,6 +1589,7 @@ private fun TintaMorphDock(
         HomeFilter.PROJECTS,
         HomeFilter.ROUTINES,
     ),
+    tabIndicators: Map<HomeFilter, Boolean> = emptyMap(),
     isAddMenuOpen: Boolean = false,
     onSelectFilter: (HomeFilter) -> Unit,
     onScrubFilter: (HomeFilter) -> Unit = onSelectFilter,
@@ -1306,17 +1597,23 @@ private fun TintaMorphDock(
     modifier: Modifier = Modifier,
 ) {
     val colors = Tinta.colors
-    val tabs = remember(enabledFilters) {
+    val tabAll = stringResource(R.string.home_tab_all)
+    val tabAgents = stringResource(R.string.home_tab_agents)
+    val tabGroups = stringResource(R.string.home_tab_groups)
+    val tabProjects = stringResource(R.string.home_tab_projects)
+    val tabRoutines = stringResource(R.string.home_tab_routines)
+    val tabs = remember(enabledFilters, tabAll, tabAgents, tabGroups, tabProjects, tabRoutines) {
         val catalog = listOf(
-            Triple(HomeFilter.ALL, "All", Icons.Rounded.ChatBubbleOutline),
-            Triple(HomeFilter.AGENTS, "Agents", Icons.Rounded.SmartToy),
-            Triple(HomeFilter.GROUPS, "Groups", Icons.Rounded.Groups),
-            Triple(HomeFilter.PROJECTS, "Projects", Icons.Rounded.FolderOpen),
-            Triple(HomeFilter.ROUTINES, "Routines", Icons.Rounded.Repeat),
+            Triple(HomeFilter.ALL, tabAll, Icons.Rounded.ChatBubbleOutline),
+            Triple(HomeFilter.AGENTS, tabAgents, Icons.Rounded.SmartToy),
+            Triple(HomeFilter.GROUPS, tabGroups, Icons.Rounded.Groups),
+            Triple(HomeFilter.PROJECTS, tabProjects, Icons.Rounded.FolderOpen),
+            Triple(HomeFilter.ROUTINES, tabRoutines, Icons.Rounded.Repeat),
         )
         catalog.filter { it.first in enabledFilters }
     }
     var tabsRowWidthPx by remember { mutableIntStateOf(1) }
+    val tabBoundsPx = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
 
     Row(
         modifier = modifier
@@ -1338,6 +1635,21 @@ private fun TintaMorphDock(
                 .onSizeChanged { tabsRowWidthPx = it.width.coerceAtLeast(1) }
                 .pointerInput(tabs) {
                     var currentX = 0f
+                    fun resolveTabIndex(x: Float): Int {
+                        if (tabBoundsPx.size == tabs.size) {
+                            val direct = tabBoundsPx.entries.firstOrNull { (_, range) ->
+                                x >= range.first && x <= range.second
+                            }?.key
+                            if (direct != null) return direct
+                            return tabBoundsPx.entries.minByOrNull { (_, range) ->
+                                val center = (range.first + range.second) * 0.5f
+                                kotlin.math.abs(x - center)
+                            }?.key ?: 0
+                        }
+                        return ((x / tabsRowWidthPx.toFloat()) * tabs.size)
+                            .toInt()
+                            .coerceIn(0, tabs.lastIndex)
+                    }
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             currentX = offset.x
@@ -1345,9 +1657,7 @@ private fun TintaMorphDock(
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
                             currentX = (currentX + dragAmount).coerceIn(0f, tabsRowWidthPx.toFloat())
-                            val idx = ((currentX / tabsRowWidthPx.toFloat()) * tabs.size)
-                                .toInt()
-                                .coerceIn(0, tabs.lastIndex)
+                            val idx = resolveTabIndex(currentX).coerceIn(0, tabs.lastIndex)
                             onScrubFilter(tabs[idx].first)
                         },
                     )
@@ -1355,8 +1665,9 @@ private fun TintaMorphDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            tabs.forEach { (filter, label, icon) ->
+            tabs.forEachIndexed { idx, (filter, label, icon) ->
                 val selected = activeFilter == filter
+                val hasIndicator = !selected && (tabIndicators[filter] == true)
                 val interaction = remember { MutableInteractionSource() }
                 val pillBg by animateColorAsState(
                     targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
@@ -1370,8 +1681,12 @@ private fun TintaMorphDock(
                 )
                 Row(
                     modifier = Modifier
-                        .height(40.dp)
-                        .defaultMinSize(minWidth = 40.dp)
+                        .onGloballyPositioned { coords ->
+                            val left = coords.positionInParent().x
+                            tabBoundsPx[idx] = left to (left + coords.size.width.toFloat())
+                        }
+                        .height(MintTouch.chip)
+                        .defaultMinSize(minWidth = MintTouch.chip)
                         .tactilePress(interaction, 0.93f)
                         .clip(CircleShape)
                         .background(pillBg)
@@ -1386,12 +1701,25 @@ private fun TintaMorphDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = contentTint,
-                        modifier = Modifier.size(19.dp),
-                    )
+                    Box {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = contentTint,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        if (hasIndicator) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 3.dp, y = (-2).dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent)
+                                    .testTag("dock_indicator_${filter.name.lowercase()}"),
+                            )
+                        }
+                    }
                     AnimatedVisibility(
                         visible = selected,
                         enter = fadeIn(tween(140)) + expandHorizontally(tween(180)),
@@ -1418,9 +1746,17 @@ private fun TintaMorphDock(
             animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
             label = "dock-add-rotation",
         )
+        val cdAdd = when {
+            isAddMenuOpen -> stringResource(R.string.home_add_menu_close)
+            activeFilter == HomeFilter.AGENTS -> stringResource(R.string.home_new_agent)
+            activeFilter == HomeFilter.GROUPS -> stringResource(R.string.home_new_group)
+            activeFilter == HomeFilter.PROJECTS -> stringResource(R.string.home_new_project)
+            activeFilter == HomeFilter.ROUTINES -> stringResource(R.string.home_new_routine)
+            else -> stringResource(R.string.home_add_menu_open)
+        }
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(MintTouch.chip)
                 .tactilePress(addInteraction, 0.90f)
                 .clip(CircleShape)
                 .background(if (isAddMenuOpen) colors.surfaceElevated else colors.primary)
@@ -1429,22 +1765,13 @@ private fun TintaMorphDock(
                     indication = null,
                     onClick = onAddClick,
                 )
-                .semantics {
-                    contentDescription = when {
-                        isAddMenuOpen -> "Close add menu"
-                        activeFilter == HomeFilter.AGENTS -> "New agent"
-                        activeFilter == HomeFilter.GROUPS -> "New group"
-                        activeFilter == HomeFilter.PROJECTS -> "New project"
-                        activeFilter == HomeFilter.ROUTINES -> "New routine"
-                        else -> "Add new agent, group, or project"
-                    }
-                }
+                .semantics { contentDescription = cdAdd }
                 .testTag("home_add_fab"),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = if (isAddMenuOpen) "Close" else "Add",
+                contentDescription = if (isAddMenuOpen) stringResource(R.string.action_close) else null,
                 tint = if (isAddMenuOpen) colors.ink else colors.onPrimary,
                 modifier = Modifier
                     .size(21.dp)
@@ -1471,6 +1798,7 @@ private fun SpeedDialPill(
         border = BorderStroke(0.75.dp, borderColor),
         shadowElevation = 6.dp,
         modifier = Modifier
+            .tintaMinTouchTarget()
             .tactilePress(interaction, 0.94f)
             .clip(CircleShape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -1507,7 +1835,6 @@ private fun FullScreenCreateScaffold(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     val colors = Tinta.colors
-    val accentSky = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1525,33 +1852,43 @@ private fun FullScreenCreateScaffold(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 56.dp)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "Cancel",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.inkMuted,
+            Box(
                 modifier = Modifier
+                    .tintaMinTouchTarget()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onCancel)
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-            )
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkMuted,
+                )
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.ink,
             )
-            Text(
-                text = confirmLabel,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = if (confirmEnabled) accentSky else colors.inkMuted.copy(alpha = 0.45f),
+            Box(
                 modifier = Modifier
+                    .tintaMinTouchTarget()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = confirmEnabled, onClick = onConfirm)
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-            )
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = confirmLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (confirmEnabled) colors.accent else colors.inkMuted.copy(alpha = 0.45f),
+                )
+            }
         }
         HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
         Column(
@@ -1614,7 +1951,8 @@ private fun SelectableChip(
         shape = CircleShape,
         color = if (selected) colors.primary else colors.surfaceElevated,
         modifier = Modifier
-            .height(38.dp)
+            .tintaMinTouchTarget()
+            .height(44.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {
@@ -1700,6 +2038,7 @@ private fun HomeItemAvatar(
             mood = effectiveMood,
             size = size,
             accentColor = Color(item.accentHex),
+            visorColor = Color(item.visorHex),
             avatarDataUrl = avatarDataUrl,
             buddyShape = item.buddyShape,
             animationSeed = item.targetId,
@@ -1714,6 +2053,8 @@ private fun HomeItemAvatar(
             secondaryMood = if (offline) BuddyMood.SLEEPING else BuddyMood.IDLE,
             primaryShape = item.buddyShape,
             secondaryShape = item.secondaryBuddyShape,
+            primaryVisorColor = Color(item.visorHex),
+            secondaryVisorColor = Color(item.secondaryVisorHex),
             animationSeed = item.targetId,
         )
 
@@ -1815,12 +2156,22 @@ private fun HomeChatRow(
     }
     val titleColor = if (isUntouched) colors.inkSecondary else colors.ink
 
+    val pinnedPrefix = stringResource(R.string.home_row_a11y_pinned)
+    val mutedPrefix = stringResource(R.string.home_row_a11y_muted)
+    val needsOkPrefix = stringResource(R.string.home_row_a11y_needs_ok)
+    val draftA11yPrefix = stringResource(R.string.home_row_a11y_draft)
+    val labelPin = stringResource(R.string.action_pin_to_top)
+    val labelUnpin = stringResource(R.string.action_unpin)
+    val labelMarkRead = stringResource(R.string.action_mark_as_read)
+    val labelMute = stringResource(R.string.action_mute_notifications)
+    val labelUnmute = stringResource(R.string.action_unmute_notifications)
+
     val accessibleSummary = buildString {
-        if (item.isPinned) append("Pinned. ")
-        if (item.isMuted) append("Muted. ")
+        if (item.isPinned) append(pinnedPrefix)
+        if (item.isMuted) append(mutedPrefix)
         append(item.title).append(". ")
-        if (item.hasPendingApproval) append("Needs your OK: ")
-        if (item.draftPreview != null) append("Draft: ").append(item.draftPreview).append(". ")
+        if (item.hasPendingApproval) append(needsOkPrefix)
+        if (item.draftPreview != null) append(draftA11yPrefix).append(item.draftPreview).append(". ")
         else append(item.preview).append(". ")
         if (item.timestampLabel.isNotBlank()) append(item.timestampLabel)
     }
@@ -1856,20 +2207,20 @@ private fun HomeChatRow(
                 contentDescription = accessibleSummary
                 val actions = mutableListOf<CustomAccessibilityAction>()
                 if (onTogglePin != null) {
-                    actions += CustomAccessibilityAction(if (item.isPinned) "Unpin" else "Pin to top") {
+                    actions += CustomAccessibilityAction(if (item.isPinned) labelUnpin else labelPin) {
                         onTogglePin()
                         true
                     }
                 }
                 if (onMarkAsRead != null && item.unreadCount > 0) {
-                    actions += CustomAccessibilityAction("Mark as read") {
+                    actions += CustomAccessibilityAction(labelMarkRead) {
                         onMarkAsRead()
                         true
                     }
                 }
                 if (onToggleMute != null) {
                     actions += CustomAccessibilityAction(
-                        if (item.isMuted) "Unmute notifications" else "Mute notifications",
+                        if (item.isMuted) labelUnmute else labelMute,
                     ) {
                         onToggleMute()
                         true
@@ -1944,7 +2295,7 @@ private fun HomeChatRow(
                             if (item.isMuted) {
                                 Icon(
                                     imageVector = Icons.Rounded.NotificationsOff,
-                                    contentDescription = "Muted",
+                                    contentDescription = stringResource(R.string.cd_muted),
                                     tint = colors.inkMuted,
                                     modifier = Modifier.size(13.dp),
                                 )
@@ -1952,7 +2303,7 @@ private fun HomeChatRow(
                             if (item.isPinned) {
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
-                                    contentDescription = "Pinned",
+                                    contentDescription = stringResource(R.string.cd_pinned),
                                     tint = colors.inkMuted,
                                     modifier = Modifier.size(13.dp),
                                 )
@@ -1978,7 +2329,7 @@ private fun HomeChatRow(
                             item.hasPendingApproval -> {
                                 // Soft amber font ONLY — zero OK container badge, zero extra dots
                                 Text(
-                                    text = item.preview.ifBlank { "Waiting for your approval" },
+                                    text = item.preview.ifBlank { stringResource(R.string.home_row_waiting_approval) },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.amber,
                                     maxLines = 1,
@@ -1987,10 +2338,11 @@ private fun HomeChatRow(
                             }
 
                             item.draftPreview != null && highlightQuery.isBlank() -> {
+                                val draftPrefix = stringResource(R.string.home_row_draft_prefix)
                                 Text(
                                     text = buildAnnotatedString {
                                         withStyle(SpanStyle(color = colors.amber, fontWeight = FontWeight.Medium)) {
-                                            append("Draft: ")
+                                            append(draftPrefix)
                                         }
                                         withStyle(SpanStyle(color = colors.inkSecondary)) {
                                             append(item.draftPreview)
@@ -2004,9 +2356,9 @@ private fun HomeChatRow(
 
                             isWorking -> {
                                 val label = when (item.mood) {
-                                    BuddyMood.SPEAKING -> "Writing…"
-                                    BuddyMood.USING_TOOL -> "Working…"
-                                    else -> "Thinking…"
+                                    BuddyMood.SPEAKING -> stringResource(R.string.home_row_writing)
+                                    BuddyMood.USING_TOOL -> stringResource(R.string.home_row_working)
+                                    else -> stringResource(R.string.home_row_thinking)
                                 }
                                 QuietTypingPreview(label = label, tint = colors.inkSecondary)
                             }
@@ -2067,6 +2419,10 @@ private fun FocusedSearchOverlay(
     items: List<HomeListItem>,
     agents: List<AgentProfile>,
     routines: List<HermesRoutine> = emptyList(),
+    projects: List<HermesProject> = emptyList(),
+    projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
+    projectKanban: Map<String, ProjectKanbanState> = emptyMap(),
+    cachedMessageHits: List<CachedMessageSearchHit> = emptyList(),
     universalSearchEnabled: Boolean = true,
     universalSearchActions: List<UniversalSearchAction> = emptyList(),
     query: String,
@@ -2078,11 +2434,15 @@ private fun FocusedSearchOverlay(
     onScopeChange: (HomeFilter) -> Unit,
     onClose: () -> Unit,
     onOpenRoutine: (HermesRoutine) -> Unit = {},
+    onOpenProjectSession: (String, ProjectSessionSummary) -> Unit = { _, _ -> },
+    onOpenKanbanTask: (String, String) -> Unit = { _, _ -> },
+    onOpenMessageHit: (CachedMessageSearchHit) -> Unit = {},
     onOpenItem: (HomeListItem) -> Unit,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
     val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val cleanQuery = query.trim()
     val filtered = remember(items, scope, query) {
         sortHomeItems(items = items, filter = scope, query = query)
@@ -2109,6 +2469,58 @@ private fun FocusedSearchOverlay(
             }
         }
     }
+    val matchedProjectSessions = remember(showProjects, projects, projectSessions, cleanQuery, scope) {
+        if (!showProjects || cleanQuery.isEmpty() || (scope != HomeFilter.ALL && scope != HomeFilter.PROJECTS)) {
+            emptyList()
+        } else {
+            val tokens = cleanQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val projectMap = projects.associateBy { it.id }
+            projectSessions.entries.flatMap { (projectId, summaries) ->
+                val project = projectMap[projectId]
+                summaries.mapNotNull { summary ->
+                    val haystack = "${project?.label.orEmpty()} ${summary.title} ${summary.preview} ${summary.branch} ${summary.agentProfileId}".lowercase()
+                    if (tokens.all { it in haystack }) Triple(projectId, project, summary) else null
+                }
+            }
+        }
+    }
+    val matchedKanbanTasks = remember(showProjects, projects, projectKanban, cleanQuery, scope) {
+        if (!showProjects || cleanQuery.isEmpty() || (scope != HomeFilter.ALL && scope != HomeFilter.PROJECTS)) {
+            emptyList()
+        } else {
+            val tokens = cleanQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val projectMap = projects.associateBy { it.id }
+            projectKanban.entries.flatMap { (projectId, kanban) ->
+                val projectLabel = projectMap[projectId]?.label.orEmpty()
+                kanban.tasks.mapNotNull { task ->
+                    val haystack = "$projectLabel ${task.title} ${task.description} ${task.branch} ${task.stage.label} ${task.agentProfileId} ${task.statusNote}".lowercase()
+                    if (tokens.all { it in haystack }) Triple(projectId, projectLabel, task) else null
+                }
+            }
+        }
+    }
+    val matchedMessageHits = remember(cachedMessageHits, cleanQuery, scope, showGroups, showProjects) {
+        if (cleanQuery.isEmpty()) {
+            emptyList()
+        } else {
+            cachedMessageHits.filter { hit ->
+                val allowedByVisibility = when {
+                    hit.sessionKey.startsWith("group:") -> showGroups
+                    hit.sessionKey.startsWith("project:") -> showProjects
+                    else -> true
+                }
+                val allowedByScope = when (scope) {
+                    HomeFilter.ALL -> true
+                    HomeFilter.AGENTS -> hit.sessionKey.startsWith("agent:")
+                    HomeFilter.GROUPS -> hit.sessionKey.startsWith("group:")
+                    HomeFilter.PROJECTS -> hit.sessionKey.startsWith("project:")
+                    HomeFilter.ROUTINES -> false
+                }
+                allowedByVisibility && allowedByScope
+            }
+        }
+    }
+    val itemTitleByKey = remember(items) { items.associate { it.key to it.title } }
     val quickItems = remember(items) {
         val pinned = items.filter { it.isPinned }
         (pinned + items.filterNot { it.isPinned }).take(6)
@@ -2116,13 +2528,18 @@ private fun FocusedSearchOverlay(
     val quickSettings = remember(universalSearchEnabled, universalSearchActions) {
         if (!universalSearchEnabled) emptyList() else universalSearchActions.take(4)
     }
-    val scopes = remember(showGroups, showProjects, universalSearchEnabled, routines) {
+    val tabAll = stringResource(R.string.home_tab_all)
+    val tabAgents = stringResource(R.string.home_tab_agents)
+    val tabGroups = stringResource(R.string.home_tab_groups)
+    val tabProjects = stringResource(R.string.home_tab_projects)
+    val tabRoutines = stringResource(R.string.home_tab_routines)
+    val scopes = remember(showGroups, showProjects, universalSearchEnabled, routines, tabAll, tabAgents, tabGroups, tabProjects, tabRoutines) {
         buildList {
-            add(HomeFilter.ALL to "All")
-            add(HomeFilter.AGENTS to "Agents")
-            if (showGroups) add(HomeFilter.GROUPS to "Groups")
-            if (showProjects) add(HomeFilter.PROJECTS to "Projects")
-            if (universalSearchEnabled && routines.isNotEmpty()) add(HomeFilter.ROUTINES to "Routines")
+            add(HomeFilter.ALL to tabAll)
+            add(HomeFilter.AGENTS to tabAgents)
+            if (showGroups) add(HomeFilter.GROUPS to tabGroups)
+            if (showProjects) add(HomeFilter.PROJECTS to tabProjects)
+            if (universalSearchEnabled && routines.isNotEmpty()) add(HomeFilter.ROUTINES to tabRoutines)
         }
     }
 
@@ -2154,7 +2571,7 @@ private fun FocusedSearchOverlay(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(MintTouch.icon)
                     .clip(CircleShape)
                     .background(colors.surface)
                     .padding(horizontal = 14.dp),
@@ -2174,9 +2591,9 @@ private fun FocusedSearchOverlay(
                     if (query.isEmpty()) {
                         Text(
                             text = if (universalSearchEnabled) {
-                                "Search chats, routines, settings…"
+                                stringResource(R.string.search_placeholder_universal)
                             } else {
-                                "Search agents, groups, projects…"
+                                stringResource(R.string.search_placeholder_basic)
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkMuted,
@@ -2188,6 +2605,12 @@ private fun FocusedSearchOverlay(
                         value = query,
                         onValueChange = onQueryChange,
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                keyboardController?.hide()
+                            },
+                        ),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                         cursorBrush = SolidColor(colors.primary),
                         modifier = Modifier
@@ -2203,7 +2626,7 @@ private fun FocusedSearchOverlay(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(MintTouch.icon)
                             .clip(CircleShape)
                             .clickable { onQueryChange("") }
                             .testTag("search_clear_button"),
@@ -2218,7 +2641,7 @@ private fun FocusedSearchOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear search",
+                                contentDescription = stringResource(R.string.cd_clear_search),
                                 tint = colors.inkSecondary,
                                 modifier = Modifier.size(13.dp),
                             )
@@ -2227,11 +2650,11 @@ private fun FocusedSearchOverlay(
                 }
             }
             Text(
-                text = "Cancel",
+                text = stringResource(R.string.action_cancel),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                 color = colors.inkSecondary,
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 44.dp)
+                    .tintaMinTouchTarget()
                     .clip(CircleShape)
                     .clickable(onClick = onClose)
                     .padding(horizontal = 8.dp, vertical = 12.dp)
@@ -2261,7 +2684,8 @@ private fun FocusedSearchOverlay(
                 )
                 Box(
                     modifier = Modifier
-                        .height(40.dp)
+                        .tintaMinTouchTarget()
+                        .height(MintTouch.chip)
                         .clip(CircleShape)
                         .background(chipBg)
                         .clickable { onScopeChange(filter) }
@@ -2293,7 +2717,7 @@ private fun FocusedSearchOverlay(
             ) {
                 if (quickItems.isNotEmpty()) {
                     Text(
-                        text = "Quick jump",
+                        text = stringResource(R.string.search_quick_jump),
                         style = MaterialTheme.typography.labelSmall.copy(
                             letterSpacing = 0.6.sp,
                             fontWeight = FontWeight.Medium,
@@ -2310,6 +2734,7 @@ private fun FocusedSearchOverlay(
                             val interaction = remember { MutableInteractionSource() }
                             Row(
                                 modifier = Modifier
+                                    .tintaMinTouchTarget()
                                     .tactilePress(interaction, 0.94f)
                                     .clip(CircleShape)
                                     .background(colors.surface)
@@ -2343,7 +2768,7 @@ private fun FocusedSearchOverlay(
                 }
                 if (quickSettings.isNotEmpty()) {
                     Text(
-                        text = "Quick settings",
+                        text = stringResource(R.string.search_quick_settings),
                         style = MaterialTheme.typography.labelSmall.copy(
                             letterSpacing = 0.6.sp,
                             fontWeight = FontWeight.Medium,
@@ -2383,14 +2808,21 @@ private fun FocusedSearchOverlay(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Type a name, topic, or message snippet",
+                            text = stringResource(R.string.search_empty_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkMuted,
                         )
                     }
                 }
             }
-        } else if (filtered.isEmpty() && matchedActions.isEmpty() && matchedRoutines.isEmpty()) {
+        } else if (
+            filtered.isEmpty() &&
+            matchedActions.isEmpty() &&
+            matchedRoutines.isEmpty() &&
+            matchedProjectSessions.isEmpty() &&
+            matchedKanbanTasks.isEmpty() &&
+            matchedMessageHits.isEmpty()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2404,25 +2836,27 @@ private fun FocusedSearchOverlay(
                     showDisc = false,
                 )
                 Text(
-                    text = "No matches for \"$query\"",
+                    text = stringResource(R.string.search_no_matches_title, query),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
                 Text(
-                    text = "Try a different keyword or switch scope above.",
+                    text = stringResource(R.string.search_no_matches_subtitle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkMuted,
                 )
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("spotlight_results_list"),
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 if (matchedActions.isNotEmpty()) {
                     item(key = "search-section-settings") {
                         Text(
-                            text = "Settings",
+                            text = stringResource(R.string.search_section_settings),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 letterSpacing = 0.6.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2455,7 +2889,7 @@ private fun FocusedSearchOverlay(
                 if (matchedRoutines.isNotEmpty()) {
                     item(key = "search-section-routines") {
                         Text(
-                            text = "Routines",
+                            text = stringResource(R.string.search_section_routines),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 letterSpacing = 0.6.sp,
                                 fontWeight = FontWeight.Medium,
@@ -2475,6 +2909,7 @@ private fun FocusedSearchOverlay(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
                                 .clickable {
                                     MintHaptics.tap(view)
                                     onOpenRoutine(routine)
@@ -2523,11 +2958,169 @@ private fun FocusedSearchOverlay(
                     }
                 }
 
+                if (matchedProjectSessions.isNotEmpty()) {
+                    item(key = "search-section-project-sessions") {
+                        Text(
+                            text = stringResource(R.string.search_section_projects),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.6.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(matchedProjectSessions, key = { _, entry -> "search-proj-sess:${entry.first}:${entry.third.id}" }) { index, (projectId, project, summary) ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clickable { onOpenProjectSession(projectId, summary) }
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .testTag("search_project_session_${summary.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = highlightMatch(summary.title, cleanQuery, colors.accent, colors.ink),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val cleanSummaryPreview = remember(summary.preview) {
+                                    PreviewTextFormatter.stripMarkdown(summary.preview)
+                                }
+                                val subtitle = buildString {
+                                    if (project != null) append(project.label)
+                                    if (cleanSummaryPreview.isNotBlank()) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(cleanSummaryPreview)
+                                    }
+                                }.ifBlank { summary.branch }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (matchedKanbanTasks.isNotEmpty()) {
+                    item(key = "search-section-tasks") {
+                        Text(
+                            text = stringResource(R.string.search_section_tasks),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.6.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(matchedKanbanTasks, key = { _, entry -> "search-task:${entry.first}:${entry.third.id}" }) { index, (projectId, projectLabel, task) ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clickable { onOpenKanbanTask(projectId, task.id) }
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .testTag("search_kanban_task_${task.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ViewKanban,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = highlightMatch(task.title, cleanQuery, colors.accent, colors.ink),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = buildString {
+                                    if (projectLabel.isNotBlank()) append(projectLabel).append(" · ")
+                                    append(task.stage.label)
+                                    if (task.description.isNotBlank()) append(" · ").append(task.description)
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
                 if (filtered.isNotEmpty()) {
-                    if (matchedActions.isNotEmpty() || matchedRoutines.isNotEmpty()) {
+                    if (
+                        matchedActions.isNotEmpty() ||
+                        matchedRoutines.isNotEmpty() ||
+                        matchedProjectSessions.isNotEmpty() ||
+                        matchedKanbanTasks.isNotEmpty()
+                    ) {
                         item(key = "search-section-chats") {
                             Text(
-                                text = "Conversations",
+                                text = stringResource(R.string.search_section_conversations),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     letterSpacing = 0.6.sp,
                                     fontWeight = FontWeight.Medium,
@@ -2559,6 +3152,92 @@ private fun FocusedSearchOverlay(
                             onTogglePin = null,
                             onMarkAsRead = null,
                         )
+                    }
+                }
+
+                if (matchedMessageHits.isNotEmpty()) {
+                    item(key = "search-section-messages") {
+                        Text(
+                            text = stringResource(R.string.search_section_messages),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.6.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        matchedMessageHits,
+                        key = { _, hit -> "search-msg:${hit.sessionKey}:${hit.message.id}" },
+                    ) { index, hit ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        val conversationTitle = itemTitleByKey[hit.sessionKey]
+                            ?: hit.message.senderName.ifBlank { hit.sessionKey }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clickable { onOpenMessageHit(hit) }
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .testTag("search_message_hit_${hit.message.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = conversationTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (hit.message.timestampLabel.isNotBlank()) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = hit.message.timestampLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                }
+                                val cleanHitText = remember(hit.message.text) {
+                                    PreviewTextFormatter.stripMarkdown(hit.message.text)
+                                }
+                                Text(
+                                    text = highlightMatch(cleanHitText, cleanQuery, colors.accent, colors.inkSecondary),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2763,7 +3442,7 @@ private fun HomeRowContextPopover(
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 if (item.unreadCount > 0) {
                     HomePopoverRow(
-                        label = "Mark as read",
+                        label = stringResource(R.string.action_mark_as_read),
                         icon = Icons.Rounded.Check,
                         tint = skyAccent,
                         testTag = "home_popover_mark_read",
@@ -2771,7 +3450,11 @@ private fun HomeRowContextPopover(
                     )
                 }
                 HomePopoverRow(
-                    label = if (item.isPinned) "Unpin" else "Pin to top",
+                    label = if (item.isPinned) {
+                        stringResource(R.string.action_unpin)
+                    } else {
+                        stringResource(R.string.action_pin_to_top)
+                    },
                     icon = Icons.Rounded.PushPin,
                     tint = colors.ink,
                     testTag = "home_popover_pin",
@@ -2779,7 +3462,11 @@ private fun HomeRowContextPopover(
                 )
                 if (item.kind == HomeItemKind.AGENT) {
                     HomePopoverRow(
-                        label = if (item.isMuted) "Unmute notifications" else "Mute notifications",
+                        label = if (item.isMuted) {
+                            stringResource(R.string.action_unmute_notifications)
+                        } else {
+                            stringResource(R.string.action_mute_notifications)
+                        },
                         icon = if (item.isMuted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
                         tint = colors.ink,
                         testTag = "home_popover_mute",
@@ -2788,7 +3475,7 @@ private fun HomeRowContextPopover(
                 }
                 if (canPinShortcuts) {
                     HomePopoverRow(
-                        label = "Add to home screen",
+                        label = stringResource(R.string.action_add_to_home_screen),
                         icon = Icons.Rounded.AddToHomeScreen,
                         tint = colors.ink,
                         testTag = "home_popover_shortcut",
@@ -2812,6 +3499,7 @@ private fun HomePopoverRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tintaMinTouchTarget()
             .tactilePress(interaction, 0.97f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 10.dp)

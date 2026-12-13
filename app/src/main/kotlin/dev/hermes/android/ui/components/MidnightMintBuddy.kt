@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,13 +53,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
-import dev.hermes.android.ui.theme.AmberApproval
-import dev.hermes.android.ui.theme.LocalReducedMotion
-import dev.hermes.android.ui.theme.MidnightBg
-import dev.hermes.android.ui.theme.MidnightSurfaceElevated
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.ui.theme.DoomieBlue
+import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.Tinta
-import dev.hermes.android.ui.theme.isReducedMotionEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.cos
@@ -117,10 +115,10 @@ internal fun computeBuddyTimingProfile(seedKey: String): BuddyTimingProfile {
 /**
  * Procedural Compose Canvas Midnight Mint Buddy matching docs/03-design-system-ux.md §4:
  * - 8 flat-matte geometric silhouettes ([BuddyShape]): Classic, Circle, Diamond, Triangle, Cube, Hex, Cloud, Cat
- * - Optional solid tinted disc (24% accent over MidnightBg)
+ * - Optional solid tinted disc (20% accent over Tinta.colors.bg)
  * - Soft rounded matte body with darker clipped bottom shade
- * - Shape-matched expressive ears & wiggling antenna (AmberApproval tip on WAITING_APPROVAL)
- * - Dark matte faceplate (#0E1117) with all 8 Hermes moods
+ * - Shape-matched expressive ears & wiggling antenna (Tinta.colors.amber tip on WAITING_APPROVAL)
+ * - Tinta.colors.bg matte faceplate with Tinta.colors.ink eyes/mouth across all 8 Hermes moods
  * - Per-agent desynchronized blinking (with occasional double-blinks), side-to-side gazing with
  *   subtle head-tilt parallax, independent breathing phase, and gentle ear/antenna micro-motion
  * - ZERO glow, ZERO blur, ZERO radial gradients
@@ -131,6 +129,7 @@ fun MidnightMintBuddy(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     accentColor: Color = DoomieBlue,
+    visorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
     micAmplitude: Float = 0f,
     showDisc: Boolean = false,
     shape: BuddyShape = BuddyShape.CLASSIC,
@@ -164,8 +163,13 @@ fun MidnightMintBuddy(
         if (tinta.isDark) lerp(accentColor, Color.White, 0.72f) else lerp(accentColor, Color.Black, 0.14f)
     }
     val antennaTipColor = if (mood == BuddyMood.WAITING_APPROVAL) tinta.amber else highlightColor
-    val ledColor = Color(0xFFF8FAFC)
-    val blushColor = Color(0xFFFF8FA3).copy(alpha = 0.45f)
+    val isLightVisor = remember(visorColor) { visorColor.luminance() > 0.45f }
+    val ledColor = if (isLightVisor) Color(0xFF09090B) else Color(0xFFF8FAFC)
+    val blushColor = if (!isLightVisor) {
+        Color(0xFFFF8FA3).copy(alpha = 0.45f)
+    } else {
+        Color(0xFFE11D48).copy(alpha = 0.24f)
+    }
 
     val canvasModifier = modifier
         .size(size)
@@ -224,6 +228,7 @@ fun MidnightMintBuddy(
                             earAndStemColor = earAndStemColor,
                             accentColor = accentColor,
                             antennaTipColor = antennaTipColor,
+                            amberColor = tinta.amber,
                             leftEarDeg = leftEarDeg,
                             rightEarDeg = rightEarDeg,
                             antennaDeg = antennaDeg,
@@ -246,11 +251,20 @@ fun MidnightMintBuddy(
                         val fpLeft = (faceSpec.centerX - faceSpec.width / 2f) * s
                         val fpTop = (faceSpec.centerY - faceSpec.height / 2f) * s
                         drawRoundRect(
-                            color = MidnightBg,
+                            color = visorColor,
                             topLeft = Offset(fpLeft, fpTop),
                             size = Size(faceSpec.width * s, faceSpec.height * s),
                             cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
                         )
+                        if (isLightVisor) {
+                            drawRoundRect(
+                                color = Color(0x1F09090B),
+                                topLeft = Offset(fpLeft, fpTop),
+                                size = Size(faceSpec.width * s, faceSpec.height * s),
+                                cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
+                                style = Stroke(width = 1.1f * s),
+                            )
+                        }
 
                         // 4. Expressive face features mapped cleanly into the faceplate center
                         val faceShiftX = (if (mood == BuddyMood.THINKING) -2.2f else 0f) + gazeX
@@ -304,6 +318,7 @@ fun MidnightMintBuddy(
                             mood = mood,
                             s = s,
                             highlightColor = highlightColor,
+                            holeColor = if (showDisc) discColor else tinta.bg,
                             gearDeg = gearDeg,
                             sleepZBob = sleepZBob,
                         )
@@ -396,6 +411,7 @@ private fun DrawScope.drawBuddyAppendages(
     earAndStemColor: Color,
     accentColor: Color,
     antennaTipColor: Color,
+    amberColor: Color,
     leftEarDeg: Float,
     rightEarDeg: Float,
     antennaDeg: Float,
@@ -670,7 +686,7 @@ private fun DrawScope.drawBuddyAppendages(
             if (isWaitingApproval) {
                 // Clear amber attention indicator perched between the cat ears
                 drawCircle(
-                    color = AmberApproval,
+                    color = amberColor,
                     radius = 4.6f * s,
                     center = Offset(60f * s, 23f * s),
                 )
@@ -1004,6 +1020,7 @@ private fun DrawScope.drawMoodAccessories(
     mood: BuddyMood,
     s: Float,
     highlightColor: Color,
+    holeColor: Color,
     gearDeg: Float,
     sleepZBob: Float,
 ) {
@@ -1031,7 +1048,7 @@ private fun DrawScope.drawMoodAccessories(
                 )
                 drawPath(path = gearPath, color = highlightColor)
                 drawCircle(
-                    color = MidnightBg,
+                    color = holeColor,
                     radius = 2.4f * s,
                     center = gearCenter,
                 )
@@ -1530,6 +1547,8 @@ fun GroupDuoBuddy(
     secondaryMood: BuddyMood = BuddyMood.IDLE,
     primaryShape: BuddyShape = BuddyShape.CLASSIC,
     secondaryShape: BuddyShape = BuddyShape.CIRCLE,
+    primaryVisorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
+    secondaryVisorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
     animationSeed: String = "",
 ) {
     val baseSeed = animationSeed.ifBlank { "${primaryAccent.value}:${secondaryAccent.value}" }
@@ -1538,6 +1557,7 @@ fun GroupDuoBuddy(
             mood = secondaryMood,
             size = size * 0.64f,
             accentColor = secondaryAccent,
+            visorColor = secondaryVisorColor,
             shape = secondaryShape,
             animationSeed = "$baseSeed:secondary",
             modifier = Modifier
@@ -1548,6 +1568,7 @@ fun GroupDuoBuddy(
             mood = primaryMood,
             size = size * 0.64f,
             accentColor = primaryAccent,
+            visorColor = primaryVisorColor,
             shape = primaryShape,
             animationSeed = "$baseSeed:primary",
             modifier = Modifier

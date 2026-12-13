@@ -40,6 +40,9 @@ data class CachedGroupEntity(
     val authorityEpoch: String? = null,
     val driverStatus: String = "",
     val memberStatusesJson: String = "[]",
+    val pausedDiscussionEventId: String? = null,
+    val pendingGroupRetriesJson: String = "[]",
+    val groupLastError: String? = null,
 )
 
 @Entity(tableName = "cached_projects")
@@ -78,6 +81,9 @@ data class CachedSessionEntity(
     val pendingApprovalJson: String?,
     val lastSeq: Long = 0L,
     val groupMembersJson: String = "[]",
+    val pausedDiscussionEventId: String? = null,
+    val pendingGroupRetriesJson: String = "[]",
+    val groupLastError: String? = null,
 )
 
 @Entity(
@@ -101,6 +107,27 @@ data class CachedMessageEntity(
     val senderId: String = "",
     val seq: Long = 0L,
     val voiceNoteJson: String? = null,
+    val outboxStatusName: String? = null,
+    val outboxError: String? = null,
+    val usageJson: String? = null,
+)
+
+@Entity(
+    tableName = "outbox",
+    indices = [Index(value = ["sessionKey"])],
+)
+data class OutboxMessageEntity(
+    @PrimaryKey val messageId: String,
+    val sessionKey: String,
+    val text: String,
+    val mentionsJson: String = "[]",
+    val voiceTurn: Boolean = false,
+    val localAudioPath: String? = null,
+    val attachmentsJson: String = "[]",
+    val statusName: String = "PENDING",
+    val errorMessage: String? = null,
+    val createdAtMillis: Long = 0L,
+    val attemptCount: Int = 0,
 )
 
 @Entity(tableName = "pinned_entries")

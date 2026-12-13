@@ -484,6 +484,7 @@ class HermesGatewayClient(
         description: String? = null,
         soul: String? = null,
         buddyShape: dev.hermes.android.core.model.BuddyShape? = null,
+        visorHex: Long? = null,
     ): JsonElement {
         val botsMeta = buildJsonObject {
             if (!displayName.isNullOrBlank()) put("title", displayName.trim())
@@ -493,6 +494,10 @@ class HermesGatewayClient(
             }
             if (buddyShape != null) {
                 put("buddyShape", buddyShape.wireValue)
+            }
+            if (visorHex != null) {
+                val rgb = visorHex and 0xFFFFFFL
+                put("visor", String.format("#%06X", rgb))
             }
         }
         return callRpc(
@@ -566,24 +571,30 @@ class HermesGatewayClient(
             method = "groups.state",
             params = buildJsonObject {
                 put("room_id", roomId)
-                if (!profile.isNullOrBlank()) put("profile", profile)
+                if (!profile.isNullOrBlank()) put("profile", profile.trim())
             },
         )
+
+    suspend fun getGroupStateSnapshot(roomId: String, profile: String? = null): GroupStateSnapshot =
+        parseGroupState(getGroupState(roomId = roomId, profile = profile))
 
     suspend fun getGroupLog(
         roomId: String,
         sinceSeq: Long? = null,
         limit: Int = 100,
+        profile: String? = null,
     ): List<GroupRoomEvent> {
         val collected = mutableListOf<GroupRoomEvent>()
         var cursor: Long? = sinceSeq
-        repeat(4) {
+        val cleanProfile = profile?.trim()?.takeIf { it.isNotEmpty() }
+        repeat(20) {
             val result = callRpc(
                 method = "groups.log",
                 params = buildJsonObject {
                     put("room_id", roomId)
                     if (cursor != null) put("since_seq", cursor!!)
                     put("limit", limit)
+                    if (cleanProfile != null) put("profile", cleanProfile)
                 },
             )
             val array = when (result) {
@@ -794,39 +805,66 @@ class HermesGatewayClient(
         )
     }
 
-    suspend fun stopGroup(roomId: String, cancelId: String? = null): JsonElement =
+    suspend fun stopGroup(
+        roomId: String,
+        cancelId: String? = null,
+        profile: String? = null,
+    ): JsonElement =
         callRpc(
             "groups.stop",
             buildJsonObject {
                 put("room_id", roomId)
-                if (!cancelId.isNullOrBlank()) put("cancel_id", cancelId)
+                if (!cancelId.isNullOrBlank()) put("cancel_id", cancelId.trim())
+                if (!profile.isNullOrBlank()) put("profile", profile.trim())
             },
         )
 
-    suspend fun continueGroup(roomId: String, discussionEventId: String? = null): JsonElement =
-        callRpc(
+    suspend fun continueGroup(
+        roomId: String,
+        discussionEventId: String,
+        profile: String? = null,
+    ): JsonElement {
+        val cleanRoomId = roomId.trim()
+        val cleanDiscussionEventId = discussionEventId.trim()
+        require(cleanRoomId.isNotEmpty()) { "roomId must not be blank" }
+        require(cleanDiscussionEventId.isNotEmpty()) { "discussionEventId must not be blank" }
+        val cleanProfile = profile?.trim()?.takeIf { it.isNotEmpty() }
+        return callRpc(
             "groups.continue",
             buildJsonObject {
-                put("room_id", roomId)
-                if (!discussionEventId.isNullOrBlank()) put("discussion_event_id", discussionEventId)
+                put("room_id", cleanRoomId)
+                put("discussion_event_id", cleanDiscussionEventId)
+                if (cleanProfile != null) put("profile", cleanProfile)
             },
         )
+    }
 
     suspend fun retryGroup(
         roomId: String,
-        memberId: String? = null,
-        taskId: String? = null,
-        executionGeneration: Long? = null,
-    ): JsonElement =
-        callRpc(
+        memberId: String,
+        taskId: String,
+        executionGeneration: Long = 1L,
+        profile: String? = null,
+    ): JsonElement {
+        val cleanRoomId = roomId.trim()
+        val cleanMemberId = memberId.trim()
+        val cleanTaskId = taskId.trim()
+        require(cleanRoomId.isNotEmpty()) { "roomId must not be blank" }
+        require(cleanMemberId.isNotEmpty()) { "memberId must not be blank" }
+        require(cleanTaskId.isNotEmpty()) { "taskId must not be blank" }
+        require(executionGeneration >= 1L) { "executionGeneration must be >= 1" }
+        val cleanProfile = profile?.trim()?.takeIf { it.isNotEmpty() }
+        return callRpc(
             "groups.retry",
             buildJsonObject {
-                put("room_id", roomId)
-                if (!memberId.isNullOrBlank()) put("member_id", memberId)
-                if (!taskId.isNullOrBlank()) put("task_id", taskId)
-                if (executionGeneration != null) put("execution_generation", executionGeneration)
+                put("room_id", cleanRoomId)
+                put("member_id", cleanMemberId)
+                put("task_id", cleanTaskId)
+                put("execution_generation", executionGeneration)
+                if (cleanProfile != null) put("profile", cleanProfile)
             },
         )
+    }
 
     suspend fun getProjectsTree(
         profile: String? = null,

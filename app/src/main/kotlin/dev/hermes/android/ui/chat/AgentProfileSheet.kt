@@ -3,9 +3,12 @@ package dev.hermes.android.ui.chat
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,6 +24,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -68,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,26 +88,34 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.hermes.android.R
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentProfileDetails
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.BuddyVisorSwatches
 import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.contrastInkOn
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 
@@ -116,9 +130,10 @@ fun AgentProfileSheet(
     details: AgentProfileDetails?,
     isSaving: Boolean,
     showTechnicalTags: Boolean = false,
+    saveCounter: Int = 0,
     onDismiss: () -> Unit,
     onLoadDetails: () -> Unit,
-    onSaveProfile: (displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape) -> Unit,
+    onSaveProfile: (displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape, visorHex: Long) -> Unit,
     onUploadAvatar: (dataUrl: String) -> Unit,
     onClearAvatar: () -> Unit,
 ) {
@@ -131,6 +146,7 @@ fun AgentProfileSheet(
     var nameInput by remember(agent.id) { mutableStateOf(agent.displayName) }
     var descriptionInput by remember(agent.id) { mutableStateOf(agent.description) }
     var selectedAccent by remember(agent.id) { mutableLongStateOf(agent.accentHex) }
+    var selectedVisor by remember(agent.id) { mutableLongStateOf(agent.visorHex) }
     var selectedShape by remember(agent.id) { mutableStateOf(agent.buddyShape) }
     var avatarMode by remember(agent.id) {
         mutableStateOf(if (hasExistingPhoto) AvatarPickerMode.PHOTO else AvatarPickerMode.BUDDY)
@@ -139,6 +155,31 @@ fun AgentProfileSheet(
     var soulInput by remember(agent.id) { mutableStateOf(details?.soul.orEmpty()) }
     var soulEdited by remember(agent.id) { mutableStateOf(false) }
     var showSoulEditor by remember(agent.id) { mutableStateOf(false) }
+    var awaitingSave by remember(agent.id) { mutableStateOf(false) }
+    var initialSaveCounter by remember(agent.id) { mutableIntStateOf(saveCounter) }
+    var sawSavingStart by remember(agent.id) { mutableStateOf(false) }
+    var showSavedFeedback by remember(agent.id) { mutableStateOf(false) }
+
+    LaunchedEffect(isSaving, saveCounter, awaitingSave) {
+        if (!awaitingSave) return@LaunchedEffect
+        if (isSaving) {
+            sawSavingStart = true
+            return@LaunchedEffect
+        }
+        if (saveCounter != initialSaveCounter) {
+            awaitingSave = false
+            showSavedFeedback = true
+            delay(280L)
+            onDismiss()
+        } else if (sawSavingStart) {
+            awaitingSave = false
+        } else {
+            delay(800L)
+            if (awaitingSave && !isSaving && saveCounter == initialSaveCounter) {
+                awaitingSave = false
+            }
+        }
+    }
 
     LaunchedEffect(agent.id) {
         onLoadDetails()
@@ -162,7 +203,7 @@ fun AgentProfileSheet(
     }
 
     val avatarPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
@@ -224,20 +265,21 @@ fun AgentProfileSheet(
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
+                            awaitingSave = false
                             onDismiss()
                         },
                         modifier = Modifier
-                            .size(MintTouch.icon)
+                            .tintaMinTouchTarget(MintTouch.icon)
                             .testTag("agent_profile_back_button"),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.cd_back),
                             tint = colors.ink,
                         )
                     }
                     Text(
-                        text = "Agent profile",
+                        text = stringResource(R.string.agent_profile_title),
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.ink,
                         modifier = Modifier
@@ -272,7 +314,9 @@ fun AgentProfileSheet(
                         .clickable {
                             MintHaptics.tap(view)
                             if (avatarMode == AvatarPickerMode.PHOTO) {
-                                avatarPicker.launch("image/*")
+                                avatarPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
                             } else {
                                 val entries = BuddyShape.entries
                                 val nextIdx = (entries.indexOf(selectedShape) + 1) % entries.size
@@ -286,6 +330,7 @@ fun AgentProfileSheet(
                             mood = BuddyMood.IDLE,
                             size = 88.dp,
                             accentColor = Color(selectedAccent),
+                            visorColor = Color(selectedVisor),
                             avatarDataUrl = localPhotoDataUrl,
                             buddyShape = selectedShape,
                             animationSeed = "preview:${agent.id}",
@@ -302,7 +347,7 @@ fun AgentProfileSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoCamera,
-                                contentDescription = "Choose photo",
+                                contentDescription = stringResource(R.string.agent_profile_choose_photo),
                                 tint = colors.inkSecondary,
                                 modifier = Modifier.size(30.dp),
                             )
@@ -312,6 +357,7 @@ fun AgentProfileSheet(
                             mood = BuddyMood.IDLE,
                             size = 88.dp,
                             accentColor = Color(selectedAccent),
+                            visorColor = Color(selectedVisor),
                             shape = selectedShape,
                             animationSeed = "preview:${agent.id}:${selectedShape.wireValue}",
                             showDisc = false,
@@ -331,7 +377,7 @@ fun AgentProfileSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoCamera,
-                                contentDescription = "Change photo",
+                                contentDescription = stringResource(R.string.agent_profile_change_photo),
                                 tint = colors.onPrimary,
                                 modifier = Modifier.size(14.dp),
                             )
@@ -349,7 +395,7 @@ fun AgentProfileSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     AvatarModeSegment(
-                        label = "Animated buddy",
+                        label = stringResource(R.string.agent_profile_animated_buddy),
                         icon = Icons.Rounded.AutoAwesome,
                         selected = avatarMode == AvatarPickerMode.BUDDY,
                         tag = "avatar_mode_buddy",
@@ -360,7 +406,7 @@ fun AgentProfileSheet(
                         },
                     )
                     AvatarModeSegment(
-                        label = "Profile photo",
+                        label = stringResource(R.string.agent_profile_photo_tab),
                         icon = Icons.Rounded.PhotoLibrary,
                         selected = avatarMode == AvatarPickerMode.PHOTO,
                         tag = "avatar_mode_photo",
@@ -387,7 +433,7 @@ fun AgentProfileSheet(
                         }
                         val skills = details?.enabledSkillCount ?: agent.skillCount
                         if (skills > 0) {
-                            ProfileMetaPill(text = "$skills skills")
+                            ProfileMetaPill(text = stringResource(R.string.agent_profile_skills_count, skills))
                         }
                     }
                 }
@@ -396,13 +442,14 @@ fun AgentProfileSheet(
             if (avatarMode == AvatarPickerMode.BUDDY) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Buddy style",
+                        text = stringResource(R.string.agent_profile_buddy_style),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.inkMuted,
                     )
                     BuddyShapeGrid(
                         selectedShape = selectedShape,
                         accentColor = Color(selectedAccent),
+                        visorColor = Color(selectedVisor),
                         onSelectShape = { shape ->
                             MintHaptics.tap(view)
                             selectedShape = shape
@@ -423,9 +470,9 @@ fun AgentProfileSheet(
                     ) {
                         Text(
                             text = if (localPhotoDataUrl.isNullOrBlank()) {
-                                "Upload a custom image for this agent, or switch to Animated buddy anytime."
+                                stringResource(R.string.agent_profile_photo_empty_hint)
                             } else {
-                                "Using a custom profile photo. You can replace it or switch back to an animated buddy."
+                                stringResource(R.string.agent_profile_photo_active_hint)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
@@ -443,7 +490,9 @@ fun AgentProfileSheet(
                                     .clip(CircleShape)
                                     .clickable {
                                         MintHaptics.tap(view)
-                                        avatarPicker.launch("image/*")
+                                        avatarPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
                                     }
                                     .testTag("profile_change_icon_button"),
                             ) {
@@ -460,7 +509,11 @@ fun AgentProfileSheet(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (localPhotoDataUrl.isNullOrBlank()) "Choose photo" else "Replace photo",
+                                        text = if (localPhotoDataUrl.isNullOrBlank()) {
+                                            stringResource(R.string.agent_profile_choose_photo)
+                                        } else {
+                                            stringResource(R.string.agent_profile_replace_photo)
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = colors.onPrimary,
                                     )
@@ -494,7 +547,7 @@ fun AgentProfileSheet(
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Text(
-                                            text = "Remove",
+                                            text = stringResource(R.string.action_remove),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = colors.inkSecondary,
                                         )
@@ -508,7 +561,11 @@ fun AgentProfileSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = if (avatarMode == AvatarPickerMode.BUDDY) "Buddy color" else "Accent color",
+                    text = if (avatarMode == AvatarPickerMode.BUDDY) {
+                        stringResource(R.string.agent_profile_buddy_color)
+                    } else {
+                        stringResource(R.string.agent_profile_accent_color)
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.inkMuted,
                 )
@@ -520,6 +577,7 @@ fun AgentProfileSheet(
                 ) {
                     AgentAccentSwatches.forEach { swatchHex ->
                         val isSelected = (swatchHex and 0xFFFFFFL) == (selectedAccent and 0xFFFFFFL)
+                        val swatchColor = Color(swatchHex)
                         Box(
                             modifier = Modifier
                                 .size(MintTouch.chip)
@@ -534,14 +592,14 @@ fun AgentProfileSheet(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(Color(swatchHex)),
+                                    .background(swatchColor),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (isSelected) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected color",
-                                        tint = Color(0xFF09090B),
+                                        contentDescription = stringResource(R.string.cd_selected_color),
+                                        tint = contrastInkOn(swatchColor),
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
@@ -551,11 +609,21 @@ fun AgentProfileSheet(
                 }
             }
 
+            if (avatarMode == AvatarPickerMode.BUDDY) {
+                BuddyVisorSwatchesRow(
+                    selectedVisor = selectedVisor,
+                    onSelectVisor = { visorHex ->
+                        MintHaptics.tap(view)
+                        selectedVisor = visorHex
+                    },
+                )
+            }
+
             OutlinedTextField(
                 value = nameInput,
                 onValueChange = { nameInput = it },
-                label = { Text("Display name", color = colors.inkMuted) },
-                placeholder = { Text("e.g. Chief of Staff", color = colors.inkMuted) },
+                label = { Text(stringResource(R.string.agent_profile_display_name), color = colors.inkMuted) },
+                placeholder = { Text(stringResource(R.string.agent_profile_display_name_hint), color = colors.inkMuted) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 modifier = Modifier
@@ -569,8 +637,8 @@ fun AgentProfileSheet(
             OutlinedTextField(
                 value = descriptionInput,
                 onValueChange = { descriptionInput = it },
-                label = { Text("Role & description", color = colors.inkMuted) },
-                placeholder = { Text("What this bot handles", color = colors.inkMuted) },
+                label = { Text(stringResource(R.string.agent_profile_role_label), color = colors.inkMuted) },
+                placeholder = { Text(stringResource(R.string.agent_profile_role_hint), color = colors.inkMuted) },
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth(),
@@ -599,12 +667,16 @@ fun AgentProfileSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Instructions (SOUL.md)",
+                                text = stringResource(R.string.agent_profile_instructions_label),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.ink,
                             )
                             Text(
-                                text = if (soulInput.isBlank()) "No custom instructions" else soulInput.lineSequence().firstOrNull().orEmpty(),
+                                text = if (soulInput.isBlank()) {
+                                    stringResource(R.string.agent_profile_no_instructions)
+                                } else {
+                                    soulInput.lineSequence().firstOrNull().orEmpty()
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkMuted,
                                 maxLines = 1,
@@ -613,7 +685,11 @@ fun AgentProfileSheet(
                         }
                         Icon(
                             imageVector = Icons.Rounded.ExpandMore,
-                            contentDescription = if (showSoulEditor) "Collapse instructions" else "Expand instructions",
+                            contentDescription = if (showSoulEditor) {
+                                stringResource(R.string.agent_profile_collapse_instructions)
+                            } else {
+                                stringResource(R.string.agent_profile_expand_instructions)
+                            },
                             tint = colors.inkMuted,
                             modifier = Modifier.graphicsLayer { rotationZ = soulChevronRotation },
                         )
@@ -630,7 +706,7 @@ fun AgentProfileSheet(
                                 soulInput = it
                                 soulEdited = true
                             },
-                            placeholder = { Text("Write system instructions for this bot…", color = colors.inkMuted) },
+                            placeholder = { Text(stringResource(R.string.agent_profile_instructions_hint), color = colors.inkMuted) },
                             minLines = 4,
                             maxLines = 10,
                             modifier = Modifier
@@ -648,6 +724,10 @@ fun AgentProfileSheet(
             Button(
                 onClick = {
                     MintHaptics.confirm(view)
+                    initialSaveCounter = saveCounter
+                    sawSavingStart = isSaving
+                    awaitingSave = true
+                    showSavedFeedback = false
                     if (avatarMode == AvatarPickerMode.BUDDY && hasExistingPhoto) {
                         onClearAvatar()
                     }
@@ -657,10 +737,10 @@ fun AgentProfileSheet(
                         descriptionInput.trim(),
                         if (soulEdited) soulInput else null,
                         selectedShape,
+                        selectedVisor,
                     )
-                    onDismiss()
                 },
-                enabled = !isSaving && nameInput.isNotBlank(),
+                enabled = !isSaving && !awaitingSave && nameInput.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(MintTouch.std)
@@ -671,18 +751,106 @@ fun AgentProfileSheet(
                     contentColor = colors.onPrimary,
                 ),
             ) {
-                if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.onPrimary,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Saving", style = MaterialTheme.typography.labelLarge)
-                } else {
+                when {
+                    showSavedFeedback -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_save), style = MaterialTheme.typography.labelLarge)
+                    }
+                    isSaving || awaitingSave -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.onPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_saving), style = MaterialTheme.typography.labelLarge)
+                    }
+                    else -> {
+                        Text(
+                            text = stringResource(R.string.agent_profile_save),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BuddyVisorSwatchesRow(
+    selectedVisor: Long,
+    onSelectVisor: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    val labels = listOf(
+        0xFF09090BL to stringResource(R.string.visor_obsidian),
+        0xFFFFFFFFL to stringResource(R.string.visor_paper),
+        0xFF1E293BL to stringResource(R.string.visor_slate),
+        0xFF172554L to stringResource(R.string.visor_midnight),
+        0xFF271C19L to stringResource(R.string.visor_espresso),
+        0xFFF4EFE6L to stringResource(R.string.visor_cream),
+    )
+    val labelByHex = remember(labels) { labels.associate { (hex, name) -> (hex and 0xFFFFFFL) to name } }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.agent_profile_visor_color),
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.inkMuted,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BuddyVisorSwatches.forEach { visorHex ->
+                val isSelected = (visorHex and 0xFFFFFFL) == (selectedVisor and 0xFFFFFFL)
+                val visorColor = Color(visorHex)
+                val visorLabel = labelByHex[visorHex] ?: String.format("#%06X", visorHex and 0xFFFFFFL)
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = MintTouch.chip)
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.surface3 else colors.surface)
+                        .clickable { onSelectVisor(visorHex) }
+                        .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                        .testTag("buddy_visor_${String.format("%06x", visorHex and 0xFFFFFFL)}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(visorColor)
+                            .border(0.75.dp, colors.hairlineStrong, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = stringResource(R.string.cd_selected_color),
+                                tint = contrastInkOn(visorColor),
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
                     Text(
-                        text = "Save profile",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = visorLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) colors.ink else colors.inkSecondary,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
                     )
                 }
             }
@@ -696,6 +864,7 @@ fun BuddyShapeGrid(
     accentColor: Color,
     onSelectShape: (BuddyShape) -> Unit,
     modifier: Modifier = Modifier,
+    visorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
 ) {
     val colors = Tinta.colors
     val rows = remember { BuddyShape.entries.chunked(4) }
@@ -726,6 +895,7 @@ fun BuddyShapeGrid(
                             mood = BuddyMood.IDLE,
                             size = 42.dp,
                             accentColor = accentColor,
+                            visorColor = visorColor,
                             shape = shape,
                             animationSeed = "picker:${shape.wireValue}",
                             showDisc = false,
@@ -810,26 +980,75 @@ private fun ProfileMetaPill(
 private fun encodeAvatarUriToDataUrl(context: Context, uri: Uri): String? {
     return runCatching {
         val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+        if (rawBytes.isEmpty()) return null
+
+        val orientation = runCatching {
+            ByteArrayInputStream(rawBytes).use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val rawLongest = max(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        val targetDecodePx = 512
+        if (rawLongest > targetDecodePx) {
+            while (rawLongest / (sampleSize * 2) >= targetDecodePx) {
+                sampleSize *= 2
+            }
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+
+        val oriented = applyExifOrientation(decoded, orientation)
+        if (oriented !== decoded) {
+            decoded.recycle()
+        }
+
         val maxDim = 256
-        val longest = max(decoded.width, decoded.height)
+        val longest = max(oriented.width, oriented.height)
         val scaled = if (longest > maxDim) {
             val scale = maxDim.toFloat() / longest.toFloat()
             Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * scale).toInt().coerceAtLeast(1),
-                (decoded.height * scale).toInt().coerceAtLeast(1),
+                oriented,
+                (oriented.width * scale).toInt().coerceAtLeast(1),
+                (oriented.height * scale).toInt().coerceAtLeast(1),
                 true,
             )
         } else {
-            decoded
+            oriented
         }
         val jpegBytes = ByteArrayOutputStream().use { out ->
             scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
             out.toByteArray()
         }
-        if (scaled !== decoded) scaled.recycle()
-        decoded.recycle()
+        if (scaled !== oriented) scaled.recycle()
+        oriented.recycle()
         "data:image/jpeg;base64,${Base64.encodeToString(jpegBytes, Base64.NO_WRAP)}"
     }.getOrNull()
+}
+
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
+        else -> return bitmap
+    }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }

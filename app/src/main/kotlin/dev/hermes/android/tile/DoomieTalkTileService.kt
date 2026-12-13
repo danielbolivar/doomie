@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import dev.hermes.android.R
 import dev.hermes.android.data.PreferencesStore
 import dev.hermes.android.widget.DoomieDeepLinks
 import kotlinx.coroutines.CoroutineScope
@@ -17,7 +18,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Quick Settings tile launching Doomie's Voice screen directly for the pinned `defaultTalkAgent`.
+ * Quick Settings tile launching Doomie directly into STT voice dictation (NO TTS)
+ * for the pinned `defaultTalkAgent`.
  */
 class DoomieTalkTileService : TileService() {
 
@@ -30,9 +32,9 @@ class DoomieTalkTileService : TileService() {
             val agentName = settings?.defaultTalkAgentName
                 ?.takeIf { it.isNotBlank() }
                 ?: settings?.defaultTalkAgentId?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
-                ?: "Doomie"
+                ?: getString(R.string.app_name)
             qsTile?.apply {
-                label = "Doomie · $agentName"
+                label = getString(R.string.tile_talk_agent_label, agentName)
                 state = Tile.STATE_INACTIVE
                 updateTile()
             }
@@ -77,7 +79,7 @@ class DoomieTalkTileService : TileService() {
         ): Intent {
             val settings = runCatching { preferencesStore.settingsFlow.first() }.getOrNull()
             val agentId = settings?.defaultTalkAgentId?.takeIf { it.isNotBlank() }
-            return DoomieDeepLinks.openChatIntent(context, agentId = agentId)
+            return DoomieDeepLinks.openVoiceIntent(context, agentId = agentId)
         }
     }
 }

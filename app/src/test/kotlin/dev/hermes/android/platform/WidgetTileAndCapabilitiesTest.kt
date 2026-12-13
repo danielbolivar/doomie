@@ -4,9 +4,23 @@ import android.Manifest
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
 import android.provider.AlarmClock
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import dev.hermes.android.DeepLinkTarget
 import dev.hermes.android.MainActivity
+import dev.hermes.android.PendingSharePayload
+import dev.hermes.android.core.database.CachedWorkspaceSnapshot
+import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.ApprovalRequest
+import dev.hermes.android.core.model.ChatMessage
+import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.toPendingSharePayloadOrNull
+import dev.hermes.android.ui.theme.DarkTintaColors
+import dev.hermes.android.ui.theme.LightTintaColors
 import dev.hermes.android.capabilities.CalendarEventRecord
 import dev.hermes.android.capabilities.CapabilityPlatformAdapter
 import dev.hermes.android.capabilities.DeviceConnectorClient
@@ -72,9 +86,168 @@ class WidgetTileAndCapabilitiesTest {
         assertEquals("agent:spark", state.chatIntent.getStringExtra(DoomieDeepLinks.EXTRA_SESSION_KEY))
 
         val tileIntent = DoomieTalkTileService.buildLaunchIntent(context, prefs)
-        assertEquals(DoomieDeepLinks.ACTION_OPEN_CHAT, tileIntent.action)
+        assertEquals(DoomieDeepLinks.ACTION_OPEN_VOICE, tileIntent.action)
         assertEquals("spark", tileIntent.getStringExtra(DoomieDeepLinks.EXTRA_AGENT_ID))
         assertEquals(MainActivity::class.java.name, tileIntent.component?.className)
+    }
+
+    @Test
+    fun `DoomieTalkWidget loads unread count, preview snippet, pending approval, and adaptive Light Dark palette`() = runBlocking {
+        val baseContext: Context = RuntimeEnvironment.getApplication()
+        val prefsFile = File(tempFolder.root, "widget_snapshot_prefs.preferences_pb")
+        val prefs = PreferencesStore(PreferenceDataStoreFactory.create(produceFile = { prefsFile }))
+        prefs.setDefaultTalkAgent("spark", "Spark")
+
+        val snapshot = CachedWorkspaceSnapshot(
+            agents = listOf(
+                AgentProfile(
+                    id = "spark",
+                    displayName = "Spark",
+                    unreadCount = 4,
+                    hasPendingApproval = true,
+                    lastPreview = "Fallback preview",
+                ),
+            ),
+            groups = emptyList(),
+            projects = emptyList(),
+            sessions = mapOf(
+                "agent:spark" to ChatSession(
+                    id = "sess-spark",
+                    kind = HomeItemKind.AGENT,
+                    targetId = "spark",
+                    title = "Spark",
+                    agentProfileId = "spark",
+                    messages = listOf(
+                        ChatMessage(
+                            id = "m-1",
+                            author = MessageAuthor.AGENT,
+                            senderName = "Spark",
+                            text = "Ready to deploy\nwith one approval pending.",
+                            timestampLabel = "09:15",
+                        ),
+                    ),
+                    pendingApproval = ApprovalRequest(
+                        requestId = "req-1",
+                        sessionId = "sess-spark",
+                        toolName = "terminal",
+                        command = "git push",
+                    ),
+                ),
+            ),
+            pinnedKeys = emptySet(),
+        )
+
+        val widgetState = DoomieTalkWidget.loadWidgetState(
+            context = baseContext,
+            preferencesStore = prefs,
+            snapshotOverride = snapshot,
+        )
+        assertEquals("spark", widgetState.agentId)
+        assertEquals("Spark", widgetState.agentName)
+        assertEquals(4, widgetState.unreadCount)
+        assertTrue(widgetState.hasPendingApproval)
+        assertEquals("Ready to deploy with one approval pending.", widgetState.latestPreview)
+
+        val dayConfig = Configuration(baseContext.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
+        }
+        val nightConfig = Configuration(baseContext.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+        }
+        val dayContext = baseContext.createConfigurationContext(dayConfig)
+        val nightContext = baseContext.createConfigurationContext(nightConfig)
+
+        assertEquals(LightTintaColors.bg, DoomieTalkWidget.Palette.BgColor.getColor(dayContext))
+        assertEquals(DarkTintaColors.bg, DoomieTalkWidget.Palette.BgColor.getColor(nightContext))
+        assertEquals(LightTintaColors.surface, DoomieTalkWidget.Palette.SurfaceColor.getColor(dayContext))
+        assertEquals(DarkTintaColors.surface, DoomieTalkWidget.Palette.SurfaceColor.getColor(nightContext))
+        assertEquals(LightTintaColors.ink, DoomieTalkWidget.Palette.InkColor.getColor(dayContext))
+        assertEquals(DarkTintaColors.ink, DoomieTalkWidget.Palette.InkColor.getColor(nightContext))
+    }
+
+    @Test
+    fun `MainActivity extractDeepLink parses OPEN_VOICE, Share, ProcessText, and hermes URIs safely`() {
+        val context: Context = RuntimeEnvironment.getApplication()
+
+        val voiceTarget = MainActivity.extractDeepLink(DoomieDeepLinks.openVoiceIntent(context, "spark"))
+        assertEquals(
+            DeepLinkTarget.Chat(agentId = "spark", sessionKey = null, startDictation = true),
+            voiceTarget,
+        )
+
+        val shareTextIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Article")
+            putExtra(Intent.EXTRA_TEXT, "https://example.com/post")
+        }
+        val shareTextTarget = MainActivity.extractDeepLink(shareTextIntent)
+        assertEquals(
+            DeepLinkTarget.Share(
+                text = "Article\nhttps://example.com/post",
+                uris = emptyList(),
+                mimeType = "text/plain",
+            ),
+            shareTextTarget,
+        )
+        assertEquals(
+            PendingSharePayload(
+                text = "Article\nhttps://example.com/post",
+                uris = emptyList(),
+                mimeType = "text/plain",
+                isProcessText = false,
+            ),
+            shareTextTarget?.toPendingSharePayloadOrNull(),
+        )
+
+        val shareMultiIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_TEXT, "Screenshots")
+            putParcelableArrayListExtra(
+                Intent.EXTRA_STREAM,
+                arrayListOf(Uri.parse("content://media/1"), Uri.parse("content://media/2")),
+            )
+        }
+        assertEquals(
+            DeepLinkTarget.Share(
+                text = "Screenshots",
+                uris = listOf("content://media/1", "content://media/2"),
+                mimeType = "image/*",
+            ),
+            MainActivity.extractDeepLink(shareMultiIntent),
+        )
+
+        val processTextIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_PROCESS_TEXT, "Explain this stack trace")
+        }
+        val processTextTarget = MainActivity.extractDeepLink(processTextIntent)
+        assertEquals(
+            DeepLinkTarget.ProcessText(selectedText = "Explain this stack trace"),
+            processTextTarget,
+        )
+        assertEquals(
+            PendingSharePayload(
+                text = "Explain this stack trace",
+                uris = emptyList(),
+                mimeType = "text/plain",
+                isProcessText = true,
+            ),
+            processTextTarget?.toPendingSharePayloadOrNull(),
+        )
+
+        val pairingUri = "hermes://connect?url=https://hermes.example:9120&token=tok-1"
+        assertEquals(
+            DeepLinkTarget.ConnectPairing(rawUri = pairingUri),
+            MainActivity.extractDeepLink(Intent(Intent.ACTION_VIEW, Uri.parse(pairingUri))),
+        )
+        assertEquals(
+            DeepLinkTarget.Project(projectId = "proj-42"),
+            MainActivity.extractDeepLink(Intent(Intent.ACTION_VIEW, Uri.parse("hermes://project/proj-42"))),
+        )
+        assertEquals(
+            DeepLinkTarget.Chat(agentId = "spark", sessionKey = null, startDictation = true),
+            MainActivity.extractDeepLink(Intent(Intent.ACTION_VIEW, Uri.parse("hermes://chat/spark?voice=true"))),
+        )
     }
 
     @Test

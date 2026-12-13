@@ -15,6 +15,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.hermes.android.TestFixtures
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.connect.ConnectScreen
@@ -36,6 +37,7 @@ class TopBarInsetsTest {
 
     private fun renderWithStatusBarInsets(
         expectedTopPx: Int = 96,
+        themeMode: ThemeMode = ThemeMode.DARK,
         content: @androidx.compose.runtime.Composable () -> Unit,
     ) {
         var resolvedTopPx = 0
@@ -64,7 +66,7 @@ class TopBarInsetsTest {
                 resolvedTopPx = topPx
                 resolvedTopDp = topDp
             }
-            MidnightMintTheme(reducedMotion = true) {
+            MidnightMintTheme(themeMode = themeMode, reducedMotion = true) {
                 content()
             }
         }
@@ -176,6 +178,21 @@ class TopBarInsetsTest {
                 onCancelConnect = {},
                 onTogglePrivateNotifications = {},
                 onSeeChats = {},
+            )
+        }
+    }
+
+    @Test
+    fun `HomeScreen Light Mode top_app_bar clears statusBars insets`() {
+        renderWithStatusBarInsets(themeMode = ThemeMode.LIGHT) {
+            HomeScreen(
+                items = emptyList(),
+                agents = TestFixtures.sampleAgents,
+                availableUpdate = null,
+                onOpenItem = {},
+                onTogglePin = {},
+                onOpenSettings = {},
+                onOpenUpdateSheet = {},
             )
         }
     }

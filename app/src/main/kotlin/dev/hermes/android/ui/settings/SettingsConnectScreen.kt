@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -21,10 +22,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +53,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -82,7 +87,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -110,13 +118,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.hermes.android.BuildConfig
+import dev.hermes.android.R
 import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.audio.ParakeetOnDeviceStt
 import dev.hermes.android.core.model.AgentProfile
@@ -134,6 +146,7 @@ import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
+import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
@@ -147,6 +160,15 @@ enum class SettingsSection(val title: String) {
     VOICE("Voice & transcription"),
     WORKSPACE("Workspace"),
     CAPABILITIES("Phone capabilities"),
+}
+
+@StringRes
+private fun SettingsSection.titleRes(): Int = when (this) {
+    SettingsSection.ROOT -> R.string.settings_title
+    SettingsSection.NOTIFICATIONS -> R.string.settings_notifications_sync
+    SettingsSection.VOICE -> R.string.settings_voice_transcription
+    SettingsSection.WORKSPACE -> R.string.settings_workspace
+    SettingsSection.CAPABILITIES -> R.string.settings_phone_capabilities
 }
 
 @Composable
@@ -183,6 +205,9 @@ fun SettingsConnectScreen(
     onSetUniversalSearchEnabled: (Boolean) -> Unit = {},
     onCheckUpdates: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
+    onSelectDefaultTalkAgent: (String, String) -> Unit = { _, _ -> },
+    isMeteredNetwork: () -> Boolean = { false },
+    onDownloadParakeet: (allowMetered: Boolean) -> Unit = { _ -> onDownloadParakeetModel() },
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -191,7 +216,8 @@ fun SettingsConnectScreen(
     var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingPermissionLabel by remember { mutableStateOf<String?>(null) }
     var deniedPermissionPrompt by remember { mutableStateOf<String?>(null) }
-    var showConfirmDeleteParakeet by remember { mutableStateOf(false) }
+    var showConfirmDeleteParakeet by rememberSaveable { mutableStateOf(false) }
+    var showParakeetMeteredWarning by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = activeSection != SettingsSection.ROOT) {
         activeSection = SettingsSection.ROOT
@@ -222,7 +248,7 @@ fun SettingsConnectScreen(
                 onGranted()
             } else {
                 pendingPermissionAction = onGranted
-                pendingPermissionLabel = "Notifications"
+                pendingPermissionLabel = context.getString(R.string.settings_permission_notifications)
                 runtimePermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         } else {
@@ -245,7 +271,7 @@ fun SettingsConnectScreen(
                     onSetCapabilityEnabled(kind, true)
                 } else {
                     pendingPermissionAction = { onSetCapabilityEnabled(kind, true) }
-                    pendingPermissionLabel = "Calendar"
+                    pendingPermissionLabel = context.getString(R.string.settings_cap_calendar)
                     runtimePermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
                 }
             }
@@ -260,39 +286,46 @@ fun SettingsConnectScreen(
         }
     }
 
-    val defaultAgentName = remember(agents, defaultAgentId, settings.defaultTalkAgentName) {
+    val defaultFallback = stringResource(R.string.settings_notify_default)
+    val defaultAgentName = remember(agents, defaultAgentId, settings.defaultTalkAgentName, defaultFallback) {
         agents.firstOrNull { it.id == defaultAgentId }?.displayName
-            ?: settings.defaultTalkAgentName.ifBlank { "Default" }
+            ?: settings.defaultTalkAgentName.ifBlank { defaultFallback }
     }
-    val notifSummary = remember(settings, agents, defaultAgentId, defaultAgentName) {
-        if (!settings.privateNotificationsEnabled) {
-            "Muted"
-        } else {
-            val scopeText = when (settings.notificationScope) {
-                NotificationScope.ALL -> "All agents"
-                NotificationScope.DEFAULT_ONLY -> "Only $defaultAgentName"
-                NotificationScope.CUSTOM -> {
-                    val count = agents.count { it.id in settings.notifiedAgentIds }
-                    if (agents.isEmpty()) "${settings.notifiedAgentIds.size} selected" else "$count of ${agents.size} agents"
+    val notifSummary = if (!settings.privateNotificationsEnabled) {
+        stringResource(R.string.settings_notify_muted)
+    } else {
+        val scopeText = when (settings.notificationScope) {
+            NotificationScope.ALL -> stringResource(R.string.settings_notify_all_agents)
+            NotificationScope.DEFAULT_ONLY -> stringResource(R.string.settings_notify_only_agent, defaultAgentName)
+            NotificationScope.CUSTOM -> {
+                val count = agents.count { it.id in settings.notifiedAgentIds }
+                if (agents.isEmpty()) {
+                    stringResource(R.string.settings_notify_selected_count, settings.notifiedAgentIds.size)
+                } else {
+                    stringResource(R.string.settings_notify_agents_of_total, count, agents.size)
                 }
             }
-            val syncText = if (settings.backgroundSyncMode == BackgroundSyncMode.QUIET) "Quiet" else "Live"
-            "$scopeText · $syncText"
         }
+        val syncText = stringResource(
+            if (settings.backgroundSyncMode == BackgroundSyncMode.QUIET) {
+                R.string.settings_sync_quiet
+            } else {
+                R.string.settings_sync_live
+            },
+        )
+        "$scopeText · $syncText"
     }
-    val sttSummary = remember(settings.sttEngineMode, parakeetModelState) {
-        if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET) {
-            when (parakeetModelState) {
-                ParakeetModelState.Ready -> "Parakeet v3 · Offline"
-                is ParakeetModelState.Downloading -> {
-                    val pct = (parakeetModelState.progress * 100).toInt().coerceIn(0, 100)
-                    "Downloading Parakeet · $pct%"
-                }
-                else -> "On-device Parakeet v3"
+    val sttSummary = if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET) {
+        when (parakeetModelState) {
+            ParakeetModelState.Ready -> stringResource(R.string.parakeet_offline_label)
+            is ParakeetModelState.Downloading -> {
+                val pct = (parakeetModelState.progress * 100).toInt().coerceIn(0, 100)
+                stringResource(R.string.parakeet_downloading_short, pct)
             }
-        } else {
-            "Hermes server"
+            else -> stringResource(R.string.search_action_voice_parakeet)
         }
+    } else {
+        stringResource(R.string.search_action_voice_server)
     }
     val workspaceActiveCount = remember(
         settings.showGroups,
@@ -310,9 +343,9 @@ fun SettingsConnectScreen(
         ).count { it }
     }
     val themeLabel = when (settings.themeMode) {
-        ThemeMode.SYSTEM -> "Auto"
-        ThemeMode.DARK -> "Dark"
-        ThemeMode.LIGHT -> "Light"
+        ThemeMode.SYSTEM -> stringResource(R.string.settings_theme_auto)
+        ThemeMode.DARK -> stringResource(R.string.settings_theme_dark)
+        ThemeMode.LIGHT -> stringResource(R.string.settings_theme_light)
     }
 
     Scaffold(
@@ -354,13 +387,13 @@ fun SettingsConnectScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.cd_back),
                             tint = colors.ink,
                             modifier = Modifier.size(21.dp),
                         )
                     }
                     Text(
-                        text = activeSection.title,
+                        text = stringResource(activeSection.titleRes()),
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.ink,
                         maxLines = 1,
@@ -407,11 +440,15 @@ fun SettingsConnectScreen(
                                 val statusLabel = when (connectionState) {
                                     is ConnectionState.Connected -> {
                                         val ver = connectionState.serverVersion.trim()
-                                        if (ver.isNotEmpty()) "Connected · Hermes $ver" else "Connected"
+                                        if (ver.isNotEmpty()) {
+                                            stringResource(R.string.connect_status_connected_version, ver)
+                                        } else {
+                                            stringResource(R.string.connect_status_connected)
+                                        }
                                     }
-                                    ConnectionState.Connecting -> "Connecting…"
-                                    ConnectionState.Disconnected -> "Disconnected"
-                                    is ConnectionState.Error -> "Can't reach server"
+                                    ConnectionState.Connecting -> stringResource(R.string.connect_status_connecting)
+                                    ConnectionState.Disconnected -> stringResource(R.string.connect_status_offline)
+                                    is ConnectionState.Error -> stringResource(R.string.connect_status_cant_reach)
                                 }
                                 val isConnected = connectionState is ConnectionState.Connected
                                 val isError = connectionState is ConnectionState.Error
@@ -427,12 +464,12 @@ fun SettingsConnectScreen(
                                         verticalArrangement = Arrangement.spacedBy(3.dp),
                                     ) {
                                         Text(
-                                            text = "Connection",
+                                            text = stringResource(R.string.settings_connection),
                                             style = MaterialTheme.typography.titleSmall,
                                             color = colors.ink,
                                         )
                                         Text(
-                                            text = settings.serverUrl.ifBlank { "No server paired" },
+                                            text = settings.serverUrl.ifBlank { stringResource(R.string.settings_no_server_paired) },
                                             style = if (settings.serverUrl.isNotBlank()) {
                                                 HermesMonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp)
                                             } else {
@@ -471,7 +508,7 @@ fun SettingsConnectScreen(
                                     val manageInteraction = remember { MutableInteractionSource() }
                                     Box(
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = MintTouch.chip)
+                                            .tintaMinTouchTarget()
                                             .tactilePress(manageInteraction, 0.94f)
                                             .clip(CircleShape)
                                             .background(colors.surfaceElevated)
@@ -484,7 +521,7 @@ fun SettingsConnectScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = "Manage",
+                                            text = stringResource(R.string.settings_manage),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                                             color = colors.ink,
                                         )
@@ -496,8 +533,8 @@ fun SettingsConnectScreen(
                             TintaSettingsBlock {
                                 SettingsIndexRow(
                                     icon = Icons.Rounded.Contrast,
-                                    title = "Appearance",
-                                    subtitle = "Tap to cycle theme",
+                                    title = stringResource(R.string.settings_appearance),
+                                    subtitle = stringResource(R.string.settings_appearance_subtitle),
                                     valuePill = themeLabel,
                                     showChevron = false,
                                     testTag = "settings_row_appearance",
@@ -518,7 +555,7 @@ fun SettingsConnectScreen(
                                 )
                                 SettingsIndexRow(
                                     icon = Icons.Rounded.NotificationsNone,
-                                    title = "Notifications & sync",
+                                    title = stringResource(R.string.settings_notifications_sync),
                                     subtitle = notifSummary,
                                     testTag = "settings_row_notifications",
                                     onClick = {
@@ -533,7 +570,7 @@ fun SettingsConnectScreen(
                                 )
                                 SettingsIndexRow(
                                     icon = Icons.Rounded.GraphicEq,
-                                    title = "Voice & transcription",
+                                    title = stringResource(R.string.settings_voice_transcription),
                                     subtitle = sttSummary,
                                     testTag = "settings_row_voice",
                                     onClick = {
@@ -547,8 +584,18 @@ fun SettingsConnectScreen(
                             TintaSettingsBlock {
                                 SettingsIndexRow(
                                     icon = Icons.Rounded.Tune,
-                                    title = "Workspace",
-                                    subtitle = "$workspaceActiveCount of 5 modules · Universal search ${if (settings.universalSearchEnabled) "on" else "off"}",
+                                    title = stringResource(R.string.settings_workspace),
+                                    subtitle = stringResource(
+                                        R.string.settings_workspace_summary,
+                                        workspaceActiveCount,
+                                        stringResource(
+                                            if (settings.universalSearchEnabled) {
+                                                R.string.settings_toggle_on
+                                            } else {
+                                                R.string.settings_toggle_off
+                                            },
+                                        ),
+                                    ),
                                     testTag = "settings_row_workspace",
                                     onClick = {
                                         MintHaptics.tap(view)
@@ -563,11 +610,11 @@ fun SettingsConnectScreen(
                                 val enabledCapsCount = settings.enabledCapabilities.size
                                 SettingsIndexRow(
                                     icon = Icons.Rounded.PhoneAndroid,
-                                    title = "Phone capabilities",
+                                    title = stringResource(R.string.settings_phone_capabilities),
                                     subtitle = if (enabledCapsCount == 0) {
-                                        "Alarms, timers, reminders, calendar"
+                                        stringResource(R.string.settings_phone_capabilities_desc)
                                     } else {
-                                        "$enabledCapsCount of 4 active"
+                                        stringResource(R.string.settings_phone_capabilities_summary, enabledCapsCount)
                                     },
                                     testTag = "settings_row_capabilities",
                                     onClick = {
@@ -593,15 +640,15 @@ fun SettingsConnectScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
-                                            text = "Doomie v${BuildConfig.VERSION_NAME}",
+                                            text = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME),
                                             style = MaterialTheme.typography.titleSmall,
                                             color = colors.ink,
                                         )
                                         Text(
                                             text = updateStatusMessage ?: if (availableUpdate != null) {
-                                                "Version ${availableUpdate.versionTag} available"
+                                                stringResource(R.string.settings_update_available, availableUpdate.versionTag)
                                             } else {
-                                                "Up to date"
+                                                stringResource(R.string.settings_up_to_date)
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (availableUpdate != null) colors.accent else colors.inkMuted,
@@ -614,7 +661,7 @@ fun SettingsConnectScreen(
                                         val installInteraction = remember { MutableInteractionSource() }
                                         Box(
                                             modifier = Modifier
-                                                .defaultMinSize(minHeight = MintTouch.chip)
+                                                .tintaMinTouchTarget()
                                                 .tactilePress(installInteraction, 0.94f)
                                                 .clip(CircleShape)
                                                 .background(colors.primary)
@@ -626,7 +673,7 @@ fun SettingsConnectScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = "Install",
+                                                text = stringResource(R.string.action_install),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                 color = colors.onPrimary,
                                             )
@@ -635,7 +682,7 @@ fun SettingsConnectScreen(
                                         val checkInteraction = remember { MutableInteractionSource() }
                                         Box(
                                             modifier = Modifier
-                                                .defaultMinSize(minHeight = MintTouch.chip)
+                                                .tintaMinTouchTarget()
                                                 .tactilePress(checkInteraction, 0.94f)
                                                 .clip(CircleShape)
                                                 .background(colors.surfaceElevated)
@@ -648,7 +695,7 @@ fun SettingsConnectScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = "Check",
+                                                text = stringResource(R.string.action_check),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                                 color = colors.ink,
                                             )
@@ -664,6 +711,7 @@ fun SettingsConnectScreen(
                                 agents = agents,
                                 defaultAgentId = defaultAgentId,
                                 notifSummary = notifSummary,
+                                hasUnifiedPushDistributor = hasUnifiedPushDistributor,
                                 onTogglePrivateNotifications = { enabled ->
                                     MintHaptics.toggle(view, enabled)
                                     if (enabled) {
@@ -677,15 +725,25 @@ fun SettingsConnectScreen(
                                 onSetNotificationScope = onSetNotificationScope,
                                 onToggleAgentNotification = onToggleAgentNotification,
                                 onSetBackgroundSyncMode = onSetBackgroundSyncMode,
+                                onSavePushRelayAndEnable = onSavePushRelayAndEnable,
                             )
                         }
 
                         SettingsSection.VOICE -> {
                             VoiceSubpageContent(
                                 settings = settings,
+                                agents = agents,
+                                defaultAgentId = defaultAgentId,
                                 parakeetModelState = parakeetModelState,
+                                onSelectDefaultTalkAgent = onSelectDefaultTalkAgent,
                                 onSetSttEngineMode = onSetSttEngineMode,
-                                onDownloadParakeetModel = onDownloadParakeetModel,
+                                onDownloadParakeetClick = {
+                                    if (isMeteredNetwork()) {
+                                        showParakeetMeteredWarning = true
+                                    } else {
+                                        onDownloadParakeet(false)
+                                    }
+                                },
                                 onCancelParakeetDownload = onCancelParakeetDownload,
                                 onRequestDeleteParakeet = { showConfirmDeleteParakeet = true },
                             )
@@ -720,6 +778,47 @@ fun SettingsConnectScreen(
         }
     }
 
+    if (showParakeetMeteredWarning) {
+        AlertDialog(
+            onDismissRequest = { showParakeetMeteredWarning = false },
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.ink,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = stringResource(R.string.parakeet_mobile_data_title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.parakeet_mobile_data_body),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showParakeetMeteredWarning = false
+                        MintHaptics.tap(view)
+                        onDownloadParakeet(true)
+                    },
+                    modifier = Modifier.testTag("parakeet_confirm_cellular_button"),
+                ) {
+                    Text(stringResource(R.string.parakeet_download_over_cellular), color = colors.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showParakeetMeteredWarning = false },
+                    modifier = Modifier.testTag("parakeet_cancel_cellular_button"),
+                ) {
+                    Text(stringResource(R.string.parakeet_use_wifi_only), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
     if (showConfirmDeleteParakeet) {
         AlertDialog(
             onDismissRequest = { showConfirmDeleteParakeet = false },
@@ -728,13 +827,13 @@ fun SettingsConnectScreen(
             textContentColor = colors.inkSecondary,
             title = {
                 Text(
-                    text = "Remove offline speech model?",
+                    text = stringResource(R.string.parakeet_remove_confirm_title),
                     style = MaterialTheme.typography.titleMedium,
                 )
             },
             text = {
                 Text(
-                    text = "This removes the ~${ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB} MB Parakeet v3 model from your phone. You can download it again anytime.",
+                    text = stringResource(R.string.parakeet_remove_confirm_body, ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB),
                     style = MaterialTheme.typography.bodySmall,
                 )
             },
@@ -746,12 +845,12 @@ fun SettingsConnectScreen(
                         onDeleteParakeetModel()
                     },
                 ) {
-                    Text("Remove", color = colors.danger)
+                    Text(stringResource(R.string.action_remove), color = colors.danger)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showConfirmDeleteParakeet = false }) {
-                    Text("Cancel", color = colors.inkSecondary)
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },
         )
@@ -766,13 +865,13 @@ fun SettingsConnectScreen(
             textContentColor = colors.inkSecondary,
             title = {
                 Text(
-                    text = "$deniedLabel permission needed",
+                    text = stringResource(R.string.settings_permission_needed, deniedLabel),
                     style = MaterialTheme.typography.titleMedium,
                 )
             },
             text = {
                 Text(
-                    text = "Android blocked $deniedLabel access. Open App Settings to enable it for Doomie.",
+                    text = stringResource(R.string.settings_permission_blocked_body, deniedLabel),
                     style = MaterialTheme.typography.bodySmall,
                 )
             },
@@ -787,12 +886,12 @@ fun SettingsConnectScreen(
                         runCatching { context.startActivity(intent) }
                     },
                 ) {
-                    Text("Open Settings", color = colors.accent)
+                    Text(stringResource(R.string.action_open_settings), color = colors.accent)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deniedPermissionPrompt = null }) {
-                    Text("Not now", color = colors.inkSecondary)
+                    Text(stringResource(R.string.action_not_now), color = colors.inkSecondary)
                 }
             },
         )
@@ -883,14 +982,19 @@ private fun NotificationsSubpageContent(
     agents: List<AgentProfile>,
     defaultAgentId: String,
     notifSummary: String,
+    hasUnifiedPushDistributor: Boolean,
     onTogglePrivateNotifications: (Boolean) -> Unit,
     onSetNotificationScope: (NotificationScope) -> Unit,
     onToggleAgentNotification: (String) -> Unit,
     onSetBackgroundSyncMode: (BackgroundSyncMode) -> Unit,
+    onSavePushRelayAndEnable: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val colors = Tinta.colors
+    var relayUrlInput by rememberSaveable(settings.pushRelayUrl) {
+        mutableStateOf(settings.pushRelayUrl)
+    }
 
     TintaSettingsBlock {
         Column(
@@ -902,6 +1006,7 @@ private fun NotificationsSubpageContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .tintaMinTouchTarget()
                     .clip(RoundedCornerShape(MintShapes.sm))
                     .clickable { onTogglePrivateNotifications(!settings.privateNotificationsEnabled) }
                     .padding(vertical = 2.dp),
@@ -913,7 +1018,7 @@ private fun NotificationsSubpageContent(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "Private notifications",
+                        text = stringResource(R.string.connect_private_notifications),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.ink,
                     )
@@ -939,9 +1044,13 @@ private fun NotificationsSubpageContent(
             agents.filter { it.id in settings.notifiedAgentIds }
         }
         val customSummary = when {
-            enabledAgents.isEmpty() -> "No agents selected"
+            enabledAgents.isEmpty() -> stringResource(R.string.settings_no_agents_selected)
             enabledAgents.size <= 2 -> enabledAgents.joinToString(", ") { it.displayName }
-            else -> "${enabledAgents.take(2).joinToString(", ") { it.displayName }} +${enabledAgents.size - 2}"
+            else -> stringResource(
+                R.string.settings_agents_summary_overflow,
+                enabledAgents.take(2).joinToString(", ") { it.displayName },
+                enabledAgents.size - 2,
+            )
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TintaSettingsBlock {
@@ -952,15 +1061,15 @@ private fun NotificationsSubpageContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Notify me for",
+                        text = stringResource(R.string.settings_notify_me_for),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.ink,
                     )
                     TintaSegmentedControl(
                         options = listOf(
-                            Triple(NotificationScope.ALL, "All", "notif_scope_all"),
-                            Triple(NotificationScope.DEFAULT_ONLY, "Default", "notif_scope_default"),
-                            Triple(NotificationScope.CUSTOM, "Custom", "notif_scope_custom"),
+                            Triple(NotificationScope.ALL, stringResource(R.string.settings_notify_all), "notif_scope_all"),
+                            Triple(NotificationScope.DEFAULT_ONLY, stringResource(R.string.settings_notify_default), "notif_scope_default"),
+                            Triple(NotificationScope.CUSTOM, stringResource(R.string.settings_notify_custom), "notif_scope_custom"),
                         ),
                         selected = settings.notificationScope,
                         onSelect = { scope ->
@@ -986,6 +1095,7 @@ private fun NotificationsSubpageContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tintaMinTouchTarget()
                                     .clickable {
                                         MintHaptics.tap(view)
                                         customAgentsExpanded = !customAgentsExpanded
@@ -1000,7 +1110,7 @@ private fun NotificationsSubpageContent(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = "Selected agents",
+                                        text = stringResource(R.string.settings_selected_agents),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = colors.ink,
                                     )
@@ -1022,6 +1132,7 @@ private fun NotificationsSubpageContent(
                                                 mood = BuddyMood.IDLE,
                                                 size = 20.dp,
                                                 accentColor = Color(agent.accentHex),
+                                                visorColor = Color(agent.visorHex),
                                                 avatarDataUrl = agent.avatarDataUrl,
                                                 buddyShape = agent.buddyShape,
                                                 animationSeed = agent.id,
@@ -1031,7 +1142,7 @@ private fun NotificationsSubpageContent(
                                     }
                                 }
                                 Text(
-                                    text = "${enabledAgents.size}/${agents.size}",
+                                    text = stringResource(R.string.settings_agents_fraction, enabledAgents.size, agents.size),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkSecondary,
                                 )
@@ -1042,7 +1153,13 @@ private fun NotificationsSubpageContent(
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.ExpandMore,
-                                    contentDescription = if (customAgentsExpanded) "Collapse agents" else "Choose agents",
+                                    contentDescription = stringResource(
+                                        if (customAgentsExpanded) {
+                                            R.string.settings_collapse_agents
+                                        } else {
+                                            R.string.settings_choose_agents
+                                        },
+                                    ),
                                     tint = colors.inkMuted,
                                     modifier = Modifier
                                         .size(18.dp)
@@ -1068,6 +1185,7 @@ private fun NotificationsSubpageContent(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .tintaMinTouchTarget()
                                                 .clickable {
                                                     MintHaptics.tap(view)
                                                     onToggleAgentNotification(agent.id)
@@ -1081,6 +1199,7 @@ private fun NotificationsSubpageContent(
                                                 mood = BuddyMood.IDLE,
                                                 size = 24.dp,
                                                 accentColor = Color(agent.accentHex),
+                                                visorColor = Color(agent.visorHex),
                                                 avatarDataUrl = agent.avatarDataUrl,
                                                 buddyShape = agent.buddyShape,
                                                 animationSeed = agent.id,
@@ -1100,7 +1219,7 @@ private fun NotificationsSubpageContent(
                                                 )
                                                 if (isDefault) {
                                                     Text(
-                                                        text = "Default",
+                                                        text = stringResource(R.string.settings_notify_default),
                                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                                         color = colors.inkMuted,
                                                         modifier = Modifier
@@ -1122,7 +1241,7 @@ private fun NotificationsSubpageContent(
                                                 if (allowed) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.Check,
-                                                        contentDescription = "Enabled",
+                                                        contentDescription = stringResource(R.string.settings_enabled),
                                                         tint = colors.onPrimary,
                                                         modifier = Modifier.size(14.dp),
                                                     )
@@ -1154,16 +1273,18 @@ private fun NotificationsSubpageContent(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
-                                text = "Background sync",
+                                text = stringResource(R.string.settings_background_sync),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.ink,
                             )
                             Text(
-                                text = if (settings.backgroundSyncMode == BackgroundSyncMode.QUIET) {
-                                    "No persistent notification · periodic sync"
-                                } else {
-                                    "Instant 24/7 alerts · minimal silent channel"
-                                },
+                                text = stringResource(
+                                    if (settings.backgroundSyncMode == BackgroundSyncMode.QUIET) {
+                                        R.string.settings_sync_quiet_desc
+                                    } else {
+                                        R.string.settings_sync_live_desc
+                                    },
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.inkMuted,
                             )
@@ -1171,8 +1292,8 @@ private fun NotificationsSubpageContent(
                         Spacer(modifier = Modifier.width(8.dp))
                         TintaSegmentedControl(
                             options = listOf(
-                                Triple(BackgroundSyncMode.QUIET, "Quiet", "bg_sync_quiet"),
-                                Triple(BackgroundSyncMode.LIVE, "Live", "bg_sync_live"),
+                                Triple(BackgroundSyncMode.QUIET, stringResource(R.string.settings_sync_quiet), "bg_sync_quiet"),
+                                Triple(BackgroundSyncMode.LIVE, stringResource(R.string.settings_sync_live), "bg_sync_live"),
                             ),
                             selected = settings.backgroundSyncMode,
                             onSelect = { mode ->
@@ -1192,7 +1313,7 @@ private fun NotificationsSubpageContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = MintTouch.chip)
+                                .tintaMinTouchTarget()
                                 .clip(RoundedCornerShape(MintShapes.sm))
                                 .background(colors.surfaceElevated)
                                 .clickable {
@@ -1215,12 +1336,120 @@ private fun NotificationsSubpageContent(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = "Hide background channel in Android",
+                                text = stringResource(R.string.settings_hide_bg_channel),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.ink,
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+                }
+            }
+
+            // UnifiedPush / Push Relay configuration
+            TintaSettingsBlock {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("settings_unified_push_block"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_push_relay_url),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = when {
+                                settings.pushEnabled && settings.pushEndpoint.isNotBlank() ->
+                                    stringResource(R.string.settings_enabled)
+                                hasUnifiedPushDistributor -> stringResource(R.string.settings_push_mode_unifiedpush)
+                                else -> stringResource(R.string.settings_push_mode_direct)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (settings.pushEnabled || hasUnifiedPushDistributor) colors.accent else colors.inkMuted,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.surfaceElevated)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (settings.pushEndpoint.isNotBlank()) {
+                        Text(
+                            text = settings.pushEndpoint,
+                            style = HermesMonoStyle.copy(fontSize = 11.5.sp),
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("settings_push_endpoint_text"),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = relayUrlInput,
+                        onValueChange = { relayUrlInput = it },
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.settings_push_relay_hint),
+                                style = HermesMonoStyle,
+                                color = colors.inkMuted,
+                            )
+                        },
+                        singleLine = true,
+                        textStyle = HermesMonoStyle.copy(color = colors.ink),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Done,
+                            autoCorrectEnabled = false,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (relayUrlInput.isNotBlank()) {
+                                    onSavePushRelayAndEnable(relayUrlInput.trim())
+                                }
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_push_relay_input"),
+                        shape = RoundedCornerShape(MintShapes.md),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surfaceElevated,
+                            unfocusedContainerColor = colors.surfaceElevated,
+                            focusedBorderColor = colors.hairlineStrong,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedTextColor = colors.ink,
+                            unfocusedTextColor = colors.ink,
+                            cursorColor = colors.primary,
+                        ),
+                    )
+                    Button(
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onSavePushRelayAndEnable(relayUrlInput.trim())
+                        },
+                        enabled = relayUrlInput.isNotBlank(),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tintaMinTouchTarget()
+                            .height(MintTouch.std)
+                            .testTag("settings_push_relay_save_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                        ),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_push_relay_save),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
                 }
             }
@@ -1231,14 +1460,88 @@ private fun NotificationsSubpageContent(
 @Composable
 private fun VoiceSubpageContent(
     settings: StoredSettings,
+    agents: List<AgentProfile>,
+    defaultAgentId: String,
     parakeetModelState: ParakeetModelState,
+    onSelectDefaultTalkAgent: (String, String) -> Unit,
     onSetSttEngineMode: (SttEngineMode) -> Unit,
-    onDownloadParakeetModel: () -> Unit,
+    onDownloadParakeetClick: () -> Unit,
     onCancelParakeetDownload: () -> Unit,
     onRequestDeleteParakeet: () -> Unit,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+
+    if (agents.isNotEmpty()) {
+        TintaSettingsBlock {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("settings_default_talk_agent_block"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_default_talk_agent),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_default_talk_agent_desc),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    agents.forEach { agent ->
+                        val selected = agent.id == defaultAgentId ||
+                            (defaultAgentId.isBlank() && agent == agents.first())
+                        Surface(
+                            shape = CircleShape,
+                            color = if (selected) colors.primary else colors.surfaceElevated,
+                            border = if (selected) null else BorderStroke(0.75.dp, colors.hairline),
+                            modifier = Modifier
+                                .tintaMinTouchTarget()
+                                .clip(CircleShape)
+                                .clickable {
+                                    MintHaptics.tap(view)
+                                    onSelectDefaultTalkAgent(agent.id, agent.displayName)
+                                }
+                                .testTag("default_talk_agent_${agent.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AgentAvatar(
+                                    mood = BuddyMood.IDLE,
+                                    size = 22.dp,
+                                    accentColor = Color(agent.accentHex),
+                                    visorColor = Color(agent.visorHex),
+                                    avatarDataUrl = agent.avatarDataUrl,
+                                    buddyShape = agent.buddyShape,
+                                    animationSeed = agent.id,
+                                    showDisc = false,
+                                )
+                                Text(
+                                    text = agent.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) colors.onPrimary else colors.ink,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     TintaSettingsBlock {
         Column(
@@ -1249,15 +1552,15 @@ private fun VoiceSubpageContent(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Speech to text",
+                    text = stringResource(R.string.settings_speech_to_text),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.ink,
                 )
                 Text(
                     text = if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET) {
-                        "On-device Parakeet v3 (private offline transcription)"
+                        stringResource(R.string.settings_stt_phone_desc)
                     } else {
-                        "Transcribed on your Hermes server"
+                        stringResource(R.string.settings_stt_server_desc)
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
@@ -1265,8 +1568,8 @@ private fun VoiceSubpageContent(
             }
             TintaSegmentedControl(
                 options = listOf(
-                    Triple(SttEngineMode.SERVER_HERMES, "Server", "stt_mode_server"),
-                    Triple(SttEngineMode.ON_DEVICE_PARAKEET, "Phone", "stt_mode_phone"),
+                    Triple(SttEngineMode.SERVER_HERMES, stringResource(R.string.settings_stt_server), "stt_mode_server"),
+                    Triple(SttEngineMode.ON_DEVICE_PARAKEET, stringResource(R.string.settings_stt_phone), "stt_mode_phone"),
                 ),
                 selected = settings.sttEngineMode,
                 onSelect = { mode ->
@@ -1292,13 +1595,18 @@ private fun VoiceSubpageContent(
             ) {
                 val subtitle = when (parakeetModelState) {
                     ParakeetModelState.NotDownloaded ->
-                        "Spanish & English · ~${ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB} MB offline download"
+                        stringResource(R.string.parakeet_download_prompt, ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB)
                     is ParakeetModelState.Downloading -> {
                         val pct = (parakeetModelState.progress * 100).toInt().coerceIn(0, 100)
-                        "Downloading… $pct% (${parakeetModelState.downloadedMb} / ${parakeetModelState.totalMb} MB)"
+                        stringResource(
+                            R.string.parakeet_downloading_progress,
+                            pct,
+                            parakeetModelState.downloadedMb,
+                            parakeetModelState.totalMb,
+                        )
                     }
                     ParakeetModelState.Ready ->
-                        "Model ready · Private offline transcription"
+                        stringResource(R.string.parakeet_model_ready)
                     is ParakeetModelState.Error ->
                         parakeetModelState.message
                 }
@@ -1313,7 +1621,7 @@ private fun VoiceSubpageContent(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "Parakeet v3",
+                            text = stringResource(R.string.parakeet_title),
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.ink,
                         )
@@ -1324,7 +1632,7 @@ private fun VoiceSubpageContent(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = "Downloading…",
+                                    text = stringResource(R.string.parakeet_downloading_label),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkMuted,
                                 )
@@ -1334,7 +1642,11 @@ private fun VoiceSubpageContent(
                                     color = colors.ink,
                                 )
                                 Text(
-                                    text = "(${parakeetModelState.downloadedMb} / ${parakeetModelState.totalMb} MB)",
+                                    text = stringResource(
+                                        R.string.parakeet_downloading_mb,
+                                        parakeetModelState.downloadedMb,
+                                        parakeetModelState.totalMb,
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkMuted,
                                 )
@@ -1355,12 +1667,12 @@ private fun VoiceSubpageContent(
                             Button(
                                 onClick = {
                                     MintHaptics.tap(view)
-                                    onDownloadParakeetModel()
+                                    onDownloadParakeetClick()
                                 },
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .height(34.dp)
+                                    .tintaMinTouchTarget()
                                     .testTag("parakeet_download_button"),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.primary,
@@ -1374,7 +1686,11 @@ private fun VoiceSubpageContent(
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = if (parakeetModelState is ParakeetModelState.Error) "Retry" else "Download",
+                                    text = if (parakeetModelState is ParakeetModelState.Error) {
+                                        stringResource(R.string.action_retry)
+                                    } else {
+                                        stringResource(R.string.action_download)
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 )
                             }
@@ -1383,18 +1699,18 @@ private fun VoiceSubpageContent(
                         is ParakeetModelState.Downloading -> {
                             Box(
                                 modifier = Modifier
-                                    .height(32.dp)
+                                    .tintaMinTouchTarget()
                                     .clip(CircleShape)
                                     .background(colors.surfaceElevated)
                                     .clickable {
                                         MintHaptics.reject(view)
                                         onCancelParakeetDownload()
                                     }
-                                    .padding(horizontal = 12.dp),
+                                    .padding(horizontal = 14.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "Cancel",
+                                    text = stringResource(R.string.action_cancel),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.ink,
                                 )
@@ -1404,14 +1720,14 @@ private fun VoiceSubpageContent(
                         ParakeetModelState.Ready -> {
                             Box(
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 38.dp)
+                                    .tintaMinTouchTarget()
                                     .clip(CircleShape)
                                     .background(colors.surfaceElevated)
                                     .clickable {
                                         MintHaptics.tap(view)
                                         onRequestDeleteParakeet()
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                                     .testTag("parakeet_delete_button"),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1426,7 +1742,7 @@ private fun VoiceSubpageContent(
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "Remove",
+                                        text = stringResource(R.string.action_remove),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkSecondary,
                                     )
@@ -1473,8 +1789,8 @@ private fun WorkspaceSubpageContent(
         ) {
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Search,
-                title = "Universal search",
-                subtitle = "Query settings, toggles, routines and quick actions from Search",
+                title = stringResource(R.string.settings_universal_search),
+                subtitle = stringResource(R.string.settings_universal_search_desc),
                 checked = settings.universalSearchEnabled,
                 testTag = "settings_universal_search_switch",
                 onCheckedChange = { enabled ->
@@ -1492,15 +1808,15 @@ private fun WorkspaceSubpageContent(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             Text(
-                text = "Visible modules",
+                text = stringResource(R.string.settings_visible_modules),
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.inkMuted,
             )
             Spacer(modifier = Modifier.height(6.dp))
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Groups,
-                title = "Group chats",
-                subtitle = "Show Groups tab and multi-agent rooms",
+                title = stringResource(R.string.settings_module_groups),
+                subtitle = stringResource(R.string.settings_module_groups_desc),
                 checked = settings.showGroups,
                 testTag = "settings_module_groups",
                 onCheckedChange = { enabled ->
@@ -1511,8 +1827,8 @@ private fun WorkspaceSubpageContent(
             HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.FolderOpen,
-                title = "Projects",
-                subtitle = "Show Projects tab and workspace sessions",
+                title = stringResource(R.string.settings_module_projects),
+                subtitle = stringResource(R.string.settings_module_projects_desc),
                 checked = settings.showProjects,
                 testTag = "settings_module_projects",
                 onCheckedChange = { enabled ->
@@ -1523,12 +1839,14 @@ private fun WorkspaceSubpageContent(
             HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.ViewKanban,
-                title = "Kanban boards",
-                subtitle = if (settings.showProjects) {
-                    "Show Board view inside projects"
-                } else {
-                    "Requires Projects to be enabled"
-                },
+                title = stringResource(R.string.settings_module_kanban),
+                subtitle = stringResource(
+                    if (settings.showProjects) {
+                        R.string.settings_module_kanban_desc
+                    } else {
+                        R.string.settings_module_kanban_requires_projects
+                    },
+                ),
                 checked = settings.showKanban,
                 enabled = settings.showProjects,
                 testTag = "settings_module_kanban",
@@ -1540,8 +1858,8 @@ private fun WorkspaceSubpageContent(
             HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Schedule,
-                title = "Routines",
-                subtitle = "Show Routines tab and scheduled jobs",
+                title = stringResource(R.string.settings_module_routines),
+                subtitle = stringResource(R.string.settings_module_routines_desc),
                 checked = settings.showRoutines,
                 testTag = "settings_module_routines",
                 onCheckedChange = { enabled ->
@@ -1552,8 +1870,8 @@ private fun WorkspaceSubpageContent(
             HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Code,
-                title = "Agent technical tags",
-                subtitle = "Show @id, model and skill count in profiles",
+                title = stringResource(R.string.settings_module_agent_tags),
+                subtitle = stringResource(R.string.settings_module_agent_tags_desc),
                 checked = settings.showAgentTechnicalTags,
                 testTag = "settings_module_agent_tags",
                 onCheckedChange = { enabled ->
@@ -1579,8 +1897,8 @@ private fun CapabilitiesSubpageContent(
         ) {
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Alarm,
-                title = "Alarms",
-                subtitle = "Allow agents to set clock alarms",
+                title = stringResource(R.string.settings_cap_alarms),
+                subtitle = stringResource(R.string.settings_cap_alarms_desc),
                 checked = PhoneCapabilityKind.ALARMS in settings.enabledCapabilities,
                 testTag = "cap_alarms_switch",
                 onCheckedChange = { onToggleCapability(PhoneCapabilityKind.ALARMS, it) },
@@ -1588,8 +1906,8 @@ private fun CapabilitiesSubpageContent(
             HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Timer,
-                title = "Timers",
-                subtitle = "Allow agents to start countdown timers",
+                title = stringResource(R.string.settings_cap_timers),
+                subtitle = stringResource(R.string.settings_cap_timers_desc),
                 checked = PhoneCapabilityKind.TIMERS in settings.enabledCapabilities,
                 testTag = "cap_timers_switch",
                 onCheckedChange = { onToggleCapability(PhoneCapabilityKind.TIMERS, it) },
@@ -1597,8 +1915,8 @@ private fun CapabilitiesSubpageContent(
             HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Notifications,
-                title = "Reminders",
-                subtitle = "Schedule local notification reminders",
+                title = stringResource(R.string.settings_cap_reminders),
+                subtitle = stringResource(R.string.settings_cap_reminders_desc),
                 checked = PhoneCapabilityKind.REMINDERS in settings.enabledCapabilities,
                 testTag = "cap_reminders_switch",
                 onCheckedChange = { onToggleCapability(PhoneCapabilityKind.REMINDERS, it) },
@@ -1606,8 +1924,8 @@ private fun CapabilitiesSubpageContent(
             HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.CalendarToday,
-                title = "Calendar",
-                subtitle = "Read upcoming calendar events when asked",
+                title = stringResource(R.string.settings_cap_calendar),
+                subtitle = stringResource(R.string.settings_cap_calendar_desc),
                 checked = PhoneCapabilityKind.CALENDAR_QUERY in settings.enabledCapabilities,
                 testTag = "cap_calendar_switch",
                 onCheckedChange = { onToggleCapability(PhoneCapabilityKind.CALENDAR_QUERY, it) },
@@ -1663,7 +1981,7 @@ private fun <T> TintaSegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 36.dp)
+                    .tintaMinTouchTarget()
                     .tactilePress(interaction, 0.95f)
                     .clip(CircleShape)
                     .background(bg)

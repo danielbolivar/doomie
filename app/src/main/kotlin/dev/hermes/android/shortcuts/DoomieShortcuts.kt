@@ -11,6 +11,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.IconCompat
+import dev.hermes.android.R
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
@@ -103,11 +104,11 @@ object DoomieShortcuts {
         id: String,
         rank: Int,
     ): ShortcutInfoCompat {
-        val shortLabel = item.title.trim().ifBlank { "Doomie" }.take(22)
+        val shortLabel = item.title.trim().ifBlank { context.getString(R.string.app_name) }.take(22)
         val longLabel = when (item.kind) {
-            HomeItemKind.AGENT -> "Chat with $shortLabel"
-            HomeItemKind.GROUP -> "Open group $shortLabel"
-            HomeItemKind.PROJECT -> "Open project $shortLabel"
+            HomeItemKind.AGENT -> context.getString(R.string.shortcut_chat_with, shortLabel)
+            HomeItemKind.GROUP -> context.getString(R.string.shortcut_open_group, shortLabel)
+            HomeItemKind.PROJECT -> context.getString(R.string.shortcut_open_project, shortLabel)
         }
         val intent = when (item.kind) {
             HomeItemKind.PROJECT -> DoomieDeepLinks.openProjectIntent(context, item.targetId)

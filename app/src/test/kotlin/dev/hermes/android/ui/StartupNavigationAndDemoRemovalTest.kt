@@ -1,10 +1,15 @@
 package dev.hermes.android.ui
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import dev.hermes.android.DeepLinkTarget
 import dev.hermes.android.TestFixtures
@@ -56,9 +62,12 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import dev.hermes.android.ui.connect.ConnectScreen
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -311,6 +320,67 @@ class StartupNavigationAndDemoRemovalTest {
     }
 
     @Test
+    fun `manifest registers Share, ProcessText, hermes deep link, ReminderAlarmReceiver, SystemForegroundService, and NO mDNS`() {
+        assertThrows(ClassNotFoundException::class.java) {
+            Class.forName("dev.hermes.android.data.AndroidNsdLanDiscovery")
+        }
+        assertThrows(ClassNotFoundException::class.java) {
+            Class.forName("dev.hermes.android.data.DiscoveredServer")
+        }
+        val repoMethods = HermesRepository::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("startLanDiscovery" in repoMethods)
+        assertFalse("stopLanDiscovery" in repoMethods)
+
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val pkgInfo = pm.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_PERMISSIONS or PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES,
+        )
+        val permissions = pkgInfo.requestedPermissions.orEmpty().toSet()
+        assertTrue(android.Manifest.permission.SCHEDULE_EXACT_ALARM in permissions)
+        assertTrue(android.Manifest.permission.MODIFY_AUDIO_SETTINGS in permissions)
+        assertFalse(android.Manifest.permission.CHANGE_WIFI_MULTICAST_STATE in permissions)
+        assertFalse(android.Manifest.permission.ACCESS_WIFI_STATE in permissions)
+
+        val receivers = pkgInfo.receivers.orEmpty().map { it.name }.toSet()
+        assertTrue("dev.hermes.android.notifications.ReminderAlarmReceiver" in receivers)
+
+        val servicesByName = pkgInfo.services.orEmpty().associateBy { it.name }
+        val fgs = servicesByName["androidx.work.impl.foreground.SystemForegroundService"]
+        assertTrue("SystemForegroundService must be registered", fgs != null)
+        assertTrue(
+            "SystemForegroundService must include dataSync foregroundServiceType",
+            ((fgs?.foregroundServiceType ?: 0) and ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) != 0,
+        )
+
+        val mainActivityName = dev.hermes.android.MainActivity::class.java.name
+        val sendMatches = pm.queryIntentActivities(
+            Intent(Intent.ACTION_SEND).apply { type = "text/plain" },
+            PackageManager.MATCH_DEFAULT_ONLY,
+        )
+        assertTrue(sendMatches.any { it.activityInfo.name == mainActivityName })
+
+        val sendMultiMatches = pm.queryIntentActivities(
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply { type = "image/*" },
+            PackageManager.MATCH_DEFAULT_ONLY,
+        )
+        assertTrue(sendMultiMatches.any { it.activityInfo.name == mainActivityName })
+
+        val processTextMatches = pm.queryIntentActivities(
+            Intent(Intent.ACTION_PROCESS_TEXT).apply { type = "text/plain" },
+            PackageManager.MATCH_DEFAULT_ONLY,
+        )
+        assertTrue(processTextMatches.any { it.activityInfo.name == mainActivityName })
+
+        val hermesUriMatches = pm.queryIntentActivities(
+            Intent(Intent.ACTION_VIEW, Uri.parse("hermes://connect?url=https://hermes.example")),
+            PackageManager.MATCH_DEFAULT_ONLY,
+        )
+        assertTrue(hermesUriMatches.any { it.activityInfo.name == mainActivityName })
+    }
+
+    @Test
     fun `DeepLinkTarget Chat resolves raw sessionId to matching cached session`(): Unit = runBlocking {
         val prefs = createTempPreferencesStore()
         prefs.saveServerConnection("https://hermes.example:9120", AuthMode.SESSION_TOKEN)
@@ -355,6 +425,243 @@ class StartupNavigationAndDemoRemovalTest {
         assertTrue(consumed)
         composeRule.onNodeWithTag("chat_composer_input").assertExists()
         composeRule.onNodeWithText("Check git status").assertExists()
+    }
+
+    @Test
+    fun `ACTION_SEND and ACTION_SEND_MULTIPLE stage text and attachments in HermesApp composer without auto-sending`(): Unit = runBlocking {
+        val server = FakeNavGatewayServer().also { serversToClose += it }
+        val prefs = createTempPreferencesStore()
+        prefs.saveServerConnection(server.baseUrl, AuthMode.SESSION_TOKEN)
+        prefs.saveLastUpdateCheckAt(System.currentTimeMillis())
+
+        val vault = InMemoryTokenVault()
+        vault.saveAuthSession(
+            AuthSession(
+                serverUrl = server.baseUrl,
+                mode = AuthMode.SESSION_TOKEN,
+                accessToken = "tok-share-ui",
+            ),
+        )
+        localCache.replaceCatalog(
+            agents = TestFixtures.sampleAgents,
+            groups = TestFixtures.sampleGroups,
+            projects = TestFixtures.sampleProjects,
+        )
+
+        val sharedFile1 = File(tempFolder.root, "notes.txt").apply { writeText("hello notes") }
+        val sharedFile2 = File(tempFolder.root, "log.txt").apply { writeText("stack trace") }
+        val shareMultipleIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Please review these logs")
+            putParcelableArrayListExtra(
+                Intent.EXTRA_STREAM,
+                arrayListOf(Uri.fromFile(sharedFile1), Uri.fromFile(sharedFile2)),
+            )
+        }
+        val target = dev.hermes.android.MainActivity.extractDeepLink(shareMultipleIntent)
+        assertNotNull(target)
+
+        val repo = createTestRepository(prefs = prefs, tokenVault = vault)
+        var consumed = false
+
+        composeRule.setContent {
+            HermesApp(
+                repository = repo,
+                deepLinkTarget = target,
+                onConsumeDeepLink = { consumed = true },
+            )
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            repo.state.value.isHydrated &&
+                consumed &&
+                composeRule.onAllNodesWithTag("share_recipient_picker_sheet").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Pick Doomie as the destination conversation
+        composeRule.onNodeWithTag("share_recipient_agent:doomie").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("chat_composer_input").fetchSemanticsNodes().isNotEmpty() &&
+                repo.state.value.sessions["agent:doomie"]?.stagedAttachments?.size == 2
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Please review these logs",
+            repo.state.value.settings.sessionDrafts["agent:doomie"],
+        )
+        assertEquals(
+            listOf("notes.txt", "log.txt"),
+            repo.state.value.sessions["agent:doomie"]?.stagedAttachments?.map { it.name },
+        )
+        composeRule.onNodeWithText("Please review these logs", substring = true).assertExists()
+        composeRule.onNodeWithText("notes.txt").assertExists()
+        composeRule.onNodeWithText("log.txt").assertExists()
+
+        // Critical invariant: Share-to-Doomie NEVER auto-sends
+        assertFalse(
+            "Share-to-Doomie must NEVER auto-submit prompt.submit or groups.send",
+            server.recordedRpcMethods.any { it == "prompt.submit" || it == "groups.send" },
+        )
+        val agentMessages = repo.state.value.sessions["agent:doomie"]?.messages.orEmpty()
+        assertFalse(
+            "No user message should be sent automatically after sharing",
+            agentMessages.any { it.text.contains("Please review these logs") },
+        )
+    }
+
+    @Test
+    fun `ACTION_PROCESS_TEXT Ask Doomie stages selected text in HermesApp composer without auto-sending`(): Unit = runBlocking {
+        val server = FakeNavGatewayServer().also { serversToClose += it }
+        val prefs = createTempPreferencesStore()
+        prefs.saveServerConnection(server.baseUrl, AuthMode.SESSION_TOKEN)
+        prefs.saveLastUpdateCheckAt(System.currentTimeMillis())
+
+        val vault = InMemoryTokenVault()
+        vault.saveAuthSession(
+            AuthSession(
+                serverUrl = server.baseUrl,
+                mode = AuthMode.SESSION_TOKEN,
+                accessToken = "tok-process-text",
+            ),
+        )
+        localCache.replaceCatalog(
+            agents = TestFixtures.sampleAgents,
+            groups = TestFixtures.sampleGroups,
+            projects = TestFixtures.sampleProjects,
+        )
+
+        val processTextIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_PROCESS_TEXT, "NullPointerException at Foo.kt:42")
+        }
+        val target = dev.hermes.android.MainActivity.extractDeepLink(processTextIntent)
+        assertNotNull(target)
+
+        val repo = createTestRepository(prefs = prefs, tokenVault = vault)
+        var consumed = false
+
+        composeRule.setContent {
+            HermesApp(
+                repository = repo,
+                deepLinkTarget = target,
+                onConsumeDeepLink = { consumed = true },
+            )
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            repo.state.value.isHydrated &&
+                consumed &&
+                composeRule.onAllNodesWithTag("share_recipient_picker_sheet").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("share_recipient_agent:coder").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("chat_composer_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "NullPointerException at Foo.kt:42",
+            repo.state.value.settings.sessionDrafts["agent:coder"],
+        )
+        composeRule.onNodeWithText("NullPointerException at Foo.kt:42", substring = true).assertExists()
+        assertFalse(
+            "ACTION_PROCESS_TEXT must NEVER auto-submit prompt.submit or groups.send",
+            server.recordedRpcMethods.any { it == "prompt.submit" || it == "groups.send" },
+        )
+    }
+
+    @Test
+    fun `ACTION_SEND while already on target ChatScreen with existing draft merges shared text without overwriting or auto-sending`(): Unit = runBlocking {
+        val server = FakeNavGatewayServer().also { serversToClose += it }
+        val prefs = createTempPreferencesStore()
+        prefs.saveServerConnection(server.baseUrl, AuthMode.SESSION_TOKEN)
+        prefs.saveLastUpdateCheckAt(System.currentTimeMillis())
+
+        val vault = InMemoryTokenVault()
+        vault.saveAuthSession(
+            AuthSession(
+                serverUrl = server.baseUrl,
+                mode = AuthMode.SESSION_TOKEN,
+                accessToken = "tok-share-merge",
+            ),
+        )
+        localCache.replaceCatalog(
+            agents = TestFixtures.sampleAgents,
+            groups = TestFixtures.sampleGroups,
+            projects = TestFixtures.sampleProjects,
+        )
+
+        val repo = createTestRepository(prefs = prefs, tokenVault = vault)
+        val deepLinkState = mutableStateOf<DeepLinkTarget?>(DeepLinkTarget.Chat(agentId = "doomie", sessionKey = null))
+
+        composeRule.setContent {
+            HermesApp(
+                repository = repo,
+                deepLinkTarget = deepLinkState.value,
+                onConsumeDeepLink = { deepLinkState.value = null },
+            )
+        }
+
+        // Wait until ChatScreen for Doomie is open
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            repo.state.value.isHydrated &&
+                deepLinkState.value == null &&
+                composeRule.onAllNodesWithTag("chat_composer_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Type an existing draft into the composer and wait for debounced persistence
+        composeRule.onNodeWithTag("chat_composer_input").performTextInput("my note")
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            repo.state.value.settings.sessionDrafts["agent:doomie"] == "my note"
+        }
+
+        // Dispatch inbound ACTION_SEND while already on the target ChatScreen
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "https://example.com")
+        }
+        val shareTarget = dev.hermes.android.MainActivity.extractDeepLink(shareIntent)
+        assertNotNull(shareTarget)
+        composeRule.runOnUiThread {
+            deepLinkState.value = shareTarget
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            deepLinkState.value == null &&
+                composeRule.onAllNodesWithTag("share_recipient_picker_sheet").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("share_recipient_agent:doomie").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            val draft = repo.state.value.settings.sessionDrafts["agent:doomie"].orEmpty()
+            draft.contains("my note") && draft.contains("https://example.com")
+        }
+        composeRule.waitForIdle()
+
+        val mergedDraft = repo.state.value.settings.sessionDrafts["agent:doomie"].orEmpty()
+        assertTrue("Existing draft 'my note' must be preserved, was: $mergedDraft", mergedDraft.contains("my note"))
+        assertTrue("Shared text 'https://example.com' must be merged, was: $mergedDraft", mergedDraft.contains("https://example.com"))
+        composeRule.onNodeWithText("my note", substring = true).assertExists()
+        composeRule.onNodeWithText("https://example.com", substring = true).assertExists()
+
+        assertFalse(
+            "ACTION_SEND while on ChatScreen must NEVER auto-submit prompt.submit or groups.send",
+            server.recordedRpcMethods.any { it == "prompt.submit" || it == "groups.send" },
+        )
+        val agentMessages = repo.state.value.sessions["agent:doomie"]?.messages.orEmpty()
+        assertFalse(
+            "No user message should be sent automatically when merging share into existing draft",
+            agentMessages.any { it.text.contains("https://example.com") || it.text.contains("my note") },
+        )
     }
 
     @Test
@@ -519,6 +826,7 @@ private class FakeNavGatewayServer {
 
     val port: Int = serverSocket.localPort
     val baseUrl: String = "http://127.0.0.1:$port"
+    val recordedRpcMethods = CopyOnWriteArrayList<String>()
 
     init {
         executor.submit {
@@ -654,6 +962,7 @@ private class FakeNavGatewayServer {
     private fun handleIncomingWsText(out: OutputStream, text: String) {
         val obj = runCatching { HermesJson.decodeFromString<JsonObject>(text) }.getOrNull() ?: return
         val method = (obj["method"] as? JsonPrimitive)?.contentOrNull ?: return
+        recordedRpcMethods.add(method)
         val idNum = (obj["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return
         val result: JsonElement = when (method) {
             "profiles.list" -> buildJsonObject {

@@ -21,7 +21,12 @@ import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.AuthSession
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.GroupPendingRetryAction
+import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.OutboxStatus
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SensitivePromptKind
 import dev.hermes.android.core.protocol.DeviceRegistrationResponse
@@ -31,6 +36,9 @@ import dev.hermes.android.core.protocol.HermesJson
 import dev.hermes.android.core.protocol.PendingDeviceRequestDto
 import dev.hermes.android.core.protocol.TranscribeBatchResponse
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
+import dev.hermes.android.core.updater.ReleaseInfo
+import dev.hermes.android.core.updater.UpdateDownloadState
+import dev.hermes.android.R
 import dev.hermes.android.notifications.NotificationHandler
 import dev.hermes.android.security.ConnectorKeyBundle
 import dev.hermes.android.security.InMemoryTokenVault
@@ -40,6 +48,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
@@ -117,7 +126,11 @@ class HermesRepositoryTest {
         val vault = InMemoryTokenVault()
         val repo = createRepository(prefs = prefs, tokenVault = vault)
 
-        awaitUntil { repo.state.value.isHydrated }
+        awaitUntil {
+            val s = repo.state.value
+            s.isHydrated &&
+                (s.connectionState is ConnectionState.Error || s.connectionState is ConnectionState.Disconnected)
+        }
         // Allow init coroutine to settle
         delay(50)
 
@@ -166,7 +179,11 @@ class HermesRepositoryTest {
             nowMillis = { 1_765_500_001_000L },
         )
 
-        awaitUntil { repo.state.value.isHydrated }
+        awaitUntil {
+            val s = repo.state.value
+            s.isHydrated &&
+                (s.connectionState is ConnectionState.Error || s.connectionState is ConnectionState.Disconnected)
+        }
 
         val state = repo.state.value
         assertTrue(state.isHydrated)
@@ -1082,6 +1099,1059 @@ class HermesRepositoryTest {
         assertEquals("Respuesta en Telegram", repo.state.value.sessions[libKey]!!.messages.last().text)
     }
 
+    @Test
+    fun `continueGroup and retryGroup resolve required params and block empty RPCs with human toast`() = runBlocking {
+        val server = startFakeGatewayServer()
+        server.customRpcHandler = { method, params ->
+            when (method) {
+                "groups.list" -> buildJsonObject {
+                    put(
+                        "rooms",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("room_id", "room-turn")
+                                    put("name", "Turn Room")
+                                    put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                                },
+                                buildJsonObject {
+                                    put("room_id", "room-empty")
+                                    put("name", "Empty Room")
+                                    put("members", JsonArray(listOf(JsonPrimitive("doomie"))))
+                                },
+                            ),
+                        ),
+                    )
+                }
+                "groups.state" -> {
+                    val roomId = (params?.get("room_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (roomId == "room-turn") {
+                        buildJsonObject {
+                            put("room_id", "room-turn")
+                            put("name", "Turn Room")
+                            put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                            put(
+                                "driver_status",
+                                buildJsonObject {
+                                    put("working", false)
+                                    put("blocked", false)
+                                    put("last_error", "Coder timed out")
+                                    put(
+                                        "pending_actions",
+                                        JsonArray(
+                                            listOf(
+                                                buildJsonObject {
+                                                    put("kind", "retry")
+                                                    put("member_id", "coder")
+                                                    put("task_id", "prepare:task-9")
+                                                    put("execution_generation", 2)
+                                                },
+                                            ),
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    } else {
+                        buildJsonObject {
+                            put("room_id", roomId)
+                            put("name", "Empty Room")
+                            put(
+                                "driver_status",
+                                buildJsonObject {
+                                    put("working", false)
+                                },
+                            )
+                            put("members", JsonArray(listOf(JsonPrimitive("doomie"))))
+                        }
+                    }
+                }
+                "groups.log" -> {
+                    val roomId = (params?.get("room_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (roomId == "room-turn") {
+                        buildJsonObject {
+                            put(
+                                "events",
+                                JsonArray(
+                                    listOf(
+                                        buildJsonObject {
+                                            put("seq", 10)
+                                            put("event_id", "evt-user-1")
+                                            put("kind", "message.user")
+                                            put("actor", "human")
+                                            put("text", "Debate this")
+                                        },
+                                        buildJsonObject {
+                                            put("seq", 11)
+                                            put("event_id", "evt-act-11")
+                                            put("kind", "room.activity")
+                                            put("actor", "system")
+                                            put(
+                                                "payload",
+                                                buildJsonObject {
+                                                    put("status", "bounded")
+                                                    put("discussion_event_id", "evt-bound-42")
+                                                },
+                                            )
+                                        },
+                                    ),
+                                ),
+                            )
+                        }
+                    } else {
+                        buildJsonObject { put("events", JsonArray(emptyList())) }
+                    }
+                }
+                else -> null
+            }
+        }
+
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-group-turn")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.groups.size == 2
+        }
+
+        repo.openGroupSession("room-turn")
+        awaitUntil {
+            val session = repo.state.value.sessions["group:room-turn"]
+            session?.pausedDiscussionEventId == "evt-bound-42" &&
+                session.pendingGroupRetries.isNotEmpty()
+        }
+
+        val turnSession = repo.state.value.sessions["group:room-turn"]!!
+        val turnGroup = repo.state.value.groups.first { it.id == "room-turn" }
+        assertEquals("evt-bound-42", turnSession.pausedDiscussionEventId)
+        assertEquals("evt-bound-42", turnGroup.pausedDiscussionEventId)
+        assertEquals("Coder timed out", turnSession.groupLastError)
+        assertEquals("coder", turnSession.pendingGroupRetries.first().memberId)
+        assertEquals("prepare:task-9", turnSession.pendingGroupRetries.first().taskId)
+        assertEquals(2L, turnSession.pendingGroupRetries.first().executionGeneration)
+
+        repo.continueGroup("room-turn")
+        awaitUntil {
+            server.outboundWsJson.any {
+                (it["method"] as? JsonPrimitive)?.contentOrNull == "groups.continue"
+            }
+        }
+        val contParams = server.outboundWsJson.last {
+            (it["method"] as? JsonPrimitive)?.contentOrNull == "groups.continue"
+        }["params"]!!.jsonObject
+        assertEquals("room-turn", (contParams["room_id"] as JsonPrimitive).content)
+        assertEquals("evt-bound-42", (contParams["discussion_event_id"] as JsonPrimitive).content)
+
+        repo.retryGroup("room-turn")
+        awaitUntil {
+            server.outboundWsJson.any {
+                (it["method"] as? JsonPrimitive)?.contentOrNull == "groups.retry"
+            }
+        }
+        val retryParams = server.outboundWsJson.last {
+            (it["method"] as? JsonPrimitive)?.contentOrNull == "groups.retry"
+        }["params"]!!.jsonObject
+        assertEquals("room-turn", (retryParams["room_id"] as JsonPrimitive).content)
+        assertEquals("coder", (retryParams["member_id"] as JsonPrimitive).content)
+        assertEquals("prepare:task-9", (retryParams["task_id"] as JsonPrimitive).content)
+        assertEquals("2", retryParams["execution_generation"]!!.jsonPrimitive.content)
+
+        // Empty room without paused discussion or pending retry must NOT fire invalid RPCs
+        repo.clearToast()
+        repo.continueGroup("room-empty")
+        awaitUntil { repo.state.value.toastMessage == context.getString(R.string.group_no_paused_discussion) }
+        repo.clearToast()
+        repo.retryGroup("room-empty")
+        awaitUntil { repo.state.value.toastMessage == context.getString(R.string.group_nothing_pending_retry) }
+
+        assertFalse(
+            server.outboundWsJson.any { req ->
+                val method = (req["method"] as? JsonPrimitive)?.contentOrNull
+                val rid = (req["params"]?.jsonObject?.get("room_id") as? JsonPrimitive)?.contentOrNull
+                (method == "groups.continue" || method == "groups.retry") && rid == "room-empty"
+            },
+        )
+    }
+
+    @Test
+    fun `updateGroupMembers updateAgentProfile and empty GroupsChanged reactively update groups and open sessions`() = runBlocking {
+        val server = startFakeGatewayServer()
+        var currentRoomName = "Sync Squad"
+        var currentMembers = listOf("doomie")
+        var currentCoderName = "Coder"
+        var currentCoderAccent = "#FFA78BFA"
+        var currentCoderShape = "orb"
+
+        server.customRpcHandler = { method, _ ->
+            when (method) {
+                "profiles.list" -> buildJsonObject {
+                    put(
+                        "profiles",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("name", "doomie")
+                                    put("display_name", "Doomie")
+                                    put("accent_hex", "#FF60A5FA")
+                                },
+                                buildJsonObject {
+                                    put("name", "coder")
+                                    put("display_name", currentCoderName)
+                                    put(
+                                        "ui_meta",
+                                        buildJsonObject {
+                                            put(
+                                                "hermes-bots",
+                                                buildJsonObject {
+                                                    put("title", currentCoderName)
+                                                    put("accent", currentCoderAccent)
+                                                    put("buddyShape", currentCoderShape)
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                            ),
+                        ),
+                    )
+                }
+                "groups.list" -> buildJsonObject {
+                    put(
+                        "rooms",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("room_id", "room-sync")
+                                    put("name", currentRoomName)
+                                    put("members", JsonArray(currentMembers.map { JsonPrimitive(it) }))
+                                },
+                            ),
+                        ),
+                    )
+                }
+                "groups.state" -> buildJsonObject {
+                    put("room_id", "room-sync")
+                    put("name", currentRoomName)
+                    put("driver_status", "idle")
+                    put("members", JsonArray(currentMembers.map { JsonPrimitive(it) }))
+                }
+                "groups.log" -> buildJsonObject {
+                    put("events", JsonArray(emptyList()))
+                }
+                else -> null
+            }
+        }
+
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-reactive")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.groups.any { it.id == "room-sync" }
+        }
+
+        repo.openGroupSession("room-sync")
+        awaitUntil { repo.state.value.sessions.containsKey("group:room-sync") }
+
+        currentMembers = listOf("doomie", "coder")
+        repo.updateGroupMembers("room-sync", listOf("doomie", "coder"))
+        awaitUntil {
+            val g = repo.state.value.groups.firstOrNull { it.id == "room-sync" }
+            val s = repo.state.value.sessions["group:room-sync"]
+            g?.memberIds == listOf("doomie", "coder") &&
+                s?.groupMembers?.map { it.agentId } == listOf("doomie", "coder")
+        }
+
+        val beforeSaveCount = repo.state.value.profileSaveCounter
+        currentCoderName = "Code Wizard"
+        currentCoderAccent = "#FF22C55E"
+        currentCoderShape = "cat"
+        repo.updateAgentProfile(
+            profileId = "coder",
+            displayName = "Code Wizard",
+            accentHex = 0xFF22C55EL,
+            description = "Fast",
+            buddyShape = BuddyShape.CAT,
+        )
+        awaitUntil {
+            repo.state.value.profileSaveCounter > beforeSaveCount &&
+                !repo.state.value.isSavingProfile
+        }
+
+        val updatedAgent = repo.state.value.agents.first { it.id == "coder" }
+        assertEquals("Code Wizard", updatedAgent.displayName)
+        assertEquals(0xFF22C55EL, updatedAgent.accentHex)
+        assertEquals(BuddyShape.CAT, updatedAgent.buddyShape)
+
+        val groupStatus = repo.state.value.groups.first { it.id == "room-sync" }
+            .memberStatuses.first { it.agentId == "coder" }
+        assertEquals("Code Wizard", groupStatus.displayName)
+        assertEquals(0xFF22C55EL, groupStatus.accentHex)
+        assertEquals(BuddyShape.CAT, groupStatus.buddyShape)
+
+        val sessionStatus = repo.state.value.sessions["group:room-sync"]!!
+            .groupMembers.first { it.agentId == "coder" }
+        assertEquals("Code Wizard", sessionStatus.displayName)
+        assertEquals(0xFF22C55EL, sessionStatus.accentHex)
+        assertEquals(BuddyShape.CAT, sessionStatus.buddyShape)
+
+        // groups.changed with empty room_ids must refresh open group sessions
+        currentRoomName = "Refreshed Squad"
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"groups.changed","params":{"room_ids":[]}}""",
+        )
+        awaitUntil {
+            repo.state.value.sessions["group:room-sync"]?.title == "Refreshed Squad"
+        }
+    }
+
+    @Test
+    fun `persistent Room outbox survives reload retries edits cancels and emits no fake agent error bubble`() = runBlocking {
+        val prefs = createTempPreferencesStore()
+        val vault = InMemoryTokenVault()
+        val repo1 = createRepository(prefs = prefs, tokenVault = vault)
+        awaitUntil { repo1.state.value.isHydrated }
+
+        repo1.openAgentSession("doomie")
+        val sessionKey = "agent:doomie"
+        repo1.stageFileAttachment(
+            sessionKey = sessionKey,
+            name = "notes.txt",
+            mimeType = "text/plain",
+            bytes = "hello attachment".toByteArray(),
+        )
+
+        // Send while disconnected -> stays PENDING in Room outbox with NO fake agent bubble
+        repo1.sendMessage(sessionKey, "Queue me offline")
+        awaitUntil {
+            val s = repo1.state.value.sessions[sessionKey]
+            s != null && s.messages.any { it.text == "Queue me offline" && it.outboxStatus == OutboxStatus.PENDING }
+        }
+        val queuedSession = repo1.state.value.sessions[sessionKey]!!
+        assertFalse(queuedSession.messages.any { it.author == MessageAuthor.AGENT })
+        val pendingOutbox = localCache.loadPendingOutbox()
+        assertEquals(1, pendingOutbox.size)
+        val persistedAtt = pendingOutbox.first().attachments.firstOrNull()
+        assertEquals("notes.txt", persistedAtt?.name)
+        assertNotNull(persistedAtt?.localFilePath)
+        assertTrue(File(persistedAtt!!.localFilePath!!).exists())
+        repo1.close()
+
+        // New repository instance reloads PENDING outbox and flushes upon connecting
+        val server = startFakeGatewayServer()
+        val repo2 = createRepository(prefs = prefs, tokenVault = vault)
+        awaitUntil {
+            repo2.state.value.isHydrated &&
+                repo2.state.value.sessions[sessionKey]?.messages?.any {
+                    it.text == "Queue me offline" && it.outboxStatus == OutboxStatus.PENDING
+                } == true
+        }
+        repo2.connectWithToken(server.baseUrl, "tok-outbox")
+        awaitUntil {
+            server.outboundWsJson.any {
+                (it["method"] as? JsonPrimitive)?.contentOrNull == "prompt.submit"
+            } &&
+                repo2.state.value.sessions[sessionKey]?.messages?.any {
+                    it.text == "Queue me offline" && it.outboxStatus == null && !it.isPendingSend
+                } == true
+        }
+        assertTrue(localCache.loadPendingOutbox().isEmpty())
+
+        // Permanent RPC failure marks FAILED without fake agent error bubble; retry/edit/cancel work cleanly
+        server.customRpcErrorHandler = { method, _ ->
+            if (method == "prompt.submit") -32602 to "invalid params" else null
+        }
+        repo2.sendMessage(sessionKey, "Bad send")
+        awaitUntil {
+            repo2.state.value.sessions[sessionKey]?.messages?.any {
+                it.text == "Bad send" && it.outboxStatus == OutboxStatus.FAILED && it.outboxError != null
+            } == true
+        }
+        val failedMsg = repo2.state.value.sessions[sessionKey]!!.messages.first { it.text == "Bad send" }
+        assertFalse(
+            repo2.state.value.sessions[sessionKey]!!.messages.any {
+                it.author == MessageAuthor.AGENT && it.text.startsWith("Connection error")
+            },
+        )
+
+        // Retry succeeds once error handler is cleared
+        server.customRpcErrorHandler = null
+        repo2.retryOutboxMessage(sessionKey, failedMsg.id)
+        awaitUntil {
+            repo2.state.value.sessions[sessionKey]?.messages?.firstOrNull { it.id == failedMsg.id }?.outboxStatus == null
+        }
+
+        // Fail again and test edit + cancel
+        server.customRpcErrorHandler = { method, _ ->
+            if (method == "prompt.submit") -32602 to "invalid params" else null
+        }
+        repo2.sendMessage(sessionKey, "Edit me later")
+        awaitUntil {
+            repo2.state.value.sessions[sessionKey]?.messages?.any {
+                it.text == "Edit me later" && it.outboxStatus == OutboxStatus.FAILED
+            } == true
+        }
+        val editId = repo2.state.value.sessions[sessionKey]!!.messages.first { it.text == "Edit me later" }.id
+        val restored = repo2.editFailedOutboxMessage(sessionKey, editId)
+        assertEquals("Edit me later", restored)
+        assertEquals("Edit me later", repo2.state.value.settings.sessionDrafts[sessionKey])
+        assertFalse(repo2.state.value.sessions[sessionKey]!!.messages.any { it.id == editId })
+
+        repo2.sendMessage(sessionKey, "Cancel me")
+        awaitUntil {
+            repo2.state.value.sessions[sessionKey]?.messages?.any {
+                it.text == "Cancel me" && it.outboxStatus == OutboxStatus.FAILED
+            } == true
+        }
+        val cancelId = repo2.state.value.sessions[sessionKey]!!.messages.first { it.text == "Cancel me" }.id
+        repo2.cancelOutboxMessage(sessionKey, cancelId)
+        awaitUntil {
+            repo2.state.value.sessions[sessionKey]?.messages?.none { it.id == cancelId } == true &&
+                localCache.loadPendingOutbox().none { it.messageId == cancelId }
+        }
+    }
+
+    @Test
+    fun `stageSharedContent populates draft and attachments without auto-sending`() = runBlocking {
+        val server = startFakeGatewayServer()
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-share")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.agents.isNotEmpty()
+        }
+
+        val sessionKey = "agent:doomie"
+        repo.openAgentSession("doomie")
+        val sharedAttachment = ChatAttachment(
+            id = "att-shared-1",
+            name = "snippet.kt",
+            mimeType = "text/plain",
+            sizeBytes = 12L,
+            isImage = false,
+            localFilePath = File(tempFolder.root, "snippet.kt").apply { writeText("fun hi() {}") }.absolutePath,
+        )
+
+        repo.stageSharedContent(
+            sessionKey = sessionKey,
+            sharedText = "Shared snippet",
+            sharedAttachments = listOf(sharedAttachment),
+        )
+        awaitUntil {
+            repo.state.value.settings.sessionDrafts[sessionKey] == "Shared snippet" &&
+                repo.state.value.sessions[sessionKey]?.stagedAttachments?.size == 1
+        }
+        delay(120)
+
+        assertEquals("Shared snippet", repo.state.value.settings.sessionDrafts[sessionKey])
+        assertEquals("snippet.kt", repo.state.value.sessions[sessionKey]?.stagedAttachments?.first()?.name)
+        assertFalse(
+            server.outboundWsJson.any {
+                val m = (it["method"] as? JsonPrimitive)?.contentOrNull
+                m == "prompt.submit" || m == "groups.send"
+            },
+        )
+    }
+
+    @Test
+    fun `gateway ToolComplete media MessageComplete usage and resumed attachments map cleanly`() = runBlocking {
+        val server = startFakeGatewayServer()
+        server.sessionResumePayload = """
+            {
+              "session_id": "sess-media-1",
+              "last_seq": 4,
+              "messages": [
+                {
+                  "id": "m-user-att",
+                  "role": "user",
+                  "text": "Check this screenshot",
+                  "seq": 2,
+                  "attachments": [
+                    {
+                      "id": "att-1",
+                      "name": "screen.png",
+                      "mime_type": "image/png",
+                      "size_bytes": 1024,
+                      "is_image": true,
+                      "preview_uri": "https://127.0.0.1/screen.png"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        server.customRpcHandler = { method, _ ->
+            when (method) {
+                "profiles.list" -> buildJsonObject {
+                    put(
+                        "profiles",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("name", "doomie")
+                                    put("display_name", "Doomie")
+                                    put(
+                                        "canonical_session",
+                                        buildJsonObject {
+                                            put("id", "sess-media-1")
+                                            put("title", "Bot Chat")
+                                            put("preview", "Check this screenshot")
+                                        },
+                                    )
+                                },
+                            ),
+                        ),
+                    )
+                }
+                else -> null
+            }
+        }
+
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-media")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.agents.isNotEmpty()
+        }
+
+        repo.openAgentSession("doomie")
+        awaitUntil {
+            val s = repo.state.value.sessions["agent:doomie"]
+            s != null && s.id == "sess-media-1" && s.messages.any { it.attachments.isNotEmpty() }
+        }
+        assertEquals("screen.png", repo.state.value.sessions["agent:doomie"]!!.messages.first().attachments.first().name)
+
+        server.sendWsText(
+            """
+            {"jsonrpc":"2.0","method":"tool.start","params":{"session_id":"sess-media-1","tool_id":"t-1","name":"patch_file","preview":"App.kt","seq":5}}
+            """.trimIndent(),
+        )
+        server.sendWsText(
+            """
+            {"jsonrpc":"2.0","method":"tool.complete","params":{"session_id":"sess-media-1","tool_id":"t-1","summary":"Patched App.kt","duration_seconds":1.4,"inline_diff":"+val x = 1","image_path":"/tmp/diff.png","seq":6}}
+            """.trimIndent(),
+        )
+        server.sendWsText(
+            """
+            {"jsonrpc":"2.0","method":"message.complete","params":{"session_id":"sess-media-1","text":"Updated App.kt","reasoning":"Checked AST first","usage":{"input_tokens":120,"output_tokens":45,"total_tokens":165,"cost_usd":0.0042},"seq":7}}
+            """.trimIndent(),
+        )
+
+        awaitUntil {
+            val msgs = repo.state.value.sessions["agent:doomie"]?.messages.orEmpty()
+            msgs.any { it.text == "Updated App.kt" && !it.isStreaming && it.usage != null }
+        }
+
+        val session = repo.state.value.sessions["agent:doomie"]!!
+        val finalMsg = session.messages.last { it.text == "Updated App.kt" }
+        assertEquals("", session.activeThinkingText)
+        assertEquals("Checked AST first", finalMsg.thinkingText)
+        assertEquals(120, finalMsg.usage?.inputTokens)
+        assertEquals(45, finalMsg.usage?.outputTokens)
+        assertEquals(0.0042, finalMsg.usage?.costUsd ?: 0.0, 0.0001)
+        assertEquals(1, finalMsg.toolSteps.size)
+        assertEquals("+val x = 1", finalMsg.toolSteps.first().inlineDiff)
+        assertEquals("/tmp/diff.png", finalMsg.toolSteps.first().imagePath)
+    }
+
+    @Test
+    fun `updater emits VerifyingChecksum and cancelUpdateDownload resets state to Idle`() = runBlocking {
+        val apkBytes = "fake-apk-binary-payload-for-test".toByteArray(StandardCharsets.UTF_8)
+        val digestHex = MessageDigest.getInstance("SHA-256")
+            .digest(apkBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val slowDownloadStarted = CompletableDeferred<Unit>()
+        val allowSlowFinish = CompletableDeferred<Unit>()
+        val httpSocket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val httpExecutor = Executors.newCachedThreadPool()
+        httpExecutor.submit {
+            while (!httpSocket.isClosed) {
+                val sock = runCatching { httpSocket.accept() }.getOrNull() ?: break
+                httpExecutor.submit {
+                    sock.use { s ->
+                        val input = BufferedInputStream(s.getInputStream())
+                        val reqLine = buildString {
+                            val buf = ByteArrayOutputStream()
+                            while (true) {
+                                val b = input.read()
+                                if (b < 0 || b == '\n'.code) break
+                                if (b != '\r'.code) buf.write(b)
+                            }
+                            append(String(buf.toByteArray(), StandardCharsets.US_ASCII))
+                        }
+                        val path = reqLine.split(' ').getOrNull(1).orEmpty()
+                        while (true) {
+                            val lineBuf = ByteArrayOutputStream()
+                            while (true) {
+                                val b = input.read()
+                                if (b < 0 || b == '\n'.code) break
+                                if (b != '\r'.code) lineBuf.write(b)
+                            }
+                            if (lineBuf.size() == 0) break
+                        }
+                        val out = s.getOutputStream()
+                        when (path) {
+                            "/fast.apk" -> {
+                                val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${apkBytes.size}\r\nConnection: close\r\n\r\n"
+                                out.write(hdr.toByteArray(StandardCharsets.US_ASCII))
+                                out.write(apkBytes)
+                                out.flush()
+                            }
+                            "/slow.apk" -> {
+                                val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${apkBytes.size * 10}\r\nConnection: close\r\n\r\n"
+                                out.write(hdr.toByteArray(StandardCharsets.US_ASCII))
+                                out.write(apkBytes.copyOf(8))
+                                out.flush()
+                                slowDownloadStarted.complete(Unit)
+                                runBlocking { runCatching { withTimeout(5_000L) { allowSlowFinish.await() } } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val baseUrl = "http://127.0.0.1:${httpSocket.localPort}"
+            val repo = createRepository()
+            val observedStates = CopyOnWriteArrayList<UpdateDownloadState>()
+            val collectorJob = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined).launch {
+                repo.state.collect { observedStates += it.updateDownloadState }
+            }
+
+            try {
+                val fastRelease = ReleaseInfo(
+                    versionTag = "v9.9.9",
+                    title = "v9.9.9",
+                    changelogNotes = listOf("Fixes"),
+                    apkAssetName = "doomie-9.9.9.apk",
+                    apkDownloadUrl = "$baseUrl/fast.apk",
+                    apkSizeBytes = apkBytes.size.toLong(),
+                    checksumsUrl = null,
+                    expectedSha256FromApi = digestHex,
+                    releaseHtmlUrl = baseUrl,
+                    etag = null,
+                )
+                repo.downloadUpdate(fastRelease)
+                awaitUntil {
+                    repo.state.value.updateDownloadState is UpdateDownloadState.ReadyToInstall
+                }
+                assertTrue(observedStates.any { it is UpdateDownloadState.VerifyingChecksum })
+                val ready = repo.state.value.updateDownloadState as UpdateDownloadState.ReadyToInstall
+                assertEquals(digestHex, ready.verifiedSha256)
+
+                val slowRelease = fastRelease.copy(
+                    apkAssetName = "doomie-slow.apk",
+                    apkDownloadUrl = "$baseUrl/slow.apk",
+                    apkSizeBytes = (apkBytes.size * 10).toLong(),
+                )
+                repo.downloadUpdate(slowRelease)
+                withTimeout(5_000L) { slowDownloadStarted.await() }
+                awaitUntil { repo.state.value.updateDownloadState is UpdateDownloadState.Downloading }
+
+                repo.cancelUpdateDownload()
+                awaitUntil { repo.state.value.updateDownloadState is UpdateDownloadState.Idle }
+                assertEquals(UpdateDownloadState.Idle, repo.state.value.updateDownloadState)
+            } finally {
+                collectorJob.cancel()
+                allowSlowFinish.complete(Unit)
+            }
+        } finally {
+            runCatching { httpSocket.close() }
+            httpExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `ResolvePausedDiscussionClearsOnRoomStopRequestedAndMembersChanged`() = runBlocking {
+        val server = startFakeGatewayServer()
+        var currentEvents = listOf(
+            buildJsonObject {
+                put("seq", 1L)
+                put("event_id", "evt-user-1")
+                put("kind", "message.user")
+                put("actor", "human")
+                put("text", "Start")
+            },
+            buildJsonObject {
+                put("seq", 2L)
+                put("event_id", "evt-bound-act")
+                put("kind", "room.activity")
+                put("actor", "system")
+                put(
+                    "payload",
+                    buildJsonObject {
+                        put("status", "bounded")
+                        put("discussion_event_id", "evt-bound-100")
+                    },
+                )
+            },
+        )
+        server.customRpcHandler = { method, _ ->
+            when (method) {
+                "groups.list" -> buildJsonObject {
+                    put(
+                        "rooms",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("room_id", "room-clear")
+                                    put("name", "Clear Room")
+                                    put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                                },
+                            ),
+                        ),
+                    )
+                }
+                "groups.state" -> buildJsonObject {
+                    put("room_id", "room-clear")
+                    put("name", "Clear Room")
+                    put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                    put("driver_status", buildJsonObject { put("working", false) })
+                }
+                "groups.log" -> buildJsonObject { put("events", JsonArray(currentEvents)) }
+                else -> null
+            }
+        }
+
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-clear-paused")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.groups.any { it.id == "room-clear" }
+        }
+
+        repo.openGroupSession("room-clear")
+        awaitUntil {
+            repo.state.value.sessions["group:room-clear"]?.pausedDiscussionEventId == "evt-bound-100"
+        }
+
+        // room.stop_requested clears pausedDiscussionEventId
+        currentEvents = listOf(
+            buildJsonObject {
+                put("seq", 3L)
+                put("event_id", "evt-stop-3")
+                put("kind", "room.stop_requested")
+                put("actor", "human")
+            },
+        )
+        server.sendWsText("""{"jsonrpc":"2.0","method":"groups.changed","params":{"room_ids":["room-clear"]}}""")
+        awaitUntil {
+            repo.state.value.sessions["group:room-clear"]?.pausedDiscussionEventId == null &&
+                repo.state.value.groups.first { it.id == "room-clear" }.pausedDiscussionEventId == null
+        }
+
+        // Re-pause then clear via room.members_changed
+        currentEvents = listOf(
+            buildJsonObject {
+                put("seq", 4L)
+                put("event_id", "evt-bound-act-2")
+                put("kind", "room.activity")
+                put("actor", "system")
+                put(
+                    "payload",
+                    buildJsonObject {
+                        put("status", "bounded")
+                        put("discussion_event_id", "evt-bound-200")
+                    },
+                )
+            },
+        )
+        server.sendWsText("""{"jsonrpc":"2.0","method":"groups.changed","params":{"room_ids":["room-clear"]}}""")
+        awaitUntil {
+            repo.state.value.sessions["group:room-clear"]?.pausedDiscussionEventId == "evt-bound-200"
+        }
+
+        currentEvents = listOf(
+            buildJsonObject {
+                put("seq", 5L)
+                put("event_id", "evt-mem-5")
+                put("kind", "room.members_changed")
+                put("actor", "human")
+            },
+        )
+        server.sendWsText("""{"jsonrpc":"2.0","method":"groups.changed","params":{"room_ids":["room-clear"]}}""")
+        awaitUntil {
+            repo.state.value.sessions["group:room-clear"]?.pausedDiscussionEventId == null &&
+                repo.state.value.groups.first { it.id == "room-clear" }.pausedDiscussionEventId == null
+        }
+    }
+
+    @Test
+    fun `GroupsChangedPreservesAgentAccentsAndPausedState`() = runBlocking {
+        val server = startFakeGatewayServer()
+        val closedRoomLogEvents = listOf(
+            buildJsonObject {
+                put("seq", 2L)
+                put("event_id", "evt-closed-act")
+                put("kind", "room.activity")
+                put("actor", "system")
+                put(
+                    "payload",
+                    buildJsonObject {
+                        put("status", "bounded")
+                        put("discussion_event_id", "evt-closed-pause")
+                    },
+                )
+            },
+        )
+
+        val groupListCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        server.customRpcHandler = { method, _ ->
+            when (method) {
+                "profiles.list" -> buildJsonObject {
+                    put(
+                        "profiles",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("name", "doomie")
+                                    put("display_name", "Doomie")
+                                    put(
+                                        "ui_meta",
+                                        buildJsonObject {
+                                            put(
+                                                "hermes-bots",
+                                                buildJsonObject {
+                                                    put("title", "Doomie")
+                                                    put("accent", "#FF60A5FA")
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                                buildJsonObject {
+                                    put("name", "coder")
+                                    put("display_name", "Code Wizard")
+                                    put(
+                                        "ui_meta",
+                                        buildJsonObject {
+                                            put(
+                                                "hermes-bots",
+                                                buildJsonObject {
+                                                    put("title", "Code Wizard")
+                                                    put("accent", "#FF22C55E")
+                                                    put("buddyShape", "cat")
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                            ),
+                        ),
+                    )
+                }
+                "groups.list" -> {
+                    groupListCalls.incrementAndGet()
+                    buildJsonObject {
+                        put(
+                            "rooms",
+                            JsonArray(
+                                listOf(
+                                    buildJsonObject {
+                                        put("room_id", "room-closed")
+                                        put("name", "Closed Room")
+                                        put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                                    },
+                                ),
+                            ),
+                        )
+                    }
+                }
+                "groups.state" -> buildJsonObject {
+                    put("room_id", "room-closed")
+                    put("name", "Closed Room")
+                    put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                    put(
+                        "driver_status",
+                        buildJsonObject {
+                            put("working", false)
+                            put("last_error", "Previous timeout")
+                            put(
+                                "pending_actions",
+                                JsonArray(
+                                    listOf(
+                                        buildJsonObject {
+                                            put("kind", "retry")
+                                            put("member_id", "coder")
+                                            put("task_id", "task-closed-1")
+                                            put("execution_generation", 2)
+                                        },
+                                    ),
+                                ),
+                            )
+                        },
+                    )
+                }
+                "groups.log" -> buildJsonObject { put("events", JsonArray(closedRoomLogEvents)) }
+                else -> null
+            }
+        }
+
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-groups-preserve")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.groups.any { it.id == "room-closed" } &&
+                repo.state.value.agents.firstOrNull { it.id == "coder" }?.accentHex == 0xFF22C55EL
+        }
+
+        // Open once to populate pausedDiscussionEventId, pendingGroupRetries, groupLastError on group-closed,
+        // then create another repository or test directly with closed session by removing open session via GroupsChanged check:
+        repo.openGroupSession("room-closed")
+        awaitUntil {
+            repo.state.value.groups.first { it.id == "room-closed" }.pausedDiscussionEventId == "evt-closed-pause"
+        }
+
+        val seededGroup = repo.state.value.groups.first { it.id == "room-closed" }.copy(
+            unreadCount = 3,
+            pausedDiscussionEventId = "evt-closed-pause",
+            pendingGroupRetries = listOf(
+                GroupPendingRetryAction(
+                    memberId = "coder",
+                    taskId = "task-closed-1",
+                    executionGeneration = 2L,
+                ),
+            ),
+            groupLastError = "Previous timeout",
+        )
+        val seededAgents = repo.state.value.agents
+        repo.close()
+
+        // Clear cached sessions so room-closed is catalog-only (NOT an open session) in repoClosed
+        localCache.clearForServerSwitch()
+        localCache.replaceCatalog(
+            agents = seededAgents,
+            groups = listOf(seededGroup),
+            projects = emptyList(),
+        )
+
+        val prefs2 = createTempPreferencesStore()
+        val vault2 = InMemoryTokenVault()
+        val repoClosed = createRepository(prefs = prefs2, tokenVault = vault2)
+        awaitUntil {
+            repoClosed.state.value.isHydrated &&
+                repoClosed.state.value.groups.any { it.id == "room-closed" && it.pausedDiscussionEventId == "evt-closed-pause" }
+        }
+
+        repoClosed.connectWithToken(server.baseUrl, "tok-groups-preserve")
+        awaitUntil {
+            repoClosed.state.value.connectionState is ConnectionState.Connected &&
+                repoClosed.state.value.groups.any { it.id == "room-closed" }
+        }
+        // Emit groups.changed while room-closed is NOT an open session
+        assertFalse(repoClosed.state.value.sessions.containsKey("group:room-closed"))
+        val callsBeforeGroupsChanged = groupListCalls.get()
+        server.sendWsText("""{"jsonrpc":"2.0","method":"groups.changed","params":{"room_ids":["room-closed"]}}""")
+        awaitUntil { groupListCalls.get() > callsBeforeGroupsChanged }
+        delay(50)
+
+        val preserved = repoClosed.state.value.groups.first { it.id == "room-closed" }
+        assertEquals(3, preserved.unreadCount)
+        assertEquals("evt-closed-pause", preserved.pausedDiscussionEventId)
+        assertEquals("Previous timeout", preserved.groupLastError)
+        assertEquals(1, preserved.pendingGroupRetries.size)
+        val coderStatus = preserved.memberStatuses.first { it.agentId == "coder" }
+        assertEquals("Code Wizard", coderStatus.displayName)
+        assertEquals(0xFF22C55EL, coderStatus.accentHex)
+        assertEquals(BuddyShape.CAT, coderStatus.buddyShape)
+    }
+
+    @Test
+    fun `groups approve sends non-zero executionGeneration and taskId from pending_actions`() = runBlocking {
+        val server = startFakeGatewayServer()
+        server.customRpcHandler = { method, _ ->
+            when (method) {
+                "groups.list" -> buildJsonObject {
+                    put(
+                        "rooms",
+                        JsonArray(
+                            listOf(
+                                buildJsonObject {
+                                    put("room_id", "room-ap")
+                                    put("name", "Approval Room")
+                                    put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                                },
+                            ),
+                        ),
+                    )
+                }
+                "groups.state" -> buildJsonObject {
+                    put("room_id", "room-ap")
+                    put("name", "Approval Room")
+                    put("members", JsonArray(listOf(JsonPrimitive("doomie"), JsonPrimitive("coder"))))
+                    put(
+                        "driver_status",
+                        buildJsonObject {
+                            put("working", true)
+                            put("blocked", true)
+                            put(
+                                "pending_actions",
+                                JsonArray(
+                                    listOf(
+                                        buildJsonObject {
+                                            put("kind", "approval")
+                                            put("member_id", "coder")
+                                            put("task_id", "task-ap-77")
+                                            put("execution_generation", 3)
+                                            put("request_id", "apr-grp-1")
+                                            put("session_id", "sess-room-ap-coder")
+                                        },
+                                    ),
+                                ),
+                            )
+                        },
+                    )
+                }
+                "groups.log" -> buildJsonObject { put("events", JsonArray(emptyList())) }
+                else -> null
+            }
+        }
+
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-grp-approve")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.groups.any { it.id == "room-ap" }
+        }
+
+        repo.openGroupSession("room-ap")
+        awaitUntil { repo.state.value.sessions.containsKey("group:room-ap") }
+
+        server.sendWsText(
+            """
+            {
+              "jsonrpc":"2.0",
+              "id":"rpc-grp-ap",
+              "method":"approval",
+              "params":{
+                "request_id":"apr-grp-1",
+                "session_id":"room-ap",
+                "member_id":"coder",
+                "tool_name":"bash",
+                "command":"ls -la",
+                "risk":"medium"
+              }
+            }
+            """.trimIndent(),
+        )
+        awaitUntil { repo.state.value.sessions["group:room-ap"]?.pendingApproval != null }
+
+        repo.respondApproval("group:room-ap", ApprovalChoice.SESSION)
+        awaitUntil {
+            server.outboundWsJson.any { (it["method"] as? JsonPrimitive)?.contentOrNull == "groups.approve" }
+        }
+
+        val approveParams = server.outboundWsJson.last {
+            (it["method"] as? JsonPrimitive)?.contentOrNull == "groups.approve"
+        }["params"]!!.jsonObject
+        assertEquals("room-ap", (approveParams["room_id"] as JsonPrimitive).content)
+        assertEquals("coder", (approveParams["member_id"] as JsonPrimitive).content)
+        assertEquals("task-ap-77", (approveParams["task_id"] as JsonPrimitive).content)
+        assertEquals("3", approveParams["execution_generation"]!!.jsonPrimitive.content)
+        assertEquals("once", (approveParams["choice"] as JsonPrimitive).content)
+        assertEquals("apr-grp-1", (approveParams["request_id"] as JsonPrimitive).content)
+    }
+
     private fun createRepository(
         prefs: PreferencesStore = createTempPreferencesStore(),
         tokenVault: InMemoryTokenVault = InMemoryTokenVault(),
@@ -1168,6 +2238,9 @@ private class FakeGatewayServer {
     var customRpcHandler: ((method: String, params: JsonObject?) -> JsonElement?)? = null
 
     @Volatile
+    var customRpcErrorHandler: ((method: String, params: JsonObject?) -> Pair<Int, String>?)? = null
+
+    @Volatile
     var dynamicCanonicalPreview: String = ""
 
     @Volatile
@@ -1231,6 +2304,17 @@ private class FakeGatewayServer {
             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
             if (contentLength > 0) {
                 readExact(input, contentLength)
+            } else if (headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) {
+                while (true) {
+                    val sizeLine = readHttpLine(input).substringBefore(';').trim()
+                    val chunkSize = sizeLine.toIntOrNull(16) ?: break
+                    if (chunkSize == 0) {
+                        readHttpLine(input)
+                        break
+                    }
+                    readExact(input, chunkSize)
+                    readHttpLine(input)
+                }
             }
 
             if (headers["upgrade"].equals("websocket", ignoreCase = true)) {
@@ -1275,6 +2359,8 @@ private class FakeGatewayServer {
                 "/api/webapp/socket-ticket" -> """{"tickets":{"gateway":"tk-test-1"}}"""
                 "/api/plugins/hermes-mobile-app-connector/setup" ->
                     """{"protocol_version":2,"profiles":["default"],"plugin_version":"2.0.3"}"""
+                "/api/chat/file-upload" ->
+                    """{"ok":true,"path":"/tmp/staged/notes.txt","size":16}"""
                 else -> """{}"""
             }
             val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
@@ -1345,6 +2431,22 @@ private class FakeGatewayServer {
         val method = (obj["method"] as? JsonPrimitive)?.contentOrNull ?: return
         val idNum = (obj["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return
         val paramsObj = obj["params"] as? JsonObject
+        val customError = customRpcErrorHandler?.invoke(method, paramsObj)
+        if (customError != null) {
+            val errReply = buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("id", idNum)
+                put(
+                    "error",
+                    buildJsonObject {
+                        put("code", customError.first)
+                        put("message", customError.second)
+                    },
+                )
+            }.toString()
+            writeWsFrame(out, opcode = 0x1, payload = errReply.toByteArray(StandardCharsets.UTF_8))
+            return
+        }
         val customResult = customRpcHandler?.invoke(method, paramsObj)
         val result: JsonElement = customResult ?: when (method) {
             "profiles.list" -> buildJsonObject {
@@ -1371,6 +2473,10 @@ private class FakeGatewayServer {
             "session.resume" -> sessionResumePayload?.let {
                 HermesJson.decodeFromString<JsonObject>(it)
             } ?: buildJsonObject { put("ok", true) }
+            "session.create" -> buildJsonObject {
+                put("session_id", "sess-created-1")
+                put("stored_session_id", "sess-created-1")
+            }
             else -> buildJsonObject { put("ok", true) }
         }
 

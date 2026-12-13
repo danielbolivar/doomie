@@ -6,12 +6,17 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import kotlin.io.path.createTempDirectory
 
 class UpdaterTest {
@@ -297,5 +302,250 @@ class UpdaterTest {
             ),
             htmlNotes,
         )
+    }
+
+    @Test
+    fun `downloadAndVerify invokes onVerifying before checksum verification completes and cleans tmp on mismatch`() = runTest {
+        val apkBytes = "doomie-verified-payload".toByteArray()
+        val expectedSha = Sha256Verifier.sha256Hex(apkBytes)
+        val engine = MockEngine { req ->
+            when {
+                req.url.encodedPath.endsWith("/doomie-0.6.0-release.apk") -> respond(
+                    content = apkBytes,
+                    status = HttpStatusCode.OK,
+                )
+
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+        val tempDir = createTempDirectory("updater-verify-cb").toFile()
+        try {
+            val events = mutableListOf<String>()
+            val release = ReleaseInfo(
+                versionTag = "v0.6.0",
+                title = "Doomie 0.6.0",
+                changelogNotes = listOf("Update"),
+                apkAssetName = "doomie-0.6.0-release.apk",
+                apkDownloadUrl = "https://example.invalid/doomie-0.6.0-release.apk",
+                apkSizeBytes = apkBytes.size.toLong(),
+                checksumsUrl = null,
+                expectedSha256FromApi = expectedSha,
+                releaseHtmlUrl = "https://github.com/danielbolivar/doomie/releases/tag/v0.6.0",
+                etag = null,
+            )
+
+            var tmpExistedDuringOnVerifying = false
+            var targetExistedDuringOnVerifying = true
+            val result = updater.downloadAndVerify(
+                release = release,
+                updatesDir = tempDir,
+                onProgress = { pct -> events += "progress:$pct" },
+                onVerifying = {
+                    events += "verifying"
+                    tmpExistedDuringOnVerifying = File(tempDir, "doomie-0.6.0-release.apk.tmp").exists()
+                    targetExistedDuringOnVerifying = File(tempDir, "doomie-0.6.0-release.apk").exists()
+                },
+            )
+
+            assertTrue(result.isSuccess)
+            assertTrue(events.any { it.startsWith("progress:") })
+            assertEquals("verifying", events.last())
+            assertTrue(tmpExistedDuringOnVerifying)
+            assertFalse(targetExistedDuringOnVerifying)
+            assertFalse(File(tempDir, "doomie-0.6.0-release.apk.tmp").exists())
+            assertTrue(File(tempDir, "doomie-0.6.0-release.apk").exists())
+
+            // Mismatch case also fires onVerifying and cleans up both .tmp and target .apk
+            val badRelease = release.copy(expectedSha256FromApi = "0".repeat(64))
+            var badVerifyingCalled = false
+            val badResult = updater.downloadAndVerify(
+                release = badRelease,
+                updatesDir = tempDir,
+                onProgress = {},
+                onVerifying = { badVerifyingCalled = true },
+            )
+            assertTrue(badResult.isFailure)
+            assertTrue(badVerifyingCalled)
+            assertFalse(File(tempDir, "doomie-0.6.0-release.apk.tmp").exists())
+            assertFalse(File(tempDir, "doomie-0.6.0-release.apk").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `downloadAndVerify propagates CancellationException and deletes partial tmp file`() = runTest {
+        val payload = ByteArray(32 * 1024) { 0x42 }
+        val engine = MockEngine {
+            respond(
+                content = payload,
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.OctetStream.toString()),
+            )
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+        val tempDir = createTempDirectory("updater-cancel-test").toFile()
+        try {
+            val release = ReleaseInfo(
+                versionTag = "v0.6.0",
+                title = "Doomie 0.6.0",
+                changelogNotes = listOf("Release"),
+                apkAssetName = "doomie-0.6.0-release.apk",
+                apkDownloadUrl = "https://example.invalid/doomie-0.6.0-release.apk",
+                apkSizeBytes = payload.size.toLong(),
+                checksumsUrl = null,
+                expectedSha256FromApi = "a".repeat(64),
+                releaseHtmlUrl = "https://github.com/danielbolivar/doomie/releases/tag/v0.6.0",
+                etag = null,
+            )
+
+            var tmpExistedDuringDownload = false
+            var caughtException: Throwable? = null
+            var job: Job? = null
+            job = launch {
+                try {
+                    updater.downloadAndVerify(
+                        release = release,
+                        updatesDir = tempDir,
+                        onProgress = {
+                            tmpExistedDuringDownload = File(tempDir, "doomie-0.6.0-release.apk.tmp").exists()
+                            job?.cancel()
+                        },
+                    )
+                    fail("Expected CancellationException to be thrown")
+                } catch (t: Throwable) {
+                    caughtException = t
+                    throw t
+                }
+            }
+
+            job.join()
+
+            assertTrue(tmpExistedDuringDownload)
+            assertTrue(caughtException is CancellationException)
+            assertFalse(File(tempDir, "doomie-0.6.0-release.apk.tmp").exists())
+            assertFalse(File(tempDir, "doomie-0.6.0-release.apk").exists())
+        } finally {
+            updater.close()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `falls back to GitHub web HTML page on network IOException and 403 rate limit with releaseHtmlUrl`() = runTest {
+        val expectedSha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        val htmlBody = """
+            <html>
+              <head>
+                <link rel="canonical" href="https://github.com/danielbolivar/doomie/releases/tag/v0.6.0" />
+              </head>
+              <body>
+                <div class="markdown-body my-3">
+                  <ul>
+                    <li>feat(updater): web fallback on IO failures</li>
+                    <li>fix(ui): link View on GitHub directly</li>
+                  </ul>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        var throwIoOnApi = true
+        val engine = MockEngine { req ->
+            val url = req.url.toString()
+            when {
+                url.startsWith("https://api.github.com/") -> {
+                    if (throwIoOnApi) {
+                        throw IOException("Network unreachable for api.github.com")
+                    } else {
+                        respond("rate limit exceeded", HttpStatusCode.Forbidden)
+                    }
+                }
+
+                url == "https://github.com/danielbolivar/doomie/releases/latest" -> respond(
+                    content = htmlBody,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Html.toString()),
+                )
+
+                url == "https://github.com/danielbolivar/doomie/releases/download/v0.6.0/SHA256SUMS.txt" -> respond(
+                    content = "$expectedSha  doomie-v0.6.0-arm64-v8a.apk\n",
+                    status = HttpStatusCode.OK,
+                )
+
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+
+        // 1. IOException path falls back to HTML releases page
+        val ioFallbackResult = updater.checkLatestRelease(currentVersionName = "0.5.3")
+        assertTrue(ioFallbackResult is UpdateCheckResult.UpdateAvailable)
+        val ioRelease = (ioFallbackResult as UpdateCheckResult.UpdateAvailable).release
+        assertEquals("v0.6.0", ioRelease.versionTag)
+        assertEquals("doomie-v0.6.0-arm64-v8a.apk", ioRelease.apkAssetName)
+        assertEquals(expectedSha, ioRelease.expectedSha256FromApi)
+        assertEquals("https://github.com/danielbolivar/doomie/releases/tag/v0.6.0", ioRelease.releaseHtmlUrl)
+        assertEquals(
+            listOf("Web fallback on IO failures", "Link View on GitHub directly"),
+            ioRelease.changelogNotes,
+        )
+
+        // 2. HTTP 403 rate-limit path also falls back cleanly
+        throwIoOnApi = false
+        val rateLimitResult = updater.checkLatestRelease(currentVersionName = "0.5.3")
+        assertTrue(rateLimitResult is UpdateCheckResult.UpdateAvailable)
+        val rlRelease = (rateLimitResult as UpdateCheckResult.UpdateAvailable).release
+        assertEquals("https://github.com/danielbolivar/doomie/releases/tag/v0.6.0", rlRelease.releaseHtmlUrl)
+    }
+
+    @Test
+    fun `populates releaseHtmlUrl on API path even when html_url is omitted and propagates cancellation`() = runTest {
+        val engine = MockEngine { req ->
+            if (req.url.encodedPath.endsWith("/releases/latest")) {
+                respond(
+                    content = """
+                        {
+                          "tag_name": "v0.6.1",
+                          "name": "Doomie 0.6.1",
+                          "body": "- Polish release link",
+                          "assets": [
+                            {
+                              "name": "doomie-v0.6.1-arm64-v8a.apk",
+                              "browser_download_url": "https://example.invalid/doomie-v0.6.1.apk",
+                              "size": 1024
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            } else {
+                respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+        val result = updater.checkLatestRelease(currentVersionName = "0.6.0")
+        assertTrue(result is UpdateCheckResult.UpdateAvailable)
+        val release = (result as UpdateCheckResult.UpdateAvailable).release
+        assertEquals("https://github.com/danielbolivar/doomie/releases/tag/v0.6.1", release.releaseHtmlUrl)
+
+        val cancellingEngine = MockEngine {
+            throw CancellationException("caller cancelled")
+        }
+        val cancellingUpdater = GitHubReleaseUpdater(engine = cancellingEngine)
+        var cancelled = false
+        try {
+            cancellingUpdater.checkLatestRelease(currentVersionName = "0.6.0")
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
     }
 }

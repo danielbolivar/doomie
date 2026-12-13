@@ -33,10 +33,11 @@ class HermesSessionService : Service() {
             }
             ACTION_START_VOICE -> {
                 val agentId = intent.getStringExtra(DoomieDeepLinks.EXTRA_AGENT_ID)
-                val agentName = intent.getStringExtra(EXTRA_AGENT_NAME) ?: "Doomie"
+                val agentName = intent.getStringExtra(EXTRA_AGENT_NAME)?.takeIf { it.isNotBlank() }
+                    ?: getString(R.string.app_name)
                 promoteForeground(
-                    title = "Talking with $agentName",
-                    body = "Voice session active. Tap to return or Stop to end.",
+                    title = getString(R.string.notif_service_talking_with, agentName),
+                    body = getString(R.string.notif_service_voice_active),
                     includeMicrophone = true,
                     includeMediaPlayback = true,
                     includeDataSync = true,
@@ -45,10 +46,10 @@ class HermesSessionService : Service() {
             }
             else -> {
                 val agentId = intent?.getStringExtra(DoomieDeepLinks.EXTRA_AGENT_ID)
-                val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)
-                    ?: "Keeping Hermes session synced in the background."
+                val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)?.takeIf { it.isNotBlank() }
+                    ?: getString(R.string.notif_service_sync_running)
                 promoteForeground(
-                    title = "Doomie",
+                    title = getString(R.string.app_name),
                     body = statusText,
                     includeMicrophone = false,
                     includeMediaPlayback = false,
@@ -142,7 +143,7 @@ class HermesSessionService : Service() {
             .setPriority(if (isVoice) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentPending)
-            .addAction(0, "Stop", stopPending)
+            .addAction(0, getString(R.string.notif_service_stop), stopPending)
             .build()
     }
 

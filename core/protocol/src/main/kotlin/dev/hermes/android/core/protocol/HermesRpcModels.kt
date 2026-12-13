@@ -6,8 +6,10 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.AgentSessionSummary
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ClarifyRequest
 import dev.hermes.android.core.model.GroupMemberStatus
+import dev.hermes.android.core.model.GroupPendingRetryAction
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.GroupRoomEvent
 import dev.hermes.android.core.model.HermesProject
@@ -32,9 +34,11 @@ import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
@@ -544,6 +548,11 @@ data class ProfileDto(
                 (botsMeta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             }
         val resolvedAccent = parseHexColorLong(metaAccentRaw) ?: accents[index % accents.size]
+        val metaVisorRaw = listOf("visor", "visorHex", "visorColor", "visor_color")
+            .firstNotNullOfOrNull { key ->
+                (botsMeta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        val resolvedVisor = parseHexColorLong(metaVisorRaw) ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
         val metaShapeRaw = listOf("buddyShape", "buddy_shape", "shape")
             .firstNotNullOfOrNull { key ->
                 (botsMeta?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
@@ -558,7 +567,11 @@ data class ProfileDto(
         val resolvedUpdatedAt = canonicalSession?.updatedAt
             ?: lastSession?.updatedAt
         val resolvedPreview = canonicalSession?.preview?.takeIf { it.isNotBlank() }
+            ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
+            ?.takeIf { it.isNotBlank() }
             ?: lastSession?.preview?.takeIf { it.isNotBlank() }
+                ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
+                ?.takeIf { it.isNotBlank() }
             ?: description.ifBlank { "Ready to chat" }
 
         return AgentProfile(
@@ -569,6 +582,7 @@ data class ProfileDto(
             provider = provider,
             skillCount = skillCount,
             accentHex = resolvedAccent,
+            visorHex = resolvedVisor,
             mood = BuddyMood.IDLE,
             lastSessionId = canonicalId ?: lastSession?.effectiveId,
             lastPreview = resolvedPreview,
@@ -678,6 +692,9 @@ data class GroupRoomEventDto(
         if ((actorId.isBlank() || actorKind.equals("gateway", ignoreCase = true)) && payloadMemberId.isNotBlank()) {
             actorId = payloadMemberId
         }
+        val discussionEventId = payload?.jsonString("discussion_event_id", "discussionEventId")
+        val activityStatus = payload?.jsonString("status")
+        val reasonCode = payload?.jsonString("reason_code", "reasonCode")
         return GroupRoomEvent(
             seq = seq,
             eventId = eventId.ifBlank { "ev-$seq" },
@@ -689,9 +706,148 @@ data class GroupRoomEventDto(
             actorKind = actorKind,
             actorDisplayName = actorDisplayName,
             passed = passed,
+            discussionEventId = discussionEventId,
+            activityStatus = activityStatus,
+            reasonCode = reasonCode,
         )
     }
 }
+
+data class GroupMemberActivity(
+    val memberId: String,
+    val status: String,
+    val tool: String? = null,
+    val threadId: String? = null,
+    val roundIndex: Int? = null,
+)
+
+data class GroupPendingApprovalAction(
+    val memberId: String,
+    val taskId: String? = null,
+    val executionGeneration: Long = 1L,
+    val requestId: String? = null,
+    val sessionId: String? = null,
+)
+
+data class GroupStateSnapshot(
+    val working: Boolean = false,
+    val blocked: Boolean = false,
+    val running: Boolean = false,
+    val lastError: String? = null,
+    val maxContinues: Int? = null,
+    val maxRounds: Int? = null,
+    val revision: Long? = null,
+    val latestSeq: Long? = null,
+    val memberActivity: List<GroupMemberActivity> = emptyList(),
+    val pendingRetries: List<GroupPendingRetryAction> = emptyList(),
+    val pendingApprovals: List<GroupPendingApprovalAction> = emptyList(),
+)
+
+fun parseGroupState(element: JsonElement): GroupStateSnapshot {
+    val obj = element as? JsonObject ?: return GroupStateSnapshot()
+    val roomObj = (obj["room"] as? JsonObject) ?: obj
+    val driverObj = obj["driver_status"] as? JsonObject
+    val legacyDriverStatus = (obj["driver_status"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+    val working = driverObj?.jsonBoolean("working")
+        ?: (legacyDriverStatus.equals("working", ignoreCase = true) || legacyDriverStatus.equals("running", ignoreCase = true))
+    val blocked = driverObj?.jsonBoolean("blocked") ?: false
+    val running = driverObj?.jsonBoolean("running") ?: working
+    val lastError = driverObj?.jsonString("last_error", "lastError")
+    val maxContinues = driverObj?.jsonInt("max_continues", "maxContinues")
+    val maxRounds = driverObj?.jsonInt("max_rounds", "maxRounds")
+    val revision = roomObj.jsonLong("revision")
+    val latestSeq = roomObj.jsonLong("latest_seq", "latestSeq")
+    val roomId = roomObj.jsonString("room_id", "id")
+
+    val memberActivity = (driverObj?.get("member_activity") as? JsonArray)?.mapNotNull { item ->
+        val actObj = item as? JsonObject ?: return@mapNotNull null
+        val memberId = actObj.jsonString("member_id", "memberId") ?: return@mapNotNull null
+        val status = actObj.jsonString("status")?.lowercase().orEmpty()
+        GroupMemberActivity(
+            memberId = memberId,
+            status = status,
+            tool = actObj.jsonString("tool"),
+            threadId = actObj.jsonString("thread_id", "threadId"),
+            roundIndex = actObj.jsonInt("round_index", "roundIndex"),
+        )
+    }.orEmpty()
+
+    val pendingRetries = mutableListOf<GroupPendingRetryAction>()
+    val pendingApprovals = mutableListOf<GroupPendingApprovalAction>()
+    (driverObj?.get("pending_actions") as? JsonArray)?.forEach { item ->
+        val actObj = item as? JsonObject ?: return@forEach
+        val kind = actObj.jsonString("kind")?.lowercase() ?: "retry"
+        val rawMemberId = actObj.jsonString("member_id", "memberId")
+        val taskId = actObj.jsonString("task_id", "taskId")
+        val rawExecGen = actObj.jsonLong("execution_generation", "executionGeneration")
+        val coercedExecGen = if (rawExecGen == null || rawExecGen < 1L) 1L else rawExecGen
+
+        if (kind == "approval") {
+            if (!rawMemberId.isNullOrBlank()) {
+                pendingApprovals += GroupPendingApprovalAction(
+                    memberId = rawMemberId,
+                    taskId = taskId,
+                    executionGeneration = coercedExecGen,
+                    requestId = actObj.jsonString("request_id", "requestId"),
+                    sessionId = actObj.jsonString("session_id", "sessionId"),
+                )
+            }
+        } else if (!taskId.isNullOrBlank()) {
+            val resolvedMemberId = rawMemberId
+                ?: if (taskId.startsWith("prepare:")) {
+                    roomId ?: taskId.removePrefix("prepare:").takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            if (!resolvedMemberId.isNullOrBlank()) {
+                pendingRetries += GroupPendingRetryAction(
+                    kind = kind,
+                    memberId = resolvedMemberId,
+                    taskId = taskId,
+                    executionGeneration = coercedExecGen,
+                )
+            }
+        }
+    }
+
+    return GroupStateSnapshot(
+        working = working,
+        blocked = blocked,
+        running = running,
+        lastError = lastError,
+        maxContinues = maxContinues,
+        maxRounds = maxRounds,
+        revision = revision,
+        latestSeq = latestSeq,
+        memberActivity = memberActivity,
+        pendingRetries = pendingRetries,
+        pendingApprovals = pendingApprovals,
+    )
+}
+
+private fun JsonObject.jsonString(vararg keys: String): String? =
+    keys.firstNotNullOfOrNull { key ->
+        (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+private fun JsonObject.jsonBoolean(vararg keys: String): Boolean? =
+    keys.firstNotNullOfOrNull { key ->
+        val prim = this[key] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+        prim.booleanOrNull ?: prim.contentOrNull?.toBooleanStrictOrNull()
+    }
+
+private fun JsonObject.jsonInt(vararg keys: String): Int? =
+    keys.firstNotNullOfOrNull { key ->
+        val prim = this[key] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+        prim.intOrNull ?: prim.contentOrNull?.toIntOrNull()
+    }
+
+private fun JsonObject.jsonLong(vararg keys: String): Long? =
+    keys.firstNotNullOfOrNull { key ->
+        val prim = this[key] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+        prim.longOrNull ?: prim.contentOrNull?.toLongOrNull()
+    }
 
 @Serializable
 data class ProjectSessionPreviewDto(
@@ -852,6 +1008,7 @@ data class ResumedMessageDto(
     @Serializable(with = FlexibleTimestampSerializer::class)
     val createdAt: String? = null,
     val seq: Long = 0L,
+    val attachments: List<ChatAttachment> = emptyList(),
 )
 
 data class SessionResumeResult(

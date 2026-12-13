@@ -58,11 +58,87 @@ interface SessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<CachedMessageEntity>)
 
+    @Query(
+        "UPDATE cached_messages SET outboxStatusName = :statusName, outboxError = :errorMessage WHERE id = :messageId",
+    )
+    suspend fun updateMessageOutboxStatus(
+        messageId: String,
+        statusName: String?,
+        errorMessage: String?,
+    )
+
+    @Query(
+        """
+        SELECT * FROM cached_messages
+        WHERE length(trim(:escapedQuery)) >= 2
+          AND (
+            lower(text) LIKE '%' || lower(:escapedQuery) || '%' ESCAPE '\'
+            OR lower(senderName) LIKE '%' || lower(:escapedQuery) || '%' ESCAPE '\'
+          )
+        ORDER BY seq DESC, sequenceOrder DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun searchMessagesByEscapedLike(
+        escapedQuery: String,
+        limit: Int = 50,
+    ): List<CachedMessageEntity>
+
+    suspend fun searchMessages(
+        query: String,
+        limit: Int = 50,
+    ): List<CachedMessageEntity> {
+        val trimmed = query.trim()
+        if (trimmed.length < 2 || limit <= 0) return emptyList()
+        val escaped = trimmed
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        return searchMessagesByEscapedLike(escaped, limit)
+    }
+
     @Query("DELETE FROM cached_messages")
     suspend fun clearAllMessages()
 
     @Query("DELETE FROM cached_sessions")
     suspend fun clearAllSessions()
+}
+
+@Dao
+interface OutboxDao {
+    @Query("SELECT * FROM outbox WHERE statusName IN ('PENDING', 'FAILED') ORDER BY createdAtMillis ASC")
+    suspend fun loadAllPendingOrFailed(): List<OutboxMessageEntity>
+
+    @Query("SELECT * FROM outbox WHERE sessionKey = :sessionKey ORDER BY createdAtMillis ASC")
+    suspend fun loadBySession(sessionKey: String): List<OutboxMessageEntity>
+
+    @Query("SELECT * FROM outbox WHERE messageId = :messageId LIMIT 1")
+    suspend fun getById(messageId: String): OutboxMessageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: OutboxMessageEntity)
+
+    @Query(
+        "UPDATE outbox SET statusName = :statusName, errorMessage = :errorMessage, attemptCount = :attemptCount WHERE messageId = :messageId",
+    )
+    suspend fun updateStatus(
+        messageId: String,
+        statusName: String,
+        errorMessage: String?,
+        attemptCount: Int,
+    )
+
+    @Query("DELETE FROM outbox WHERE messageId = :messageId")
+    suspend fun deleteById(messageId: String)
+
+    @Query("DELETE FROM outbox WHERE sessionKey = :sessionKey")
+    suspend fun deleteBySession(sessionKey: String)
+
+    @Query("DELETE FROM outbox WHERE statusName = 'SENT' AND createdAtMillis < :cutoff")
+    suspend fun deleteSentOlderThan(cutoff: Long)
+
+    @Query("DELETE FROM outbox")
+    suspend fun clearAll()
 }
 
 @Dao

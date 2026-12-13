@@ -1,9 +1,12 @@
 package dev.hermes.android.ui.components
 
 import android.util.Base64
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +15,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -48,10 +50,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -66,6 +71,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.hermes.android.R
 import dev.hermes.android.data.InlineSpan
 import dev.hermes.android.data.MarkdownBlock
 import dev.hermes.android.data.MarkdownParser
@@ -74,6 +80,8 @@ import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.TintaColors
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 @Composable
@@ -116,7 +124,8 @@ fun RichMarkdown(
 
                 is MarkdownBlock.BulletList -> {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        block.items.forEach { itemSpans ->
+                        block.items.forEachIndexed { idx, itemSpans ->
+                            val indent = block.itemIndent(idx)
                             val firstText = (itemSpans.firstOrNull() as? InlineSpan.Text)?.text.orEmpty()
                             val taskChecked = firstText.startsWith("[x] ", ignoreCase = true)
                             val taskUnchecked = firstText.startsWith("[ ] ")
@@ -125,8 +134,15 @@ fun RichMarkdown(
                             } else {
                                 itemSpans
                             }
+                            val bulletGlyph = when (indent % 3) {
+                                0 -> "•"
+                                1 -> "◦"
+                                else -> "▪"
+                            }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (indent * 16).dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
@@ -134,7 +150,7 @@ fun RichMarkdown(
                                     when {
                                         taskChecked -> Icon(
                                             imageVector = Icons.Rounded.CheckBox,
-                                            contentDescription = "Checked",
+                                            contentDescription = stringResource(R.string.markdown_checked),
                                             tint = colors.accent,
                                             modifier = Modifier
                                                 .padding(top = 3.dp)
@@ -142,14 +158,14 @@ fun RichMarkdown(
                                         )
                                         taskUnchecked -> Icon(
                                             imageVector = Icons.Rounded.CheckBoxOutlineBlank,
-                                            contentDescription = "Unchecked",
+                                            contentDescription = stringResource(R.string.markdown_unchecked),
                                             tint = colors.inkMuted,
                                             modifier = Modifier
                                                 .padding(top = 3.dp)
                                                 .size(17.dp),
                                         )
                                         else -> Text(
-                                            text = "•",
+                                            text = bulletGlyph,
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = colors.inkMuted,
                                             fontWeight = FontWeight.SemiBold,
@@ -167,11 +183,63 @@ fun RichMarkdown(
                     }
                 }
 
+                is MarkdownBlock.CheckList -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        block.items.forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (item.indentLevel * 16).dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                DisableSelection {
+                                    Icon(
+                                        imageVector = if (item.checked) {
+                                            Icons.Rounded.CheckBox
+                                        } else {
+                                            Icons.Rounded.CheckBoxOutlineBlank
+                                        },
+                                        contentDescription = stringResource(
+                                            if (item.checked) R.string.markdown_checked else R.string.markdown_unchecked,
+                                        ),
+                                        tint = if (item.checked) colors.accent else colors.inkMuted,
+                                        modifier = Modifier
+                                            .padding(top = 3.dp)
+                                            .size(17.dp),
+                                    )
+                                }
+                                Text(
+                                    text = buildInlineAnnotatedString(item.spans),
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        textDecoration = if (item.checked) TextDecoration.LineThrough else null,
+                                    ),
+                                    color = if (item.checked) colors.inkMuted else textColor,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                MarkdownBlock.ThematicBreak -> {
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        color = colors.hairlineStrong,
+                        thickness = 1.dp,
+                    )
+                }
+
                 is MarkdownBlock.NumberedList -> {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        block.items.forEach { (number, itemSpans) ->
+                        block.items.forEachIndexed { idx, (number, itemSpans) ->
+                            val indent = block.itemIndent(idx)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (indent * 16).dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
@@ -202,7 +270,7 @@ fun RichMarkdown(
                     val calloutBarColor = when (calloutKind) {
                         "NOTE", "TIP", "IMPORTANT" -> colors.accent
                         "WARNING" -> colors.amber
-                        "CAUTION" -> Color(0xFFEF4444)
+                        "CAUTION" -> colors.danger
                         else -> colors.hairlineStrong
                     }
                     val displayQuoteSpans = if (calloutMatch != null) {
@@ -230,8 +298,16 @@ fun RichMarkdown(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (calloutKind != null) {
+                                val calloutLabel = when (calloutKind) {
+                                    "NOTE" -> stringResource(R.string.markdown_callout_note)
+                                    "TIP" -> stringResource(R.string.markdown_callout_tip)
+                                    "IMPORTANT" -> stringResource(R.string.markdown_callout_important)
+                                    "WARNING" -> stringResource(R.string.markdown_callout_warning)
+                                    "CAUTION" -> stringResource(R.string.markdown_callout_caution)
+                                    else -> calloutKind.lowercase().replaceFirstChar { it.uppercase() }
+                                }
                                 Text(
-                                    text = calloutKind.lowercase().replaceFirstChar { it.uppercase() },
+                                    text = calloutLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = calloutBarColor,
                                 )
@@ -331,7 +407,8 @@ private fun MarkdownCodeBlock(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surface),
+            .background(colors.surface)
+            .border(0.75.dp, colors.hairline, shape),
     ) {
         DisableSelection {
             Row(
@@ -343,7 +420,7 @@ private fun MarkdownCodeBlock(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = language.ifBlank { "code" },
+                    text = language.ifBlank { stringResource(R.string.media_tab_code).lowercase() },
                     style = HermesMonoStyle.copy(fontSize = 12.sp),
                     color = colors.inkMuted,
                 )
@@ -354,7 +431,7 @@ private fun MarkdownCodeBlock(
                     if (canPreviewHtml) {
                         Row(
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 36.dp)
+                                .tintaMinTouchTarget()
                                 .clip(RoundedCornerShape(MintShapes.sm))
                                 .clickable {
                                     MintHaptics.tap(view)
@@ -366,12 +443,16 @@ private fun MarkdownCodeBlock(
                         ) {
                             Icon(
                                 imageVector = if (previewHtml) Icons.Rounded.Code else Icons.Rounded.Visibility,
-                                contentDescription = if (previewHtml) "Show code" else "Preview HTML",
+                                contentDescription = stringResource(
+                                    if (previewHtml) R.string.media_show_code else R.string.media_preview_html,
+                                ),
                                 tint = colors.accent,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = if (previewHtml) "Code" else "Preview",
+                                text = stringResource(
+                                    if (previewHtml) R.string.media_tab_code else R.string.media_tab_preview,
+                                ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.accent,
                             )
@@ -379,7 +460,7 @@ private fun MarkdownCodeBlock(
                     }
                     Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
+                            .tintaMinTouchTarget()
                             .clip(RoundedCornerShape(MintShapes.sm))
                             .clickable {
                                 MintHaptics.confirm(view)
@@ -393,12 +474,16 @@ private fun MarkdownCodeBlock(
                     ) {
                         Icon(
                             imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = if (copied) "Copied code" else "Copy code",
+                            contentDescription = stringResource(
+                                if (copied) R.string.media_copied_code else R.string.media_copy_code,
+                            ),
                             tint = if (copied) colors.accent else colors.inkSecondary,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (copied) "Copied" else "Copy",
+                            text = stringResource(
+                                if (copied) R.string.action_copied else R.string.action_copy,
+                            ),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (copied) FontWeight.SemiBold else FontWeight.Medium,
                             ),
@@ -412,16 +497,20 @@ private fun MarkdownCodeBlock(
         if (previewHtml) {
             InlineHtmlPreviewWidget(
                 filePath = "inline-widget.html",
-                title = "HTML preview",
+                title = stringResource(R.string.media_html_preview),
                 inlineHtmlOverride = code,
                 modifier = Modifier.padding(4.dp),
             )
         } else {
         val codeScrollState = rememberScrollState()
+        val highlightedCode = remember(code, language, colors) {
+            highlightSyntaxCode(code = code, language = language, colors = colors)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surface),
+                .background(colors.surface)
+                .consumeHorizontalScrollDrag(codeScrollState),
         ) {
             Box(
                 modifier = Modifier
@@ -430,7 +519,7 @@ private fun MarkdownCodeBlock(
                     .padding(14.dp),
             ) {
                 Text(
-                    text = code,
+                    text = highlightedCode,
                     style = HermesMonoStyle,
                     color = colors.ink,
                 )
@@ -474,7 +563,9 @@ private fun MarkdownTable(block: MarkdownBlock.Table) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surface),
+            .background(colors.surface)
+            .border(0.75.dp, colors.hairline, shape)
+            .consumeHorizontalScrollDrag(tableScrollState),
     ) {
         Column(
             modifier = Modifier
@@ -537,6 +628,7 @@ private fun spanTextLength(span: InlineSpan): Int = when (span) {
     is InlineSpan.Text -> span.text.length
     is InlineSpan.Bold -> span.text.length
     is InlineSpan.Italic -> span.text.length
+    is InlineSpan.Strikethrough -> span.text.length
     is InlineSpan.Code -> span.text.length + 2
     is InlineSpan.Link -> span.label.length
 }
@@ -587,7 +679,7 @@ private fun MarkdownImage(
     ) {
         AsyncImage(
             model = model,
-            contentDescription = alt.ifBlank { "Image attachment" },
+            contentDescription = alt.ifBlank { stringResource(R.string.media_image_attachment) },
             contentScale = ContentScale.FillWidth,
             modifier = Modifier
                 .fillMaxWidth()
@@ -676,7 +768,170 @@ internal fun findMentionMatches(
     return results
 }
 
+private fun Modifier.consumeHorizontalScrollDrag(scrollState: ScrollState): Modifier =
+    pointerInput(scrollState) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var prevPos = down.position
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if (scrollState.maxValue > 0) {
+                    val dx = change.position.x - prevPos.x
+                    val dy = change.position.y - prevPos.y
+                    if (abs(dx) > abs(dy) && abs(dx) > 0.5f) {
+                        change.consume()
+                    }
+                }
+                prevPos = change.position
+            }
+        }
+    }
+
+private val CODE_KEYWORDS = setOf(
+    "fun", "val", "var", "class", "object", "interface", "sealed", "data", "enum", "override",
+    "private", "internal", "public", "protected", "suspend", "inline", "return", "if", "else",
+    "when", "for", "while", "do", "try", "catch", "finally", "throw", "import", "package", "as",
+    "is", "in", "by", "companion", "lateinit", "const", "typealias",
+    "def", "lambda", "async", "await", "yield", "from", "with", "pass", "raise", "except", "elif",
+    "function", "const", "let", "export", "default", "extends", "implements", "typeof", "new",
+    "fn", "mut", "pub", "struct", "impl", "trait", "match", "use", "mod", "crate", "self", "super",
+    "func", "go", "defer", "chan", "select", "range", "type", "map",
+    "SELECT", "FROM", "WHERE", "INSERT", "INTO", "UPDATE", "DELETE", "JOIN", "ON", "GROUP", "ORDER",
+    "select", "from", "where", "insert", "into", "update", "delete", "join", "on", "group", "order",
+    "true", "false", "null", "nil", "None", "True", "False",
+)
+
+private val HASH_COMMENT_LANGS = setOf(
+    "python", "py", "bash", "sh", "zsh", "shell", "yaml", "yml", "toml", "ruby", "rb", "r", "perl", "dockerfile",
+)
+
+internal fun highlightSyntaxCode(
+    code: String,
+    language: String,
+    colors: TintaColors,
+): AnnotatedString {
+    if (code.isEmpty()) return AnnotatedString("")
+    val lang = language.trim().lowercase()
+    val supportsHashComments = lang in HASH_COMMENT_LANGS
+    val keywordStyle = SpanStyle(color = colors.accent, fontWeight = FontWeight.Medium)
+    val stringStyle = SpanStyle(color = colors.success)
+    val commentStyle = SpanStyle(color = colors.inkMuted, fontStyle = FontStyle.Italic)
+    val numberStyle = SpanStyle(color = colors.amber)
+
+    return buildAnnotatedString {
+        append(code)
+        var i = 0
+        val n = code.length
+        while (i < n) {
+            val ch = code[i]
+            // Line comment //
+            if (ch == '/' && i + 1 < n && code[i + 1] == '/') {
+                val lineEnd = code.indexOf('\n', i).let { if (it == -1) n else it }
+                addStyle(commentStyle, i, lineEnd)
+                i = lineEnd
+                continue
+            }
+            // Block comment /* ... */
+            if (ch == '/' && i + 1 < n && code[i + 1] == '*') {
+                val close = code.indexOf("*/", i + 2).let { if (it == -1) n else it + 2 }
+                addStyle(commentStyle, i, close)
+                i = close
+                continue
+            }
+            // Hash comment # ... (shell, python, yaml, etc.)
+            if (supportsHashComments && ch == '#') {
+                val lineEnd = code.indexOf('\n', i).let { if (it == -1) n else it }
+                addStyle(commentStyle, i, lineEnd)
+                i = lineEnd
+                continue
+            }
+            // Strings "...", '...', `...`
+            if (ch == '"' || ch == '\'' || ch == '`') {
+                val quote = ch
+                var end = i + 1
+                while (end < n) {
+                    if (code[end] == '\\' && end + 1 < n) {
+                        end += 2
+                        continue
+                    }
+                    if (code[end] == quote) {
+                        end++
+                        break
+                    }
+                    if (code[end] == '\n' && quote != '`') break
+                    end++
+                }
+                addStyle(stringStyle, i, end)
+                i = end
+                continue
+            }
+            // Numbers
+            if (ch.isDigit() && (i == 0 || !code[i - 1].isLetterOrDigit() && code[i - 1] != '_')) {
+                var end = i + 1
+                while (end < n && (code[end].isLetterOrDigit() || code[end] == '.' || code[end] == '_')) {
+                    end++
+                }
+                addStyle(numberStyle, i, end)
+                i = end
+                continue
+            }
+            // Identifiers & keywords
+            if (ch.isLetter() || ch == '_') {
+                var end = i + 1
+                while (end < n && (code[end].isLetterOrDigit() || code[end] == '_')) {
+                    end++
+                }
+                val word = code.substring(i, end)
+                if (word in CODE_KEYWORDS) {
+                    addStyle(keywordStyle, i, end)
+                }
+                i = end
+                continue
+            }
+            i++
+        }
+    }
+}
+
 fun AnnotatedString.Builder.appendTextWithMentions(
+    text: String,
+    mentionAccents: Map<String, Color>,
+    defaultAccent: Color,
+    isDark: Boolean,
+    autoLinkUrls: Boolean = true,
+    linkColor: Color = defaultAccent,
+) {
+    if (!autoLinkUrls || (!text.contains("http://") && !text.contains("https://"))) {
+        appendMentionsOnly(text, mentionAccents, defaultAccent, isDark)
+        return
+    }
+    val segments = MarkdownParser.parsePlainTextWithLinks(text)
+    segments.forEach { segment ->
+        when (segment) {
+            is InlineSpan.Link -> {
+                withLink(
+                    LinkAnnotation.Url(
+                        url = segment.url,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = linkColor,
+                                textDecoration = TextDecoration.Underline,
+                            ),
+                        ),
+                    ),
+                ) {
+                    append(segment.label)
+                }
+            }
+            is InlineSpan.Text -> appendMentionsOnly(segment.text, mentionAccents, defaultAccent, isDark)
+            else -> appendMentionsOnly(segment.toString(), mentionAccents, defaultAccent, isDark)
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.appendMentionsOnly(
     text: String,
     mentionAccents: Map<String, Color>,
     defaultAccent: Color,
@@ -714,12 +969,16 @@ fun buildMentionAnnotatedString(
     mentionAccents: Map<String, Color>,
     defaultAccent: Color,
     isDark: Boolean,
+    autoLinkUrls: Boolean = true,
+    linkColor: Color = defaultAccent,
 ): AnnotatedString = buildAnnotatedString {
     appendTextWithMentions(
         text = text,
         mentionAccents = mentionAccents,
         defaultAccent = defaultAccent,
         isDark = isDark,
+        autoLinkUrls = autoLinkUrls,
+        linkColor = linkColor,
     )
 }
 
@@ -739,6 +998,7 @@ class MentionHighlightTransformation(
                 mentionAccents = mentionAccents,
                 defaultAccent = defaultAccent,
                 isDark = isDark,
+                autoLinkUrls = false,
             ),
             OffsetMapping.Identity,
         )
@@ -761,6 +1021,7 @@ fun buildInlineAnnotatedString(
                         mentionAccents = mentionAccents,
                         defaultAccent = colors.accent,
                         isDark = colors.isDark,
+                        autoLinkUrls = false,
                     )
                     is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                         appendTextWithMentions(
@@ -768,6 +1029,7 @@ fun buildInlineAnnotatedString(
                             mentionAccents = mentionAccents,
                             defaultAccent = colors.accent,
                             isDark = colors.isDark,
+                            autoLinkUrls = false,
                         )
                     }
                     is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
@@ -776,6 +1038,21 @@ fun buildInlineAnnotatedString(
                             mentionAccents = mentionAccents,
                             defaultAccent = colors.accent,
                             isDark = colors.isDark,
+                            autoLinkUrls = false,
+                        )
+                    }
+                    is InlineSpan.Strikethrough -> withStyle(
+                        SpanStyle(
+                            textDecoration = TextDecoration.LineThrough,
+                            color = colors.inkMuted,
+                        ),
+                    ) {
+                        appendTextWithMentions(
+                            text = span.text,
+                            mentionAccents = mentionAccents,
+                            defaultAccent = colors.accent,
+                            isDark = colors.isDark,
+                            autoLinkUrls = false,
                         )
                     }
                     is InlineSpan.Code -> withStyle(

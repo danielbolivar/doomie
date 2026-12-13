@@ -6,9 +6,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -19,9 +23,15 @@ import dev.hermes.android.TestFixtures
 import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.ClarifyOption
+import dev.hermes.android.core.model.ClarifyQuestion
+import dev.hermes.android.core.model.ClarifyQuestionKind
+import dev.hermes.android.core.model.ClarifyRequest
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.model.MessageUsage
+import dev.hermes.android.core.model.OutboxStatus
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.updater.ReleaseInfo
@@ -318,7 +328,7 @@ class RichChatAndManagementTest {
                     onSteer = {},
                     onStop = {},
                     onRespondApproval = {},
-                    onUpdateAgentProfile = { _, displayName, accentHex, _, _, buddyShape ->
+                    onUpdateAgentProfile = { _, displayName, accentHex, _, _, buddyShape, _ ->
                         savedName = displayName
                         savedAccent = accentHex
                         savedShape = buddyShape
@@ -444,5 +454,351 @@ class RichChatAndManagementTest {
 
         assertTrue(downloadTapped)
         assertEquals(SttEngineMode.SERVER_HERMES, selectedMode)
+    }
+
+    @Test
+    fun `ClarifyCard disables options and custom input when lockedAnswer is present`() {
+        var lockedClickCount = 0
+        val lockedClarify = ClarifyRequest(
+            requestId = "clr-locked",
+            sessionId = "sess-doomie",
+            questions = listOf(
+                ClarifyQuestion(
+                    id = "q-env",
+                    prompt = "Target environment",
+                    kind = ClarifyQuestionKind.SINGLE_CHOICE,
+                    options = listOf(
+                        ClarifyOption(id = "staging", label = "Staging", description = "Pre-release cluster"),
+                        ClarifyOption(id = "prod", label = "Production", description = "Live traffic"),
+                    ),
+                    lockedAnswer = "Staging",
+                ),
+            ),
+        )
+        val session = ChatSession(
+            id = "sess-doomie",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            pendingClarify = lockedClarify,
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = session,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                    onLockClarifyAnswer = { _, _, _ -> lockedClickCount++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("clarify_locked_badge_q-env").assertExists()
+        composeRule.onNodeWithText("Confirmed").assertExists()
+        composeRule.onNodeWithTag("clarify_option_q-env_prod").assertIsNotEnabled()
+        composeRule.onNodeWithTag("clarify_custom_input_q-env").assertIsNotEnabled()
+        composeRule.onNodeWithText("Production").performClick()
+        assertEquals(0, lockedClickCount)
+        composeRule.onNodeWithTag("clarify_submit_button").assertIsEnabled()
+    }
+
+    @Test
+    fun `ChatScreen renders MessageAuthor SYSTEM as editorial pill without agent turn header`() {
+        val session = ChatSession(
+            id = "sess-sys-1",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = listOf(
+                ChatMessage(
+                    id = "sys-1",
+                    author = MessageAuthor.SYSTEM,
+                    text = "Session switched to main branch",
+                    timestampLabel = "10:10",
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = session,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("system_message_sys-1").assertExists()
+        composeRule.onNodeWithText("Session switched to main branch").assertExists()
+        composeRule.onNodeWithTag("group_turn_header").assertDoesNotExist()
+    }
+
+    @Test
+    fun `OutboxStatus rows open recovery popover for Retry, Edit, and Delete`() {
+        var retriedId: String? = null
+        var editedId: String? = null
+        var cancelledId: String? = null
+        val session = ChatSession(
+            id = "sess-outbox-1",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = listOf(
+                ChatMessage(
+                    id = "m-pending",
+                    author = MessageAuthor.USER,
+                    text = "Queued message",
+                    outboxStatus = OutboxStatus.PENDING,
+                    isPendingSend = true,
+                ),
+                ChatMessage(
+                    id = "m-failed",
+                    author = MessageAuthor.USER,
+                    text = "Failed message",
+                    outboxStatus = OutboxStatus.FAILED,
+                    outboxError = "Timeout",
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = session,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                    onRetryOutbox = { retriedId = it },
+                    onEditOutbox = {
+                        editedId = it
+                        "Recovered draft"
+                    },
+                    onCancelOutbox = { cancelledId = it },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Option 2 minimal side indicators (clock for pending, red ! for failed) with clean accessible descriptions
+        composeRule.onNodeWithTag("outbox_status_m-pending").assertExists()
+        composeRule.onNodeWithTag("outbox_status_m-failed").assertExists()
+        composeRule.onNodeWithContentDescription("Queued · tap for options").assertExists()
+        composeRule.onNodeWithContentDescription("Not sent · tap to retry").assertExists()
+
+        composeRule.onNodeWithTag("outbox_status_m-failed").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("outbox_actions_popover").assertExists()
+        composeRule.onNodeWithTag("outbox_retry_button").performClick()
+        assertEquals("m-failed", retriedId)
+
+        composeRule.onNodeWithTag("outbox_status_m-failed").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("outbox_edit_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("m-failed", editedId)
+        composeRule.onNode(hasTestTag("chat_composer_input") and hasText("Recovered draft")).assertExists()
+
+        composeRule.onNodeWithTag("outbox_status_m-pending").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("outbox_cancel_button").performClick()
+        assertEquals("m-pending", cancelledId)
+    }
+
+    @Test
+    fun `ChatScreen renders inlineDiff, message usage, and coalesced read_file xN`() {
+        val session = ChatSession(
+            id = "sess-rich-tools",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = listOf(
+                ChatMessage(
+                    id = "m-rich-1",
+                    author = MessageAuthor.AGENT,
+                    senderName = "Doomie",
+                    text = "Updated the handler.",
+                    timestampLabel = "14:22",
+                    usage = MessageUsage(
+                        inputTokens = 1200,
+                        outputTokens = 340,
+                        costUsd = 0.015,
+                        durationSeconds = 1.2,
+                    ),
+                    toolSteps = listOf(
+                        ToolStep(id = "r1", name = "read_file", summary = "src/A.kt", durationSeconds = 0.1),
+                        ToolStep(id = "r2", name = "read_file", summary = "src/B.kt", durationSeconds = 0.1),
+                        ToolStep(id = "r3", name = "read_file", summary = "src/C.kt", durationSeconds = 0.1),
+                        ToolStep(
+                            id = "diff-1",
+                            name = "patch_file",
+                            summary = "src/A.kt",
+                            inlineDiff = "@@ -1,2 +1,2 @@\n-oldLine()\n+newLine()",
+                            durationSeconds = 0.2,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = session,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("message_usage_m-rich-1").assertExists()
+        composeRule.onNodeWithText("1.2k in · 340 out", substring = true).assertExists()
+        composeRule.onNodeWithText("Used read_file ×3, patch_file · 0.5 s").assertExists()
+
+        composeRule.onNodeWithTag("agent_activity_toggle").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("coalesced_read_file_0").assertExists()
+        composeRule.onNodeWithTag("tool_inline_diff_diff-1").assertExists()
+        composeRule.onNodeWithText("+newLine()").assertExists()
+    }
+
+    @Test
+    fun `SudoSecretSheet visibility toggle switches Password semantics`() {
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = TestFixtures.sensitivePromptSession(),
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sensitive_prompt_input")
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+
+        composeRule.onNodeWithTag("sensitive_prompt_visibility_toggle").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sensitive_prompt_input")
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
+
+        composeRule.onNodeWithTag("sensitive_prompt_visibility_toggle").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sensitive_prompt_input")
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+    }
+
+    @Test
+    fun `New chat prompts confirmation when streaming or draft non-empty`() {
+        var newSessionCalled = 0
+        val streamingSession = ChatSession(
+            id = "sess-stream-confirm",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            isStreaming = true,
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = streamingSession,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onNewSession = { newSessionCalled++ },
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("new_session_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, newSessionCalled)
+        composeRule.onNodeWithTag("new_chat_confirm_dialog").assertExists()
+
+        composeRule.onNodeWithTag("new_chat_confirm_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, newSessionCalled)
+    }
+
+    @Test
+    fun `Option 2 failed outbox badge opens popover and retries failed voice or text turn`() {
+        var retriedId: String? = null
+        val failedMessage = ChatMessage(
+            id = "outbox-voice-1",
+            author = MessageAuthor.USER,
+            text = "Voice note waiting to transcribe",
+            timestampLabel = "Now",
+            outboxStatus = OutboxStatus.FAILED,
+            outboxError = "Gateway offline",
+        )
+        val session = ChatSession(
+            id = "sess-outbox-opt2",
+            kind = HomeItemKind.AGENT,
+            targetId = "doomie",
+            title = "Doomie",
+            agentProfileId = "doomie",
+            messages = listOf(failedMessage),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = session,
+                    allAgents = TestFixtures.sampleAgents,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                    onRetryOutbox = { retriedId = it },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("outbox_status_outbox-voice-1").assertExists().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("outbox_retry_button").assertExists().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("outbox-voice-1", retriedId)
     }
 }

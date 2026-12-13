@@ -12,7 +12,8 @@
 - **Colour comes from the Buddies and meaning, never decoration.** The animated agent buddies (always with their iconic **dark visor + bright eyes/smile**) carry warmth and personality. **Electric Sky Blue** (`#60A5FA` dark / `#2563EB` light) marks links, active brand emphasis, unread counts, and quote focus. **Matte status dots** (`7 dp`, no glow) communicate state only where needed (Routines, live connectivity). **Soft amber** is reserved strictly for human-in-the-loop warnings/risk.
 - **Full-screen editorial views over modals.** Creating entities (`Agent`, `Group`, `Project`, `Routine`), `Manage group`, `Routine detail`, `Settings`, `Connect`, and text selection (`MessageSelectOverlay`) open as calm full-screen editorial pages — never cramped tall bottom sheets.
 - **One unified interaction language across Home & Chat.** Long-press anywhere activates a **borderless Spotlight** (siblings dim to `0.34`, target lifts subtly on `surface` with `scale 1.015`) + a **finger-anchored flat Popover** with spring physics.
-- **Offline-first & optimistic by default.** Messages appear immediately on tap, audio stays playable while `"Transcribing…"`, unread badges clear locally on exit, and outbox messages auto-retry silently.
+- **Offline-first & optimistic by default.** Messages appear immediately on tap, audio stays playable while `"Transcribing…"`, unread badges clear locally on exit, and Room-persisted outbox messages support tap-to-recover (`Retry / Edit / Cancel`).
+- **Adaptive & localized.** Clean 2-pane Master-Detail layout on tablets, foldables, and wide landscape (`≥ 840 dp` or `≥ 600 dp` landscape), full EN + ES localization, and Share-to-Doomie / `Ask Doomie` (`ACTION_PROCESS_TEXT`) staging into composer drafts without ever auto-sending.
 
 ---
 
@@ -62,7 +63,7 @@ All composables read from `Tinta.colors` (never hardcode hex values or dark-only
 | `ink` | `#FAFAFA` | `#09090B` | Primary reading text & active icons |
 | `inkSecondary` | `#C2C2C8` | `#4A4A52` | Secondary copy, speaker names, inactive labels |
 | `inkMuted` | `#8E8E96` | `#63636B` | Timestamps, previews, helper text (WCAG AA ≥ 4.8:1 on `surface`) |
-| `inkDim` | `#5A5A63` | `#A1A1AA` | Paused status dot, placeholders, disabled glyphs |
+| `inkDim` | `#5A5A63` | `#71717A` | Paused status dot, placeholders, disabled glyphs (WCAG AA contrast on Paper) |
 | `userBubble` | `#1E1E24` | `#111114` | User chat message & voice-note bubble |
 | `onUserBubble` | `#FAFAFA` | `#FFFFFF` | Text & waveform inside user bubble |
 | `amber` | `#E5AE58` | `#B86E0E` | Human-in-the-loop risk / warning / blocked state only |

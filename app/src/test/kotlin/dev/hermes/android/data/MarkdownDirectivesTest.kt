@@ -36,4 +36,18 @@ class MarkdownDirectivesTest {
         val media = blocks[1] as MarkdownBlock.MediaFile
         assertEquals("/tmp/chart.png", media.filePath)
     }
+
+    @Test
+    fun `parses directives separated by thematic breaks and checklists`() {
+        val sample = """
+            - [x] Generated chart
+            ---
+            MEDIA:/tmp/output.png
+        """.trimIndent()
+        val blocks = MarkdownParser.parse(sample)
+        assertEquals(3, blocks.size)
+        assertTrue(blocks[0] is MarkdownBlock.CheckList)
+        assertEquals(MarkdownBlock.ThematicBreak, blocks[1])
+        assertEquals(MarkdownBlock.MediaFile("/tmp/output.png"), blocks[2])
+    }
 }
