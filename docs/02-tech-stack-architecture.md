@@ -101,7 +101,7 @@ La aplicación adopta **Clean Architecture pragmática + UDF (Unidirectional Dat
 ```mermaid
 flowchart TB
     subgraph UI["Capa UI / Features (Jetpack Compose + Material 3 Expressive)"]
-        Onboarding["feature:onboarding\nQR (CameraX+ZXing) / NSD / Tailscale / OAuth"]
+        Onboarding["feature:onboarding\nQR (CameraX+ZXing) / Tailscale / URL / OAuth"]
         BotDeck["feature:botdeck\nHome de Bots (Profiles) + Pill de Estado"]
         Chat["feature:chat\nStreaming 30fps, Tool Pills, Tarjetas HITL 1-Tap"]
         Voice["feature:voice\nModo Walkie-Talkie + Mascota Reactiva 120Hz"]
@@ -164,7 +164,7 @@ hermes-android/
 │   ├── updater/                  # [Android] Auto-actualizador GitHub Releases (ETag, SHA-256, PackageInstaller + FileProvider)
 │   └── designsystem/             # [Android] Temas Crema/Noche, M3 Expressive motionScheme, HermesMascot Canvas, Haptics, Pills
 ├── feature/
-│   ├── onboarding/               # Quick Connect: QR (CameraX+ZXing), mDNS/NSD LAN, Tailscale/URL, Login Token/Basic/OAuth PKCE
+│   ├── onboarding/               # Quick Connect: QR (CameraX+ZXing), Tailscale/LAN URL, Login Token/Basic/OAuth PKCE
 │   ├── botdeck/                  # Pantalla Home: tarjetas grandes por Profile, estado vivo, acceso 1-tap a Chat o Voz
 │   ├── chat/                     # Burbujas Markdown, reasoning colapsable, tool pills animadas, tarjetas HITL (approval/clarify/sudo/secret)
 │   ├── voice/                    # Pantalla completa Walkie-Talkie / Manos libres con subtítulos parciales y barge-in táctil

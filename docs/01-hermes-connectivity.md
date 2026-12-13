@@ -369,7 +369,7 @@ Cuando el servidor tiene instalado el plugin oficial (`hermes plugins install he
 2. **Vs. crear un plugin propio de transporte o depender de una cuenta cloud**: No obliga al usuario a instalar hacks no oficiales ni a pasar sus conversaciones privadas por servidores de terceros. Funciona hoy mismo contra cualquier Hermes `1.0.x` estándar.
 3. **Privacidad y seguridad por diseño**:
    - Tráfico 100% directo extremo-a-extremo sobre TLS (Tailscale HTTPS o reverse proxy TLS).
-   - Emparejamiento en 5 segundos mediante QR (sin tipear URLs ni tokens largos en el celular), complementado con descubrimiento local mDNS/NSD en LAN y validación instantánea contra `GET /api/health`.
+   - Emparejamiento en 5 segundos mediante QR (sin tipear URLs ni tokens largos en el celular), complementado con enlaces `hermes://` o URL manual (Tailscale/LAN/HTTPS) y validación instantánea contra `GET /api/health`.
    - Cero tokens en URLs persistentes cuando se usan tickets efímeros (`/api/auth/ws-ticket` o `/api/webapp/socket-ticket`).
 
 ---
