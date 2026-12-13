@@ -101,6 +101,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
@@ -278,6 +279,8 @@ import dev.hermes.android.ui.components.LocalMentionAccents
 import dev.hermes.android.ui.components.LocalServerMediaBridge
 import dev.hermes.android.ui.components.MentionHighlightTransformation
 import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.components.MultiAgentPickerFieldRow
+import dev.hermes.android.ui.components.MultiAgentPickerSheet
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.RollingCounterText
@@ -341,6 +344,10 @@ fun ChatScreen(
     onRetryOutbox: (messageId: String) -> Unit = {},
     onEditOutbox: (messageId: String) -> String = { "" },
     onCancelOutbox: (messageId: String) -> Unit = {},
+    onEditQueuedSteer: (messageId: String) -> String = { "" },
+    onCancelQueuedSteer: (messageId: String) -> Unit = {},
+    onSendQueuedSteerNow: (messageId: String) -> Unit = {},
+    showUsageMetrics: Boolean = false,
     voiceState: VoiceEngineState = VoiceEngineState(),
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
@@ -440,6 +447,15 @@ fun ChatScreen(
 
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGroupManageSheet by remember { mutableStateOf(false) }
+    var showSteerQueueSheet by rememberSaveable(session.id) { mutableStateOf(false) }
+    val queuedSteers = remember(session.messages) {
+        session.messages.filter { it.isSteer && it.isPendingSend }
+    }
+    LaunchedEffect(queuedSteers.isEmpty()) {
+        if (queuedSteers.isEmpty()) {
+            showSteerQueueSheet = false
+        }
+    }
     var showProfileSheet by remember { mutableStateOf(false) }
     var renderedProfileAgent by remember(session.id) { mutableStateOf<AgentProfile?>(null) }
     var showSessionsSheet by remember { mutableStateOf(false) }
@@ -1240,31 +1256,6 @@ fun ChatScreen(
                         }
                     }
 
-                    if (session.messages.isNotEmpty()) {
-                        val searchInteraction = remember { MutableInteractionSource() }
-                        IconButton(
-                            onClick = {
-                                MintHaptics.tap(view)
-                                showSearchBar = !showSearchBar
-                                if (!showSearchBar) {
-                                    searchQuery = ""
-                                }
-                            },
-                            interactionSource = searchInteraction,
-                            modifier = Modifier
-                                .tintaMinTouchTarget(MintTouch.icon)
-                                .tactilePress(searchInteraction, 0.90f)
-                                .testTag("chat_search_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = stringResource(R.string.chat_search_messages),
-                                tint = if (showSearchBar) colors.accent else colors.ink,
-                                modifier = Modifier.size(21.dp),
-                            )
-                        }
-                    }
-
                     if (session.kind == HomeItemKind.AGENT) {
                         val historyInteraction = remember { MutableInteractionSource() }
                         IconButton(
@@ -1452,12 +1443,11 @@ fun ChatScreen(
                     HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
                 }
 
-                // Calm inline Group Turn Status bar when paused, stalled, or working
+                // Only show GroupTurnStatusBar when paused or stalled/retryable (never redundant Thinking/Stop)
                 if (session.kind == HomeItemKind.GROUP) {
-                    val isGroupWorking = session.isStreaming || activeGroupMembers.isNotEmpty()
                     val isGroupPaused = !session.pausedDiscussionEventId.isNullOrBlank()
                     val hasGroupRetries = session.pendingGroupRetries.isNotEmpty()
-                    if (isGroupPaused || hasGroupRetries || isGroupWorking) {
+                    if (isGroupPaused || hasGroupRetries) {
                         val groupId = session.groupId ?: session.targetId
                         val firstRetry = session.pendingGroupRetries.firstOrNull()
                         val retryMemberLabel = firstRetry?.let { retry ->
@@ -1466,7 +1456,7 @@ fun ChatScreen(
                                 ?: retry.memberId
                         }
                         GroupTurnStatusBar(
-                            isWorking = isGroupWorking,
+                            isWorking = false,
                             isPaused = isGroupPaused,
                             hasRetries = hasGroupRetries,
                             errorText = session.groupLastError,
@@ -1625,6 +1615,56 @@ fun ChatScreen(
                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Minimal flat Steer Queue button right above composer when unread steers exist
+                AnimatedVisibility(
+                    visible = queuedSteers.isNotEmpty(),
+                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+                ) {
+                    val queueInteraction = remember { MutableInteractionSource() }
+                    val queueLabel = if (queuedSteers.size == 1) {
+                        stringResource(R.string.chat_steer_queue_one)
+                    } else {
+                        stringResource(R.string.chat_steer_queue_many, queuedSteers.size)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.Start,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .tactilePress(queueInteraction, 0.96f)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .clickable(interactionSource = queueInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    showSteerQueueSheet = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("steer_queue_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SubdirectoryArrowRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = queueLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.ink,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
@@ -2663,6 +2703,7 @@ fun ChatScreen(
                                         activeOutboxMenuMessageId = null
                                         onCancelOutbox(msg.id)
                                     },
+                                    showUsageMetrics = showUsageMetrics,
                                     onJumpToQuotedText = { quotedSnippet ->
                                         val targetIdx = findQuotedMessageIndex(
                                             messages = session.messages,
@@ -2949,7 +2990,7 @@ fun ChatScreen(
                         .padding(horizontal = if (unreadWhileScrolledUp > 0) 12.dp else 11.dp)
                         .testTag("chat_jump_bottom_pill"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 ) {
                     if (unreadWhileScrolledUp > 0) {
                         RollingCounterText(
@@ -3015,6 +3056,126 @@ fun ChatScreen(
                 initialPage = startIndex,
                 onDismiss = { fullscreenImageModel = null },
             )
+        }
+    }
+
+    if (showSteerQueueSheet && queuedSteers.isNotEmpty()) {
+        ModalBottomSheet(
+            onDismissRequest = { showSteerQueueSheet = false },
+            containerColor = colors.surfaceElevated,
+            contentColor = colors.ink,
+            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+                    .testTag("steer_queue_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.chat_steer_queue_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = stringResource(R.string.chat_steer_queue_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(MintShapes.md))
+                        .background(colors.surface),
+                ) {
+                    queuedSteers.forEachIndexed { idx, steerMsg ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    MintHaptics.tap(view)
+                                    val edited = onEditQueuedSteer(steerMsg.id)
+                                    val recovered = edited.ifBlank { steerMsg.text }
+                                    if (recovered.isNotBlank()) {
+                                        draftField = TextFieldValue(recovered, TextRange(recovered.length))
+                                        onDraftChanged(recovered)
+                                    }
+                                    showSteerQueueSheet = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("steer_queue_item_${steerMsg.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = steerMsg.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.ink,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${stringResource(R.string.chat_steer_queued)} · ${formatExactTimeHHmm(steerMsg.timestampLabel)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primary)
+                                    .clickable {
+                                        MintHaptics.confirm(view)
+                                        onSendQueuedSteerNow(steerMsg.id)
+                                        showSteerQueueSheet = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .testTag("steer_send_now_${steerMsg.id}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.chat_steer_send_now),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onPrimary,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    onCancelQueuedSteer(steerMsg.id)
+                                },
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("steer_remove_${steerMsg.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.action_delete),
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3435,78 +3596,104 @@ private fun ManageGroupFullScreen(
             }
 
             if (allAgents.isNotEmpty()) {
+                var showManageMembersPicker by rememberSaveable(session.id) { mutableStateOf(false) }
+                val currentMembers = remember(allAgents, selectedMemberIds.toList()) {
+                    selectedMemberIds.mapNotNull { id -> allAgents.firstOrNull { it.id == id } }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.group_members_label),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkSecondary,
+                    MultiAgentPickerFieldRow(
+                        label = stringResource(R.string.group_members_label),
+                        selectedAgents = currentMembers,
+                        summaryLabel = stringResource(R.string.settings_agents_fraction, currentMembers.size, allAgents.size),
+                        subtitle = if (currentMembers.size <= 3) {
+                            currentMembers.joinToString(", ") { it.displayName }
+                        } else {
+                            stringResource(
+                                R.string.settings_agents_summary_overflow,
+                                currentMembers.take(2).joinToString(", ") { it.displayName },
+                                currentMembers.size - 2,
+                            )
+                        },
+                        testTag = "manage_group_members_picker",
+                        onClick = { showManageMembersPicker = true },
                     )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(MintShapes.md))
-                            .background(colors.surface),
-                    ) {
-                        allAgents.forEachIndexed { idx, ag ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                    thickness = 0.75.dp,
-                                    color = colors.hairline,
-                                )
-                            }
-                            val picked = ag.id in selectedMemberIds
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 52.dp)
-                                    .clickable {
-                                        MintHaptics.toggle(view, !picked)
-                                        if (picked) {
-                                            if (selectedMemberIds.size > 1) selectedMemberIds.remove(ag.id)
-                                        } else {
-                                            selectedMemberIds.add(ag.id)
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                AgentAvatar(
-                                    mood = ag.mood,
-                                    size = 30.dp,
-                                    accentColor = Color(ag.accentHex),
-                                    visorColor = Color(ag.visorHex),
-                                    avatarDataUrl = ag.avatarDataUrl,
-                                    buddyShape = ag.buddyShape,
-                                    animationSeed = ag.id,
-                                )
-                                Text(
-                                    text = ag.displayName,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    color = if (picked) colors.ink else colors.inkMuted,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Box(
+
+                    if (currentMembers.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(MintShapes.md))
+                                .background(colors.surface),
+                        ) {
+                            currentMembers.forEachIndexed { idx, ag ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        thickness = 0.75.dp,
+                                        color = colors.hairline,
+                                    )
+                                }
+                                Row(
                                     modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(if (picked) colors.primary else colors.surfaceElevated),
-                                    contentAlignment = Alignment.Center,
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    if (picked) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = stringResource(R.string.group_member_selected),
-                                            tint = colors.onPrimary,
-                                            modifier = Modifier.size(13.dp),
-                                        )
+                                    AgentAvatar(
+                                        mood = ag.mood,
+                                        size = 28.dp,
+                                        accentColor = Color(ag.accentHex),
+                                        avatarDataUrl = ag.avatarDataUrl,
+                                        buddyShape = ag.buddyShape,
+                                        animationSeed = ag.id,
+                                        showDisc = false,
+                                    )
+                                    Text(
+                                        text = ag.displayName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.ink,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (selectedMemberIds.size > 1) {
+                                        IconButton(
+                                            onClick = {
+                                                MintHaptics.tap(view)
+                                                selectedMemberIds.remove(ag.id)
+                                            },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.action_remove),
+                                                tint = colors.inkMuted,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    if (showManageMembersPicker) {
+                        MultiAgentPickerSheet(
+                            title = stringResource(R.string.group_members_label),
+                            agents = allAgents,
+                            selectedAgentIds = selectedMemberIds.toSet(),
+                            minSelection = 1,
+                            onToggleAgent = { agentId ->
+                                if (agentId in selectedMemberIds) {
+                                    if (selectedMemberIds.size > 1) selectedMemberIds.remove(agentId)
+                                } else {
+                                    selectedMemberIds.add(agentId)
+                                }
+                            },
+                            onDismiss = { showManageMembersPicker = false },
+                        )
                     }
                 }
             }
@@ -4079,6 +4266,7 @@ private fun ChatMessageRow(
     onQuoteMessage: () -> Unit = {},
     onShareMessage: () -> Unit = {},
     onImageClick: (String) -> Unit = {},
+    showUsageMetrics: Boolean = false,
 ) {
     val colors = Tinta.colors
     val context = LocalContext.current
@@ -4308,7 +4496,7 @@ private fun ChatMessageRow(
             )
         }
     } else if (message.author == MessageAuthor.USER) {
-        val effectiveOutboxStatus = message.outboxStatus ?: if (message.isPendingSend) OutboxStatus.PENDING else null
+        val effectiveOutboxStatus = message.outboxStatus ?: if (message.isPendingSend && !message.isSteer) OutboxStatus.PENDING else null
         val hasOutboxIndicator = effectiveOutboxStatus == OutboxStatus.PENDING || effectiveOutboxStatus == OutboxStatus.FAILED
         val isOutboxFailed = effectiveOutboxStatus == OutboxStatus.FAILED
         Row(
@@ -4422,13 +4610,6 @@ private fun ChatMessageRow(
                         .testTag("chat_message_${message.id}"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (message.isSteer) {
-                        Text(
-                            text = stringResource(R.string.chat_steer_button),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onUserBubble.copy(alpha = 0.72f),
-                        )
-                    }
                     if (message.attachments.isNotEmpty()) {
                         MessageAttachmentsView(
                             attachments = message.attachments,
@@ -4441,6 +4622,7 @@ private fun ChatMessageRow(
                         VoiceNoteBubbleContent(
                             messageId = message.id,
                             voiceNote = vn,
+                            fallbackText = message.text,
                             playbackState = voicePlaybackState,
                             onTogglePlay = { onToggleVoiceNotePlay(message.id, vn.localAudioPath) },
                             onSeek = { frac -> onSeekVoiceNote(message.id, vn.localAudioPath, frac) },
@@ -4536,13 +4718,43 @@ private fun ChatMessageRow(
             }
             }
 
-            if (!hasOutboxIndicator && exactTimeLabel.isNotBlank()) {
-                Text(
-                    text = exactTimeLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = colors.inkDim,
+            if (!hasOutboxIndicator && (message.isSteer || exactTimeLabel.isNotBlank())) {
+                Row(
                     modifier = Modifier.padding(end = 4.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (message.isSteer) {
+                        Icon(
+                            imageVector = Icons.Rounded.SubdirectoryArrowRight,
+                            contentDescription = null,
+                            tint = colors.inkDim,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        val steerStatusText = buildString {
+                            append(stringResource(R.string.chat_steer_button))
+                            if (message.isPendingSend) {
+                                append(" · ")
+                                append(stringResource(R.string.chat_steer_queued))
+                            } else if (exactTimeLabel.isNotBlank()) {
+                                append(" · ")
+                                append(exactTimeLabel)
+                            }
+                        }
+                        Text(
+                            text = steerStatusText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = colors.inkDim,
+                            modifier = Modifier.testTag("steer_caption_${message.id}"),
+                        )
+                    } else if (exactTimeLabel.isNotBlank()) {
+                        Text(
+                            text = exactTimeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = colors.inkDim,
+                        )
+                    }
+                }
             }
             }
         }
@@ -4668,8 +4880,12 @@ private fun ChatMessageRow(
                 }
 
                 if (!message.isStreaming) {
-                    val usageText = remember(message.usage, context) {
-                        message.usage?.let { formatMessageUsageCaption(context, it) }
+                    val usageText = remember(message.usage, showUsageMetrics, context) {
+                        if (showUsageMetrics) {
+                            message.usage?.let { formatMessageUsageCaption(context, it) }
+                        } else {
+                            null
+                        }
                     }
                     if (exactTimeLabel.isNotBlank() || !usageText.isNullOrBlank()) {
                         Row(
@@ -5295,6 +5511,7 @@ private fun MessageSelectOverlay(
 private fun VoiceNoteBubbleContent(
     messageId: String,
     voiceNote: VoiceNoteData,
+    fallbackText: String = "",
     playbackState: VoiceNotePlaybackState,
     onTogglePlay: () -> Unit,
     onSeek: (Float) -> Unit,
@@ -5449,6 +5666,8 @@ private fun VoiceNoteBubbleContent(
             }
         }
 
+        val resolvedTranscript = voiceNote.transcript?.takeIf { it.isNotBlank() }
+            ?: fallbackText.takeIf { it.isNotBlank() }
         if (voiceNote.isTranscribing) {
             Text(
                 text = stringResource(R.string.chat_voice_transcribing),
@@ -5456,13 +5675,13 @@ private fun VoiceNoteBubbleContent(
                 color = colors.onUserBubble.copy(alpha = 0.68f),
                 modifier = Modifier.padding(bottom = 2.dp),
             )
-        } else if (!voiceNote.transcript.isNullOrBlank()) {
+        } else if (!resolvedTranscript.isNullOrBlank()) {
             var transcriptCoords by remember(messageId) { mutableStateOf<LayoutCoordinates?>(null) }
             val toggleTranscriptLabel = stringResource(
                 if (showFullTranscript) R.string.chat_voice_collapse_transcript else R.string.chat_voice_expand_transcript,
             )
             Text(
-                text = voiceNote.transcript!!,
+                text = resolvedTranscript,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontStyle = FontStyle.Italic,
                     lineHeight = 19.sp,

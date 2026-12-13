@@ -833,4 +833,26 @@
     <string name="routine_run_status_label">Estado</string>
     <string name="routine_run_started_label">Inicio</string>
     <string name="routine_run_duration_label">Duración</string>
+
+    <!-- Pulido v0.6.2: Cola Steer T3, Selector de agentes, Visor global y Métricas -->
+    <string name="chat_steer_queued">En cola</string>
+    <string name="chat_steer_queue_one">1 steer en cola</string>
+    <string name="chat_steer_queue_many">%1$d steers en cola</string>
+    <string name="chat_steer_queue_title">Steers en cola</string>
+    <string name="chat_steer_queue_hint">Toca un mensaje para editarlo en el compositor o envíalo de inmediato.</string>
+    <string name="chat_steer_send_now">Enviar ya</string>
+    <string name="settings_usage_metrics_title">Tokens y costo en respuestas</string>
+    <string name="settings_usage_metrics_desc">Muestra tokens y costo estimado debajo de cada respuesta</string>
+    <string name="settings_visor_title">Visor de los buddies</string>
+    <string name="settings_visor_desc">Se aplica a todos los buddies animados</string>
+    <string name="settings_visor_updated">Visor cambiado a %1$s</string>
+    <string name="agent_picker_search_hint">Buscar agentes…</string>
+    <string name="agent_picker_recent">Recientes</string>
+    <string name="agent_picker_empty">No hay agentes que coincidan</string>
+    <string name="agent_picker_count">%1$d agentes</string>
+    <string name="agent_picker_selected_count">%1$d seleccionados</string>
+    <string name="agent_picker_done_count">Listo (%1$d)</string>
+    <string name="agent_picker_choose_agent">Elegir agente</string>
+    <string name="agent_picker_choose_agents">Elegir agentes</string>
+    <string name="agent_picker_runner_agent">Agente</string>
 </resources>

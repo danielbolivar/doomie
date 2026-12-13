@@ -11,4 +11,11 @@
             android:targetPackage="dev.hermes.android"
             android:targetClass="dev.hermes.android.MainActivity" />
     </shortcut>
+
+    <share-target android:targetClass="dev.hermes.android.MainActivity">
+        <data android:mimeType="text/*" />
+        <data android:mimeType="image/*" />
+        <data android:mimeType="*/*" />
+        <category android:name="dev.hermes.android.category.SHARE_TARGET" />
+    </share-target>
 </shortcuts>

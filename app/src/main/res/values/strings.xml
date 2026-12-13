@@ -833,4 +833,26 @@
     <string name="routine_run_status_label">Status</string>
     <string name="routine_run_started_label">Started</string>
     <string name="routine_run_duration_label">Duration</string>
+
+    <!-- v0.6.2 Polish: T3 Steer Queue, Agent Picker, Global Visor & Usage Metrics -->
+    <string name="chat_steer_queued">Queued</string>
+    <string name="chat_steer_queue_one">1 steer queued</string>
+    <string name="chat_steer_queue_many">%1$d steers queued</string>
+    <string name="chat_steer_queue_title">Queued steers</string>
+    <string name="chat_steer_queue_hint">Tap a message to edit it in the composer, or send it immediately.</string>
+    <string name="chat_steer_send_now">Send now</string>
+    <string name="settings_usage_metrics_title">Token &amp; cost footer</string>
+    <string name="settings_usage_metrics_desc">Show token count and estimated cost beneath agent replies</string>
+    <string name="settings_visor_title">Buddy visor</string>
+    <string name="settings_visor_desc">Applies to all animated buddies</string>
+    <string name="settings_visor_updated">Visor set to %1$s</string>
+    <string name="agent_picker_search_hint">Search agents…</string>
+    <string name="agent_picker_recent">Recent</string>
+    <string name="agent_picker_empty">No matching agents</string>
+    <string name="agent_picker_count">%1$d agents</string>
+    <string name="agent_picker_selected_count">%1$d selected</string>
+    <string name="agent_picker_done_count">Done (%1$d)</string>
+    <string name="agent_picker_choose_agent">Choose agent</string>
+    <string name="agent_picker_choose_agents">Choose agents</string>
+    <string name="agent_picker_runner_agent">Agent</string>
 </resources>

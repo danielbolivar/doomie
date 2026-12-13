@@ -125,6 +125,50 @@ class DoomieShortcutsTest {
             assertEquals(108, bmp.width)
             assertEquals(108, bmp.height)
         }
+
+        // Direct Share metadata on Buddy & Group shortcuts
+        assertTrue(agentInfo.categories?.contains(DoomieShortcuts.SHARE_TARGET_CATEGORY) == true)
+        assertTrue(groupInfo.categories?.contains(DoomieShortcuts.SHARE_TARGET_CATEGORY) == true)
+        assertEquals(
+            "agent:spark",
+            DoomieShortcuts.sessionKeyFromShortcutId(DoomieShortcuts.directShareShortcutIdFor("agent:spark")),
+        )
+        assertEquals(
+            "group:council",
+            DoomieShortcuts.sessionKeyFromShortcutId(DoomieShortcuts.directShareShortcutIdFor("group:council")),
+        )
+    }
+
+    @Test
+    fun `shortcuts xml declares share-target and MainActivity extracts direct share shortcut id`() {
+        var foundShareTarget = false
+        var shareCategory: String? = null
+        context.resources.getXml(R.xml.shortcuts).use { parser ->
+            val androidNs = "http://schemas.android.com/apk/res/android"
+            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType == XmlPullParser.START_TAG) {
+                    if (parser.name == "share-target") foundShareTarget = true
+                    if (parser.name == "category") {
+                        shareCategory = parser.getAttributeValue(androidNs, "name")
+                    }
+                }
+                parser.next()
+            }
+        }
+        assertTrue("Expected <share-target> in shortcuts.xml", foundShareTarget)
+        assertEquals(DoomieShortcuts.SHARE_TARGET_CATEGORY, shareCategory)
+
+        val directShareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Check this article")
+            putExtra(
+                androidx.core.content.pm.ShortcutManagerCompat.EXTRA_SHORTCUT_ID,
+                DoomieShortcuts.directShareShortcutIdFor("agent:spark"),
+            )
+        }
+        val target = MainActivity.extractDeepLink(directShareIntent) as DeepLinkTarget.Share
+        assertEquals("Check this article", target.text)
+        assertEquals(DoomieShortcuts.directShareShortcutIdFor("agent:spark"), target.shortcutId)
     }
 
     private fun homeItem(

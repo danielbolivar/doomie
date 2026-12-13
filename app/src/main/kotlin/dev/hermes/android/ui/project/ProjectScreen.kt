@@ -389,7 +389,7 @@ fun ProjectScreen(
             if (showKanban) {
                 HorizontalPager(
                     state = pagerState,
-                    userScrollEnabled = effectiveSection != ProjectSection.BOARD,
+                    userScrollEnabled = true,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)

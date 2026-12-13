@@ -118,6 +118,8 @@ import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.AgentPickerFieldRow
+import dev.hermes.android.ui.components.SingleAgentPickerSheet
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
@@ -325,7 +327,18 @@ fun ProjectKanbanBoard(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        if (!kanbanState.isAvailable && kanbanState.tasks.isEmpty()) {
+        if (!kanbanState.isAvailable && kanbanState.isLoading && kanbanState.tasks.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(26.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.inkMuted,
+                )
+            }
+        } else if (!kanbanState.isAvailable && kanbanState.tasks.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1443,26 +1456,25 @@ private fun KanbanTaskFormScreen(
             }
 
             if (agents.isNotEmpty()) {
-                Text(
-                    text = stringResource(R.string.kanban_assignee_label),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.inkSecondary,
+                var showAssigneePicker by rememberSaveable { mutableStateOf(false) }
+                val selectedAssignee = remember(agents, assignee) {
+                    agents.firstOrNull { it.id == assignee } ?: agents.firstOrNull()
+                }
+                AgentPickerFieldRow(
+                    label = stringResource(R.string.kanban_assignee_label),
+                    selectedAgent = selectedAssignee,
+                    fallbackLabel = selectedAssignee?.displayName ?: "",
+                    testTag = "kanban_assignee_picker",
+                    onClick = { showAssigneePicker = true },
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    agents.forEach { agent ->
-                        KanbanS3StagePill(
-                            label = agent.displayName,
-                            selected = assignee == agent.id,
-                            onClick = {
-                                MintHaptics.tap(view)
-                                assignee = agent.id
-                            },
-                        )
-                    }
+                if (showAssigneePicker) {
+                    SingleAgentPickerSheet(
+                        title = stringResource(R.string.kanban_assignee_label),
+                        agents = agents,
+                        selectedAgentId = selectedAssignee?.id.orEmpty(),
+                        onSelect = { agent -> assignee = agent.id },
+                        onDismiss = { showAssigneePicker = false },
+                    )
                 }
             }
 

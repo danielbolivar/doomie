@@ -7,12 +7,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import androidx.core.app.Person
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.IconCompat
 import dev.hermes.android.R
-import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
 import dev.hermes.android.widget.DoomieDeepLinks
@@ -26,9 +27,12 @@ import dev.hermes.android.widget.DoomieDeepLinks
  */
 object DoomieShortcuts {
 
+    const val SHARE_TARGET_CATEGORY = "dev.hermes.android.category.SHARE_TARGET"
     private const val STATIC_SHORTCUT_COUNT = 1
     private const val MAX_DYNAMIC_CHAT_ITEMS = 3
+    private const val MAX_DIRECT_SHARE_ITEMS = 4
     private const val ITEM_SHORTCUT_PREFIX = "doomie_item_"
+    private const val DIRECT_SHARE_PREFIX = "doomie_share_"
     private const val PINNED_ITEM_PREFIX = "doomie_pin_item_"
     private const val ICON_SIZE_PX = 108
 
@@ -36,6 +40,38 @@ object DoomieShortcuts {
     private const val MIDNIGHT_MINT = 0xFF60A5FA.toInt()
     private const val TALK_DISC_BG = 0xFF17322A.toInt()
     private const val EYE_WHITE = 0xFFF4FFFB.toInt()
+    private const val EYE_DARK = 0xFF0F1117.toInt()
+
+    fun directShareShortcutIdFor(sessionKey: String): String =
+        "$DIRECT_SHARE_PREFIX$sessionKey"
+
+    fun sessionKeyFromShortcutId(shortcutId: String?): String? {
+        val raw = shortcutId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return when {
+            raw.startsWith(DIRECT_SHARE_PREFIX) -> raw.removePrefix(DIRECT_SHARE_PREFIX).takeIf { it.isNotBlank() }
+            raw.startsWith("agent:") || raw.startsWith("group:") -> raw
+            else -> null
+        }
+    }
+
+    fun selectDirectShareItems(
+        items: List<HomeListItem>,
+        maxCount: Int = MAX_DIRECT_SHARE_ITEMS,
+    ): List<HomeListItem> {
+        val shareable = items.filter { it.kind == HomeItemKind.AGENT || it.kind == HomeItemKind.GROUP }
+        return selectShortcutItems(shareable, maxCount = maxCount)
+    }
+
+    /**
+     * Reports shortcut usage to Android so Doomie buddies rank higher in the system Share Sheet
+     * and Direct Share row.
+     */
+    fun reportChatUsed(context: Context, sessionKey: String) {
+        if (!sessionKey.startsWith("agent:") && !sessionKey.startsWith("group:")) return
+        runCatching {
+            ShortcutManagerCompat.reportShortcutUsed(context, directShareShortcutIdFor(sessionKey))
+        }
+    }
 
     /**
      * Picks up to [maxCount] items for the launcher long-press menu:
@@ -55,11 +91,13 @@ object DoomieShortcuts {
 
     /**
      * Publishes dynamic shortcuts (up to 3 pinned/recent agents, groups, or projects)
-     * alongside the static `New chat` shortcut for a clean 4-slot launcher menu.
+     * alongside the static `New chat` shortcut for a clean 4-slot launcher menu,
+     * plus long-lived Android Direct Share targets (with Buddy/Group avatars) for quick sharing.
      */
     fun syncDynamicShortcuts(
         context: Context,
         items: List<HomeListItem>,
+        visorColor: Int = DEFAULT_BUDDY_VISOR_HEX.toInt(),
     ) {
         runCatching {
             val launcherMax = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
@@ -67,14 +105,34 @@ object DoomieShortcuts {
             val dynamicBudget = (launcherMax - STATIC_SHORTCUT_COUNT).coerceIn(1, MAX_DYNAMIC_CHAT_ITEMS)
 
             val shortcuts = selectShortcutItems(items, maxCount = dynamicBudget).mapIndexed { index, item ->
+                val isShareable = item.kind == HomeItemKind.AGENT || item.kind == HomeItemKind.GROUP
                 buildHomeItemShortcut(
                     context = context,
                     item = item,
-                    id = shortcutIdFor(ITEM_SHORTCUT_PREFIX, item.key),
+                    id = if (isShareable) directShareShortcutIdFor(item.key) else shortcutIdFor(ITEM_SHORTCUT_PREFIX, item.key),
                     rank = index,
+                    visorColor = visorColor,
+                    enableDirectShare = isShareable,
                 )
             }
             ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)
+
+            // Ensure top pinned/recent Buddies & Groups are published as long-lived Direct Share targets
+            val publishedIds = shortcuts.map { it.id }.toSet()
+            selectDirectShareItems(items, maxCount = MAX_DIRECT_SHARE_ITEMS).forEachIndexed { idx, item ->
+                val id = directShareShortcutIdFor(item.key)
+                if (id !in publishedIds) {
+                    val shareShortcut = buildHomeItemShortcut(
+                        context = context,
+                        item = item,
+                        id = id,
+                        rank = idx,
+                        visorColor = visorColor,
+                        enableDirectShare = true,
+                    )
+                    ShortcutManagerCompat.pushDynamicShortcut(context, shareShortcut)
+                }
+            }
         }
     }
 
@@ -85,13 +143,19 @@ object DoomieShortcuts {
     /**
      * Triggers the native Android "Add to Home screen" dialog for a specific Agent, Group, or Project.
      */
-    fun requestPinHomeItemShortcut(context: Context, item: HomeListItem): Boolean {
+    fun requestPinHomeItemShortcut(
+        context: Context,
+        item: HomeListItem,
+        visorColor: Int = DEFAULT_BUDDY_VISOR_HEX.toInt(),
+    ): Boolean {
         if (!isPinShortcutSupported(context)) return false
         val info = buildHomeItemShortcut(
             context = context,
             item = item,
             id = shortcutIdFor(PINNED_ITEM_PREFIX, item.key),
             rank = 0,
+            visorColor = visorColor,
+            enableDirectShare = false,
         )
         return runCatching {
             ShortcutManagerCompat.requestPinShortcut(context, info, null)
@@ -103,6 +167,8 @@ object DoomieShortcuts {
         item: HomeListItem,
         id: String,
         rank: Int,
+        visorColor: Int = DEFAULT_BUDDY_VISOR_HEX.toInt(),
+        enableDirectShare: Boolean = item.kind == HomeItemKind.AGENT || item.kind == HomeItemKind.GROUP,
     ): ShortcutInfoCompat {
         val shortLabel = item.title.trim().ifBlank { context.getString(R.string.app_name) }.take(22)
         val longLabel = when (item.kind) {
@@ -124,21 +190,36 @@ object DoomieShortcuts {
             )
         }
         val bitmap = when (item.kind) {
-            HomeItemKind.AGENT -> renderBuddyAdaptiveBitmap(item.accentHex.toInt())
+            HomeItemKind.AGENT -> renderBuddyAdaptiveBitmap(item.accentHex.toInt(), visorColor)
             HomeItemKind.GROUP -> renderGroupAdaptiveBitmap(
                 primaryAccent = item.accentHex.toInt(),
                 secondaryAccent = item.secondaryAccentHex.toInt(),
+                visorColor = visorColor,
             )
             HomeItemKind.PROJECT -> renderProjectAdaptiveBitmap(item.accentHex.toInt())
         }
+        val icon = IconCompat.createWithAdaptiveBitmap(bitmap)
 
-        return ShortcutInfoCompat.Builder(context, id)
+        val builder = ShortcutInfoCompat.Builder(context, id)
             .setShortLabel(shortLabel)
             .setLongLabel(longLabel)
-            .setIcon(IconCompat.createWithAdaptiveBitmap(bitmap))
+            .setIcon(icon)
             .setIntent(intent)
             .setRank(rank)
-            .build()
+
+        if (enableDirectShare) {
+            builder
+                .setLongLived(true)
+                .setCategories(setOf(SHARE_TARGET_CATEGORY))
+                .setPerson(
+                    Person.Builder()
+                        .setName(shortLabel)
+                        .setKey(item.key)
+                        .setIcon(icon)
+                        .build(),
+                )
+        }
+        return builder.build()
     }
 
     internal fun renderTalkAdaptiveBitmap(): Bitmap {
@@ -168,7 +249,10 @@ object DoomieShortcuts {
         return bitmap
     }
 
-    internal fun renderBuddyAdaptiveBitmap(accentColor: Int): Bitmap {
+    internal fun renderBuddyAdaptiveBitmap(
+        accentColor: Int,
+        visorColor: Int = MIDNIGHT_BG,
+    ): Bitmap {
         val bitmap = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val bgColor = ColorUtils.blendARGB(MIDNIGHT_BG, accentColor, 0.24f)
@@ -177,6 +261,7 @@ object DoomieShortcuts {
         val earAndStem = ColorUtils.blendARGB(accentColor, Color.BLACK, 0.38f)
         val bottomShade = ColorUtils.blendARGB(accentColor, Color.BLACK, 0.22f)
         val tipHighlight = ColorUtils.blendARGB(accentColor, Color.WHITE, 0.72f)
+        val eyeColor = if (ColorUtils.calculateLuminance(visorColor) > 0.52) EYE_DARK else EYE_WHITE
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
@@ -222,12 +307,12 @@ object DoomieShortcuts {
         canvas.drawOval(RectF(28f, 71f, 80f, 94f), paint)
         canvas.restore()
 
-        // Obsidian faceplate
-        paint.color = MIDNIGHT_BG
+        // Visor faceplate
+        paint.color = visorColor
         canvas.drawRoundRect(RectF(37.2f, 49.5f, 70.8f, 70f), 10.25f, 10.25f, paint)
 
-        // Bright pill eyes
-        paint.color = EYE_WHITE
+        // Crisp pill eyes
+        paint.color = eyeColor
         canvas.drawRoundRect(RectF(44.5f, 54.8f, 49.3f, 62.6f), 2.4f, 2.4f, paint)
         canvas.drawRoundRect(RectF(58.7f, 54.8f, 63.5f, 62.6f), 2.4f, 2.4f, paint)
 
@@ -246,7 +331,11 @@ object DoomieShortcuts {
         return bitmap
     }
 
-    internal fun renderGroupAdaptiveBitmap(primaryAccent: Int, secondaryAccent: Int): Bitmap {
+    internal fun renderGroupAdaptiveBitmap(
+        primaryAccent: Int,
+        secondaryAccent: Int,
+        visorColor: Int = MIDNIGHT_BG,
+    ): Bitmap {
         val bitmap = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val bgColor = ColorUtils.blendARGB(MIDNIGHT_BG, primaryAccent, 0.22f)
@@ -255,12 +344,12 @@ object DoomieShortcuts {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
         // Back buddy (right)
-        drawMiniBuddyFace(canvas, paint, cx = 63f, cy = 53f, radius = 15.5f, accent = secondaryAccent)
+        drawMiniBuddyFace(canvas, paint, cx = 63f, cy = 53f, radius = 15.5f, accent = secondaryAccent, visorColor = visorColor)
         // Subtle separation ring around front buddy
         paint.color = bgColor
         canvas.drawCircle(44.5f, 57.5f, 18.2f, paint)
         // Front buddy (left)
-        drawMiniBuddyFace(canvas, paint, cx = 44.5f, cy = 57.5f, radius = 16.2f, accent = primaryAccent)
+        drawMiniBuddyFace(canvas, paint, cx = 44.5f, cy = 57.5f, radius = 16.2f, accent = primaryAccent, visorColor = visorColor)
         return bitmap
     }
 
@@ -271,12 +360,14 @@ object DoomieShortcuts {
         cy: Float,
         radius: Float,
         accent: Int,
+        visorColor: Int = MIDNIGHT_BG,
     ) {
+        val eyeColor = if (ColorUtils.calculateLuminance(visorColor) > 0.52) EYE_DARK else EYE_WHITE
         paint.color = accent
         canvas.drawCircle(cx, cy, radius, paint)
         val visorW = radius * 1.42f
         val visorH = radius * 0.86f
-        paint.color = MIDNIGHT_BG
+        paint.color = visorColor
         canvas.drawRoundRect(
             RectF(cx - visorW / 2f, cy - visorH / 2f, cx + visorW / 2f, cy + visorH / 2f),
             visorH / 2f,
@@ -286,7 +377,7 @@ object DoomieShortcuts {
         val eyeW = radius * 0.24f
         val eyeH = radius * 0.42f
         val eyeOffset = radius * 0.34f
-        paint.color = EYE_WHITE
+        paint.color = eyeColor
         canvas.drawRoundRect(
             RectF(cx - eyeOffset - eyeW / 2f, cy - eyeH / 2f, cx - eyeOffset + eyeW / 2f, cy + eyeH / 2f),
             eyeW / 2f,

@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -179,11 +180,15 @@ import dev.hermes.android.ui.chat.BuddyShapeGrid
 import dev.hermes.android.ui.chat.BuddyVisorSwatchesRow
 import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.AgentPickerFieldRow
 import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.components.MultiAgentPickerFieldRow
+import dev.hermes.android.ui.components.MultiAgentPickerSheet
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RollingCounterText
+import dev.hermes.android.ui.components.SingleAgentPickerSheet
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.components.tintaMinTouchTarget
@@ -1240,13 +1245,6 @@ fun HomeScreen(
                         }
                     }
                 }
-                BuddyVisorSwatchesRow(
-                    selectedVisor = selectedVisor,
-                    onSelectVisor = { visorHex ->
-                        MintHaptics.tap(view)
-                        selectedVisor = visorHex
-                    },
-                )
                 TintaSheetTextField(
                     value = agentName,
                     onValueChange = { agentName = it },
@@ -1344,70 +1342,45 @@ fun HomeScreen(
                     placeholder = stringResource(R.string.home_create_group_name_hint),
                     modifier = Modifier.testTag("create_group_name_field"),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.home_create_group_agents_label),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkSecondary,
-                    )
-                    Text(
-                        text = stringResource(R.string.home_create_group_selected_count, selectedMembers.size, 2, 6),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (validGroupMembers) colors.inkMuted else colors.amber,
+                var showGroupMembersPicker by rememberSaveable { mutableStateOf(false) }
+                val pickedGroupAgents = remember(agents, selectedMembers) {
+                    selectedMembers.mapNotNull { id -> agents.firstOrNull { it.id == id } }
+                }
+                val groupMembersSubtitle = when {
+                    pickedGroupAgents.isEmpty() -> stringResource(R.string.home_create_group_selected_count, 0, 2, 6)
+                    pickedGroupAgents.size <= 3 -> pickedGroupAgents.joinToString(", ") { it.displayName }
+                    else -> stringResource(
+                        R.string.settings_agents_summary_overflow,
+                        pickedGroupAgents.take(2).joinToString(", ") { it.displayName },
+                        pickedGroupAgents.size - 2,
                     )
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    agents.forEach { agent ->
-                        val picked = agent.id in selectedMembers
-                        Surface(
-                            shape = CircleShape,
-                            color = if (picked) colors.primary else colors.surfaceElevated,
-                            modifier = Modifier
-                                .tintaMinTouchTarget()
-                                .clip(CircleShape)
-                                .clickable {
-                                    if (picked) {
-                                        MintHaptics.tap(view)
-                                        selectedMembers = selectedMembers - agent.id
-                                    } else if (selectedMembers.size < 6) {
-                                        MintHaptics.tap(view)
-                                        selectedMembers = selectedMembers + agent.id
-                                    } else {
-                                        MintHaptics.reject(view)
-                                    }
-                                },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AgentAvatar(
-                                    mood = BuddyMood.IDLE,
-                                    size = 24.dp,
-                                    accentColor = Color(agent.accentHex),
-                                    avatarDataUrl = agent.avatarDataUrl,
-                                    buddyShape = agent.buddyShape,
-                                    animationSeed = agent.id,
-                                    showDisc = false,
-                                )
-                                Text(
-                                    text = agent.displayName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (picked) colors.onPrimary else colors.ink,
-                                )
+                MultiAgentPickerFieldRow(
+                    label = stringResource(R.string.home_create_group_agents_label),
+                    selectedAgents = pickedGroupAgents,
+                    summaryLabel = stringResource(R.string.home_create_group_selected_count, selectedMembers.size, 2, 6),
+                    subtitle = groupMembersSubtitle,
+                    testTag = "create_group_agents_picker",
+                    onClick = { showGroupMembersPicker = true },
+                )
+                if (showGroupMembersPicker && agents.isNotEmpty()) {
+                    MultiAgentPickerSheet(
+                        title = stringResource(R.string.home_create_group_agents_label),
+                        agents = agents,
+                        selectedAgentIds = selectedMembers.toSet(),
+                        minSelection = 0,
+                        maxSelection = 6,
+                        onToggleAgent = { agentId ->
+                            selectedMembers = if (agentId in selectedMembers) {
+                                selectedMembers - agentId
+                            } else if (selectedMembers.size < 6) {
+                                selectedMembers + agentId
+                            } else {
+                                selectedMembers
                             }
-                        }
-                    }
+                        },
+                        onDismiss = { showGroupMembersPicker = false },
+                    )
                 }
                 TintaSheetTextField(
                     value = groupContext,
@@ -1493,28 +1466,25 @@ fun HomeScreen(
                     placeholder = stringResource(R.string.home_create_project_path_hint),
                 )
                 if (agents.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.home_create_project_default_agent),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkSecondary,
+                    var showProjectAgentPicker by rememberSaveable { mutableStateOf(false) }
+                    val selectedProjectAgent = remember(agents, selectedAgentId) {
+                        agents.firstOrNull { it.id == selectedAgentId } ?: agents.firstOrNull()
+                    }
+                    AgentPickerFieldRow(
+                        label = stringResource(R.string.home_create_project_default_agent),
+                        selectedAgent = selectedProjectAgent,
+                        fallbackLabel = selectedProjectAgent?.displayName ?: "",
+                        testTag = "create_project_agent_picker",
+                        onClick = { showProjectAgentPicker = true },
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        agents.forEach { agent ->
-                            val picked = agent.id == selectedAgentId
-                            SelectableChip(
-                                label = agent.displayName,
-                                selected = picked,
-                                onClick = {
-                                    MintHaptics.tap(view)
-                                    selectedAgentId = agent.id
-                                },
-                            )
-                        }
+                    if (showProjectAgentPicker) {
+                        SingleAgentPickerSheet(
+                            title = stringResource(R.string.home_create_project_default_agent),
+                            agents = agents,
+                            selectedAgentId = selectedProjectAgent?.id.orEmpty(),
+                            onSelect = { agent -> selectedAgentId = agent.id },
+                            onDismiss = { showProjectAgentPicker = false },
+                        )
                     }
                 }
                 TintaSheetTextField(
@@ -1628,10 +1598,11 @@ private fun TintaMorphDock(
             )
             .testTag("home_morph_dock"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
             modifier = Modifier
+                .weight(1f, fill = false)
                 .onSizeChanged { tabsRowWidthPx = it.width.coerceAtLeast(1) }
                 .pointerInput(tabs) {
                     var currentX = 0f
@@ -1663,7 +1634,7 @@ private fun TintaMorphDock(
                     )
                 },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             tabs.forEachIndexed { idx, (filter, label, icon) ->
                 val selected = activeFilter == filter
@@ -1686,7 +1657,7 @@ private fun TintaMorphDock(
                             tabBoundsPx[idx] = left to (left + coords.size.width.toFloat())
                         }
                         .height(MintTouch.chip)
-                        .defaultMinSize(minWidth = MintTouch.chip)
+                        .defaultMinSize(minWidth = 38.dp)
                         .tactilePress(interaction, 0.93f)
                         .clip(CircleShape)
                         .background(pillBg)
@@ -1695,7 +1666,7 @@ private fun TintaMorphDock(
                             indication = null,
                             onClick = { onSelectFilter(filter) },
                         )
-                        .padding(horizontal = if (selected) 13.dp else 10.dp)
+                        .padding(horizontal = if (selected) 11.dp else 8.dp)
                         .semantics { contentDescription = label }
                         .testTag("home_filter_${filter.name.lowercase()}"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1730,14 +1701,16 @@ private fun TintaMorphDock(
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.ink,
                             maxLines = 1,
-                            modifier = Modifier.padding(start = 6.dp),
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 5.dp),
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.width(2.dp))
+        Spacer(modifier = Modifier.width(6.dp))
 
         // Inverted circular "+" button inside the dock (rotates smoothly 45° to "×" when speed-dial is open)
         val addInteraction = remember { MutableInteractionSource() }
@@ -1756,7 +1729,7 @@ private fun TintaMorphDock(
         }
         Box(
             modifier = Modifier
-                .size(MintTouch.chip)
+                .requiredSize(MintTouch.chip)
                 .tactilePress(addInteraction, 0.90f)
                 .clip(CircleShape)
                 .background(if (isAddMenuOpen) colors.surfaceElevated else colors.primary)

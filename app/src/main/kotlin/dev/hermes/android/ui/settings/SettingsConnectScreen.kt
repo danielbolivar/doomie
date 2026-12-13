@@ -64,12 +64,14 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -79,6 +81,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewKanban
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,6 +99,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -115,6 +119,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -142,8 +148,14 @@ import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.notifications.NotificationChannels
+import dev.hermes.android.ui.chat.BuddyVisorSwatchesRow
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.AgentPickerFieldRow
+import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.components.MultiAgentPickerFieldRow
+import dev.hermes.android.ui.components.MultiAgentPickerSheet
 import dev.hermes.android.ui.components.RollingCounterText
+import dev.hermes.android.ui.components.SingleAgentPickerSheet
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.components.tintaMinTouchTarget
@@ -156,6 +168,7 @@ import dev.hermes.android.ui.theme.tactilePress
 
 enum class SettingsSection(val title: String) {
     ROOT("Settings"),
+    APPEARANCE("Appearance"),
     NOTIFICATIONS("Notifications & sync"),
     VOICE("Voice & transcription"),
     WORKSPACE("Workspace"),
@@ -165,6 +178,7 @@ enum class SettingsSection(val title: String) {
 @StringRes
 private fun SettingsSection.titleRes(): Int = when (this) {
     SettingsSection.ROOT -> R.string.settings_title
+    SettingsSection.APPEARANCE -> R.string.settings_appearance
     SettingsSection.NOTIFICATIONS -> R.string.settings_notifications_sync
     SettingsSection.VOICE -> R.string.settings_voice_transcription
     SettingsSection.WORKSPACE -> R.string.settings_workspace
@@ -197,6 +211,9 @@ fun SettingsConnectScreen(
     onCancelParakeetDownload: () -> Unit = {},
     onDeleteParakeetModel: () -> Unit = {},
     onSetThemeMode: (ThemeMode) -> Unit = {},
+    onSetThemeModeWithOrigin: ((ThemeMode, Offset) -> Unit)? = null,
+    onSetGlobalBuddyVisorHex: (Long) -> Unit = {},
+    onSetShowUsageMetrics: (Boolean) -> Unit = {},
     onSetShowGroups: (Boolean) -> Unit = {},
     onSetShowProjects: (Boolean) -> Unit = {},
     onSetShowKanban: (Boolean) -> Unit = {},
@@ -536,16 +553,11 @@ fun SettingsConnectScreen(
                                     title = stringResource(R.string.settings_appearance),
                                     subtitle = stringResource(R.string.settings_appearance_subtitle),
                                     valuePill = themeLabel,
-                                    showChevron = false,
+                                    showChevron = true,
                                     testTag = "settings_row_appearance",
                                     onClick = {
-                                        MintHaptics.segmentTick(view)
-                                        val next = when (settings.themeMode) {
-                                            ThemeMode.SYSTEM -> ThemeMode.DARK
-                                            ThemeMode.DARK -> ThemeMode.LIGHT
-                                            ThemeMode.LIGHT -> ThemeMode.SYSTEM
-                                        }
-                                        onSetThemeMode(next)
+                                        MintHaptics.tap(view)
+                                        activeSection = SettingsSection.APPEARANCE
                                     },
                                 )
                                 HorizontalDivider(
@@ -703,6 +715,27 @@ fun SettingsConnectScreen(
                                     }
                                 }
                             }
+                        }
+
+                        SettingsSection.APPEARANCE -> {
+                            AppearanceSubpageContent(
+                                settings = settings,
+                                previewAccentHex = agents.firstOrNull { it.id == defaultAgentId }?.accentHex
+                                    ?: agents.firstOrNull()?.accentHex
+                                    ?: 0xFF60A5FAL,
+                                previewShape = agents.firstOrNull { it.id == defaultAgentId }?.buddyShape
+                                    ?: agents.firstOrNull()?.buddyShape
+                                    ?: dev.hermes.android.core.model.BuddyShape.CLASSIC,
+                                onSelectThemeMode = { mode, origin ->
+                                    if (onSetThemeModeWithOrigin != null) {
+                                        onSetThemeModeWithOrigin(mode, origin)
+                                    } else {
+                                        onSetThemeMode(mode)
+                                    }
+                                },
+                                onSelectGlobalVisor = onSetGlobalBuddyVisorHex,
+                                onSetShowUsageMetrics = onSetShowUsageMetrics,
+                            )
                         }
 
                         SettingsSection.NOTIFICATIONS -> {
@@ -977,6 +1010,238 @@ private fun SettingsIndexRow(
 }
 
 @Composable
+private fun AppearanceSubpageContent(
+    settings: StoredSettings,
+    previewAccentHex: Long,
+    previewShape: dev.hermes.android.core.model.BuddyShape,
+    onSelectThemeMode: (ThemeMode, Offset) -> Unit,
+    onSelectGlobalVisor: (Long) -> Unit,
+    onSetShowUsageMetrics: (Boolean) -> Unit,
+) {
+    val view = LocalView.current
+    val colors = Tinta.colors
+    var visorFeedbackLabel by remember { mutableStateOf<String?>(null) }
+    var visorBounceTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(visorBounceTick) {
+        if (visorBounceTick > 0) {
+            kotlinx.coroutines.delay(1500L)
+            visorFeedbackLabel = null
+        }
+    }
+
+    val visorLabels = listOf(
+        0xFF09090BL to stringResource(R.string.visor_obsidian),
+        0xFFFFFFFFL to stringResource(R.string.visor_paper),
+        0xFF1E293BL to stringResource(R.string.visor_slate),
+        0xFF172554L to stringResource(R.string.visor_midnight),
+        0xFF271C19L to stringResource(R.string.visor_espresso),
+        0xFFF4EFE6L to stringResource(R.string.visor_cream),
+    )
+    val visorNameByRgb = remember(visorLabels) {
+        visorLabels.associate { (hex, name) -> (hex and 0xFFFFFFL) to name }
+    }
+
+    // 1. Theme selector with exact button-origin Circular Reveal coordinates
+    TintaSettingsBlock {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_appearance),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.ink,
+                )
+                Text(
+                    text = stringResource(R.string.settings_appearance_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val options = listOf(
+                    Triple(ThemeMode.SYSTEM, stringResource(R.string.settings_theme_auto), Icons.Rounded.Contrast),
+                    Triple(ThemeMode.DARK, stringResource(R.string.settings_theme_dark), Icons.Rounded.DarkMode),
+                    Triple(ThemeMode.LIGHT, stringResource(R.string.settings_theme_light), Icons.Rounded.LightMode),
+                )
+                options.forEach { (mode, label, icon) ->
+                    val selected = settings.themeMode == mode
+                    val interaction = remember { MutableInteractionSource() }
+                    var buttonCenter by remember { mutableStateOf(Offset.Zero) }
+                    val bgColor by animateColorAsState(
+                        targetValue = if (selected) colors.primary else colors.surfaceElevated,
+                        animationSpec = tween(220),
+                        label = "themeBtnBg",
+                    )
+                    val fgColor by animateColorAsState(
+                        targetValue = if (selected) colors.onPrimary else colors.ink,
+                        animationSpec = tween(220),
+                        label = "themeBtnFg",
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = MintTouch.chip)
+                            .onGloballyPositioned { coords ->
+                                val pos = coords.positionInRoot()
+                                buttonCenter = Offset(
+                                    x = pos.x + coords.size.width / 2f,
+                                    y = pos.y + coords.size.height / 2f,
+                                )
+                            }
+                            .tactilePress(interaction, 0.96f)
+                            .clip(CircleShape)
+                            .background(bgColor)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                MintHaptics.segmentTick(view)
+                                onSelectThemeMode(mode, buttonCenter)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .testTag("settings_theme_${mode.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = fgColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Global Buddy Visor Color with live animated preview + instant feedback
+    TintaSettingsBlock {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_visor_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_visor_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                }
+                val activeVisorName = visorNameByRgb[settings.globalBuddyVisorHex and 0xFFFFFFL]
+                    ?: stringResource(R.string.visor_obsidian)
+                Text(
+                    text = activeVisorName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("settings_active_visor_pill"),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(MintShapes.md))
+                    .background(colors.surfaceElevated)
+                    .padding(vertical = 18.dp, horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MidnightMintBuddy(
+                    mood = if (visorFeedbackLabel != null) BuddyMood.HAPPY else BuddyMood.IDLE,
+                    size = 80.dp,
+                    accentColor = Color(previewAccentHex),
+                    visorColor = Color(settings.globalBuddyVisorHex),
+                    shape = previewShape,
+                    animationSeed = "appearance-visor-preview",
+                    showDisc = false,
+                )
+                AnimatedVisibility(
+                    visible = visorFeedbackLabel != null,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(220)),
+                ) {
+                    Text(
+                        text = visorFeedbackLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.accent,
+                        modifier = Modifier.testTag("settings_visor_feedback"),
+                    )
+                }
+            }
+
+            val updatedTemplate = stringResource(R.string.settings_visor_updated, "%s")
+            BuddyVisorSwatchesRow(
+                selectedVisor = settings.globalBuddyVisorHex,
+                onSelectVisor = { visorHex ->
+                    MintHaptics.confirm(view)
+                    onSelectGlobalVisor(visorHex)
+                    val pickedName = visorNameByRgb[visorHex and 0xFFFFFFL] ?: ""
+                    if (pickedName.isNotBlank()) {
+                        visorFeedbackLabel = updatedTemplate.replace("%s", pickedName)
+                        visorBounceTick++
+                    }
+                },
+            )
+        }
+    }
+
+    // 3. Token & cost footer visibility toggle (off by default)
+    TintaSettingsBlock {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            CapabilitySwitchRow(
+                icon = Icons.Rounded.Visibility,
+                title = stringResource(R.string.settings_usage_metrics_title),
+                subtitle = stringResource(R.string.settings_usage_metrics_desc),
+                checked = settings.showUsageMetrics,
+                testTag = "settings_usage_metrics_switch",
+                onCheckedChange = { enabled ->
+                    MintHaptics.toggle(view, enabled)
+                    onSetShowUsageMetrics(enabled)
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun NotificationsSubpageContent(
     settings: StoredSettings,
     agents: List<AgentProfile>,
@@ -1039,7 +1304,7 @@ private fun NotificationsSubpageContent(
     }
 
     AnimatedVisibility(visible = settings.privateNotificationsEnabled) {
-        var customAgentsExpanded by rememberSaveable { mutableStateOf(false) }
+        var showNotifAgentsPicker by rememberSaveable { mutableStateOf(false) }
         val enabledAgents = remember(agents, settings.notifiedAgentIds) {
             agents.filter { it.id in settings.notifiedAgentIds }
         }
@@ -1075,9 +1340,9 @@ private fun NotificationsSubpageContent(
                         onSelect = { scope ->
                             MintHaptics.segmentTick(view)
                             if (scope == NotificationScope.CUSTOM && settings.notificationScope != NotificationScope.CUSTOM) {
-                                customAgentsExpanded = true
+                                showNotifAgentsPicker = true
                             } else if (scope != NotificationScope.CUSTOM) {
-                                customAgentsExpanded = false
+                                showNotifAgentsPicker = false
                             }
                             onSetNotificationScope(scope)
                         },
@@ -1086,174 +1351,27 @@ private fun NotificationsSubpageContent(
                     AnimatedVisibility(
                         visible = settings.notificationScope == NotificationScope.CUSTOM && agents.isNotEmpty(),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(MintShapes.sm))
-                                .background(colors.surfaceElevated),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .tintaMinTouchTarget()
-                                    .clickable {
-                                        MintHaptics.tap(view)
-                                        customAgentsExpanded = !customAgentsExpanded
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp)
-                                    .testTag("notif_custom_agent_dropdown"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_selected_agents),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.ink,
-                                    )
-                                    Text(
-                                        text = customSummary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (enabledAgents.isNotEmpty()) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        enabledAgents.take(3).forEach { agent ->
-                                            AgentAvatar(
-                                                mood = BuddyMood.IDLE,
-                                                size = 20.dp,
-                                                accentColor = Color(agent.accentHex),
-                                                visorColor = Color(agent.visorHex),
-                                                avatarDataUrl = agent.avatarDataUrl,
-                                                buddyShape = agent.buddyShape,
-                                                animationSeed = agent.id,
-                                                showDisc = false,
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = stringResource(R.string.settings_agents_fraction, enabledAgents.size, agents.size),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkSecondary,
-                                )
-                                val agentsChevronAngle by animateFloatAsState(
-                                    targetValue = if (customAgentsExpanded) 180f else 0f,
-                                    animationSpec = tween(200),
-                                    label = "agentsChevronAngle",
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.ExpandMore,
-                                    contentDescription = stringResource(
-                                        if (customAgentsExpanded) {
-                                            R.string.settings_collapse_agents
-                                        } else {
-                                            R.string.settings_choose_agents
-                                        },
-                                    ),
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .rotate(agentsChevronAngle),
-                                )
-                            }
-
-                            AnimatedVisibility(visible = customAgentsExpanded) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp)
-                                        .padding(bottom = 6.dp)
-                                        .testTag("notif_custom_agent_list"),
-                                ) {
-                                    HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
-                                    agents.forEachIndexed { idx, agent ->
-                                        if (idx > 0) {
-                                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-                                        }
-                                        val allowed = agent.id in settings.notifiedAgentIds
-                                        val isDefault = agent.id == defaultAgentId
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .tintaMinTouchTarget()
-                                                .clickable {
-                                                    MintHaptics.tap(view)
-                                                    onToggleAgentNotification(agent.id)
-                                                }
-                                                .padding(vertical = 8.dp)
-                                                .testTag("notif_agent_switch_${agent.id}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            AgentAvatar(
-                                                mood = BuddyMood.IDLE,
-                                                size = 24.dp,
-                                                accentColor = Color(agent.accentHex),
-                                                visorColor = Color(agent.visorHex),
-                                                avatarDataUrl = agent.avatarDataUrl,
-                                                buddyShape = agent.buddyShape,
-                                                animationSeed = agent.id,
-                                                showDisc = false,
-                                            )
-                                            Row(
-                                                modifier = Modifier.weight(1f),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Text(
-                                                    text = agent.displayName,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = if (allowed) colors.ink else colors.inkMuted,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                if (isDefault) {
-                                                    Text(
-                                                        text = stringResource(R.string.settings_notify_default),
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                                        color = colors.inkMuted,
-                                                        modifier = Modifier
-                                                            .clip(CircleShape)
-                                                            .background(colors.surface3)
-                                                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                                                    )
-                                                }
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (allowed) colors.primary else colors.surface3,
-                                                    ),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                if (allowed) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = stringResource(R.string.settings_enabled),
-                                                        tint = colors.onPrimary,
-                                                        modifier = Modifier.size(14.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        MultiAgentPickerFieldRow(
+                            label = stringResource(R.string.settings_selected_agents),
+                            selectedAgents = enabledAgents,
+                            summaryLabel = stringResource(R.string.settings_agents_fraction, enabledAgents.size, agents.size),
+                            subtitle = customSummary,
+                            testTag = "notif_custom_agent_dropdown",
+                            onClick = { showNotifAgentsPicker = true },
+                        )
                     }
                 }
+            }
+
+            if (showNotifAgentsPicker && agents.isNotEmpty()) {
+                MultiAgentPickerSheet(
+                    title = stringResource(R.string.settings_selected_agents),
+                    agents = agents,
+                    selectedAgentIds = settings.notifiedAgentIds,
+                    minSelection = 0,
+                    onToggleAgent = onToggleAgentNotification,
+                    onDismiss = { showNotifAgentsPicker = false },
+                )
             }
 
             TintaSettingsBlock {
@@ -1473,73 +1591,28 @@ private fun VoiceSubpageContent(
     val colors = Tinta.colors
 
     if (agents.isNotEmpty()) {
-        TintaSettingsBlock {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .testTag("settings_default_talk_agent_block"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_default_talk_agent),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = stringResource(R.string.settings_default_talk_agent_desc),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.inkMuted,
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    agents.forEach { agent ->
-                        val selected = agent.id == defaultAgentId ||
-                            (defaultAgentId.isBlank() && agent == agents.first())
-                        Surface(
-                            shape = CircleShape,
-                            color = if (selected) colors.primary else colors.surfaceElevated,
-                            border = if (selected) null else BorderStroke(0.75.dp, colors.hairline),
-                            modifier = Modifier
-                                .tintaMinTouchTarget()
-                                .clip(CircleShape)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    onSelectDefaultTalkAgent(agent.id, agent.displayName)
-                                }
-                                .testTag("default_talk_agent_${agent.id}"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AgentAvatar(
-                                    mood = BuddyMood.IDLE,
-                                    size = 22.dp,
-                                    accentColor = Color(agent.accentHex),
-                                    visorColor = Color(agent.visorHex),
-                                    avatarDataUrl = agent.avatarDataUrl,
-                                    buddyShape = agent.buddyShape,
-                                    animationSeed = agent.id,
-                                    showDisc = false,
-                                )
-                                Text(
-                                    text = agent.displayName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) colors.onPrimary else colors.ink,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+        var showTalkAgentPicker by rememberSaveable { mutableStateOf(false) }
+        val selectedTalkAgent = remember(agents, defaultAgentId) {
+            agents.firstOrNull { it.id == defaultAgentId } ?: agents.firstOrNull()
+        }
+        AgentPickerFieldRow(
+            label = stringResource(R.string.settings_default_talk_agent),
+            subtitle = stringResource(R.string.settings_default_talk_agent_desc),
+            selectedAgent = selectedTalkAgent,
+            fallbackLabel = selectedTalkAgent?.displayName ?: "",
+            testTag = "settings_default_talk_agent_block",
+            onClick = { showTalkAgentPicker = true },
+        )
+        if (showTalkAgentPicker) {
+            SingleAgentPickerSheet(
+                title = stringResource(R.string.settings_default_talk_agent),
+                agents = agents,
+                selectedAgentId = selectedTalkAgent?.id.orEmpty(),
+                onSelect = { agent ->
+                    onSelectDefaultTalkAgent(agent.id, agent.displayName)
+                },
+                onDismiss = { showTalkAgentPicker = false },
+            )
         }
     }
 

@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.BackgroundSyncMode
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SavedServerEntry
@@ -54,6 +55,8 @@ data class StoredSettings(
     val showKanban: Boolean = true,
     val showRoutines: Boolean = true,
     val showAgentTechnicalTags: Boolean = false,
+    val showUsageMetrics: Boolean = false,
+    val globalBuddyVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
     val universalSearchEnabled: Boolean = true,
     val savedServers: List<SavedServerEntry> = emptyList(),
     val pushEnabled: Boolean = false,
@@ -107,6 +110,8 @@ class PreferencesStore(
         val SHOW_KANBAN = booleanPreferencesKey("show_kanban")
         val SHOW_ROUTINES = booleanPreferencesKey("show_routines")
         val SHOW_AGENT_TECHNICAL_TAGS = booleanPreferencesKey("show_agent_technical_tags")
+        val SHOW_USAGE_METRICS = booleanPreferencesKey("show_usage_metrics")
+        val GLOBAL_BUDDY_VISOR_HEX = longPreferencesKey("global_buddy_visor_hex")
         val UNIVERSAL_SEARCH_ENABLED = booleanPreferencesKey("universal_search_enabled")
         val SAVED_SERVERS = stringPreferencesKey("saved_servers")
         val PUSH_ENABLED = booleanPreferencesKey("push_enabled")
@@ -219,6 +224,8 @@ class PreferencesStore(
             showKanban = prefs[Keys.SHOW_KANBAN] ?: true,
             showRoutines = prefs[Keys.SHOW_ROUTINES] ?: true,
             showAgentTechnicalTags = prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] ?: false,
+            showUsageMetrics = prefs[Keys.SHOW_USAGE_METRICS] ?: false,
+            globalBuddyVisorHex = prefs[Keys.GLOBAL_BUDDY_VISOR_HEX] ?: DEFAULT_BUDDY_VISOR_HEX,
             universalSearchEnabled = prefs[Keys.UNIVERSAL_SEARCH_ENABLED] ?: true,
             savedServers = parsedSavedServers,
             pushEnabled = prefs[Keys.PUSH_ENABLED] ?: false,
@@ -534,6 +541,20 @@ class PreferencesStore(
                 .toMutableSet()
             updated.add("$cleanId=$cleanSig")
             prefs[Keys.LAST_NOTIFIED_SIGNATURES] = updated
+        }
+    }
+
+    suspend fun setShowUsageMetrics(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SHOW_USAGE_METRICS] = enabled
+        }
+    }
+
+    suspend fun setGlobalBuddyVisorHex(visorHex: Long) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.GLOBAL_BUDDY_VISOR_HEX] = visorHex
         }
     }
 

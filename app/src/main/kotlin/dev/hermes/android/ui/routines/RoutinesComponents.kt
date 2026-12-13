@@ -128,7 +128,9 @@ import dev.hermes.android.core.model.PreviewTextFormatter
 import dev.hermes.android.core.model.RoutineRunRecord
 import dev.hermes.android.core.model.RoutineStatus
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.AgentPickerFieldRow
 import dev.hermes.android.ui.components.RichMarkdown
+import dev.hermes.android.ui.components.SingleAgentPickerSheet
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.components.tintaMinTouchTarget
@@ -2301,60 +2303,74 @@ fun CreateOrEditRoutineScreen(
             }
 
             if (allowAgentChange) {
-                Text(
-                    text = stringResource(R.string.routines_runner_label),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.inkSecondary,
-                )
-                FlowRow(
+                var showRunnerAgentPicker by rememberSaveable { mutableStateOf(false) }
+                val selectedRunnerAgent = remember(agents, selectedAgentId) {
+                    agents.firstOrNull { it.id == selectedAgentId } ?: agents.firstOrNull()
+                }
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    agents.forEach { agent ->
-                        val picked = !isScriptOnly && selectedAgentId == agent.id
-                        Box(
-                            modifier = Modifier
-                                .tintaMinTouchTarget()
-                                .clip(CircleShape)
-                                .background(if (picked) colors.surface3 else colors.surface)
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    isScriptOnly = false
-                                    selectedAgentId = agent.id
-                                }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = agent.displayName,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = if (picked) colors.ink else colors.inkMuted,
-                            )
+                    Text(
+                        text = stringResource(R.string.routines_runner_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkSecondary,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        listOf(
+                            false to stringResource(R.string.agent_picker_runner_agent),
+                            true to stringResource(R.string.routines_script_only),
+                        ).forEach { (scriptMode, label) ->
+                            val picked = isScriptOnly == scriptMode
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (picked) colors.surfaceElevated else Color.Transparent)
+                                    .clickable {
+                                        MintHaptics.tap(view)
+                                        isScriptOnly = scriptMode
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (picked) colors.ink else colors.inkMuted,
+                                )
+                            }
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .tintaMinTouchTarget()
-                            .clip(CircleShape)
-                            .background(if (isScriptOnly) colors.surface3 else colors.surface)
-                            .clickable {
-                                MintHaptics.tap(view)
-                                isScriptOnly = true
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.routines_script_only),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isScriptOnly) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (isScriptOnly) colors.ink else colors.inkMuted,
-                        )
-                    }
+                }
+                if (!isScriptOnly && agents.isNotEmpty()) {
+                    AgentPickerFieldRow(
+                        label = stringResource(R.string.agent_picker_runner_agent),
+                        selectedAgent = selectedRunnerAgent,
+                        fallbackLabel = selectedRunnerAgent?.displayName ?: "",
+                        testTag = "routine_runner_agent_picker",
+                        onClick = { showRunnerAgentPicker = true },
+                    )
+                }
+                if (showRunnerAgentPicker && agents.isNotEmpty()) {
+                    SingleAgentPickerSheet(
+                        title = stringResource(R.string.routines_runner_label),
+                        agents = agents,
+                        selectedAgentId = selectedRunnerAgent?.id.orEmpty(),
+                        onSelect = { agent ->
+                            isScriptOnly = false
+                            selectedAgentId = agent.id
+                        },
+                        onDismiss = { showRunnerAgentPicker = false },
+                    )
                 }
             }
 

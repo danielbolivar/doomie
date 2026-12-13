@@ -609,16 +609,6 @@ fun AgentProfileSheet(
                 }
             }
 
-            if (avatarMode == AvatarPickerMode.BUDDY) {
-                BuddyVisorSwatchesRow(
-                    selectedVisor = selectedVisor,
-                    onSelectVisor = { visorHex ->
-                        MintHaptics.tap(view)
-                        selectedVisor = visorHex
-                    },
-                )
-            }
-
             OutlinedTextField(
                 value = nameInput,
                 onValueChange = { nameInput = it },
@@ -816,7 +806,7 @@ fun BuddyVisorSwatchesRow(
             BuddyVisorSwatches.forEach { visorHex ->
                 val isSelected = (visorHex and 0xFFFFFFL) == (selectedVisor and 0xFFFFFFL)
                 val visorColor = Color(visorHex)
-                val visorLabel = labelByHex[visorHex] ?: String.format("#%06X", visorHex and 0xFFFFFFL)
+                val visorLabel = labelByHex[visorHex and 0xFFFFFFL] ?: stringResource(R.string.visor_obsidian)
                 Row(
                     modifier = Modifier
                         .defaultMinSize(minHeight = MintTouch.chip)

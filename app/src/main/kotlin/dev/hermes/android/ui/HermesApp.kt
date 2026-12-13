@@ -11,6 +11,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -23,6 +24,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -78,8 +80,18 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -113,6 +125,7 @@ import dev.hermes.android.toPendingSharePayloadOrNull
 import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.GroupDuoBuddy
+import dev.hermes.android.ui.components.LocalGlobalBuddyVisorColor
 import dev.hermes.android.ui.components.LocalServerMediaBridge
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
@@ -263,8 +276,39 @@ fun HermesApp(
         onDispose { voiceNotePlayer.release() }
     }
 
+    var themeRevealSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
+    var themeRevealOrigin by remember { mutableStateOf(Offset.Zero) }
+    val themeRevealProgress = remember { Animatable(1f) }
+    val themeCaptureLayer = rememberGraphicsLayer()
+
+    CompositionLocalProvider(
+        LocalGlobalBuddyVisorColor provides Color(state.settings.globalBuddyVisorHex),
+    ) {
     MidnightMintTheme(themeMode = state.settings.themeMode) {
         val colors = Tinta.colors
+        val reducedMotionForTheme = LocalReducedMotion.current
+        fun triggerThemeModeReveal(nextMode: ThemeMode, origin: Offset) {
+            if (nextMode == state.settings.themeMode) return
+            coroutineScope.launch {
+                val captured = runCatching { themeCaptureLayer.toImageBitmap() }.getOrNull()
+                if (captured != null) {
+                    themeRevealSnapshot = captured
+                    themeRevealOrigin = origin
+                    themeRevealProgress.snapTo(0f)
+                    repository.setThemeMode(nextMode)
+                    themeRevealProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = if (reducedMotionForTheme) 160 else 480,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                    themeRevealSnapshot = null
+                } else {
+                    repository.setThemeMode(nextMode)
+                }
+            }
+        }
         if (!state.isHydrated) {
             Box(
                 modifier = Modifier
@@ -327,6 +371,9 @@ fun HermesApp(
         }
 
         fun openFromHome(target: ScreenRoute) {
+            if (target is ScreenRoute.Chat) {
+                DoomieShortcuts.reportChatUsed(context, target.sessionKey)
+            }
             if (isTwoPane && target !is ScreenRoute.QrScanner) {
                 val homeIdx = backStack.indexOf(ScreenRoute.Home)
                 if (homeIdx >= 0) {
@@ -419,6 +466,7 @@ fun HermesApp(
                 sharedAttachments = readResult.attachments,
                 attachmentBytes = readResult.bytesMap,
             )
+            DoomieShortcuts.reportChatUsed(context, recipient.sessionKey)
             if (backStack.isEmpty()) backStack.add(ScreenRoute.Home)
             if (backStack.lastOrNull() != ScreenRoute.Chat(recipient.sessionKey)) {
                 openFromHome(ScreenRoute.Chat(recipient.sessionKey))
@@ -429,16 +477,19 @@ fun HermesApp(
         LaunchedEffect(
             state.isHydrated,
             state.settings.pinnedKeys,
+            state.settings.globalBuddyVisorHex,
             state.agents,
             state.groups,
             state.projects,
         ) {
             if (!state.isHydrated) return@LaunchedEffect
             val shortcutItems = state.buildHomeItems()
+            val visorColor = state.settings.globalBuddyVisorHex.toInt()
             withContext(Dispatchers.Default) {
                 DoomieShortcuts.syncDynamicShortcuts(
                     context = context,
                     items = shortcutItems,
+                    visorColor = visorColor,
                 )
             }
         }
@@ -555,10 +606,14 @@ fun HermesApp(
                     val payload = target.toPendingSharePayloadOrNull()
                     onConsumeDeepLink()
                     if (payload != null) {
-                        if (shareRecipients.size == 1) {
-                            stageAndOpenShare(payload, shareRecipients.single())
-                        } else {
-                            pendingShare = payload
+                        val directSessionKey = DoomieShortcuts.sessionKeyFromShortcutId(payload.shortcutId)
+                        val directRecipient = directSessionKey?.let { key ->
+                            shareRecipients.firstOrNull { it.sessionKey == key }
+                        }
+                        when {
+                            directRecipient != null -> stageAndOpenShare(payload, directRecipient)
+                            shareRecipients.size == 1 -> stageAndOpenShare(payload, shareRecipients.single())
+                            else -> pendingShare = payload
                         }
                     }
                 }
@@ -735,7 +790,11 @@ fun HermesApp(
                         onToggleAgentMute = repository::toggleAgentNotification,
                         onRefreshCatalog = repository::refreshCatalog,
                         onPinToHomeScreen = { item ->
-                            DoomieShortcuts.requestPinHomeItemShortcut(context, item)
+                            DoomieShortcuts.requestPinHomeItemShortcut(
+                                context = context,
+                                item = item,
+                                visorColor = state.settings.globalBuddyVisorHex.toInt(),
+                            )
                         },
                         onCreateGroup = repository::createGroup,
                         onCreateProject = repository::createProject,
@@ -1041,6 +1100,16 @@ fun HermesApp(
                                     onCancelOutbox = { messageId ->
                                         repository.cancelOutboxMessage(route.sessionKey, messageId)
                                     },
+                                    onEditQueuedSteer = { messageId ->
+                                        repository.editQueuedSteer(route.sessionKey, messageId)
+                                    },
+                                    onCancelQueuedSteer = { messageId ->
+                                        repository.cancelQueuedSteer(route.sessionKey, messageId)
+                                    },
+                                    onSendQueuedSteerNow = { messageId ->
+                                        repository.sendQueuedSteerNow(route.sessionKey, messageId)
+                                    },
+                                    showUsageMetrics = state.settings.showUsageMetrics,
                                     voiceState = state.voiceState,
                                     onStartDictation = {
                                         repository.startChatDictation(session.agentProfileId)
@@ -1116,6 +1185,9 @@ fun HermesApp(
                         onCancelParakeetDownload = repository::cancelParakeetDownload,
                         onDeleteParakeetModel = repository::deleteParakeetModel,
                         onSetThemeMode = repository::setThemeMode,
+                        onSetThemeModeWithOrigin = ::triggerThemeModeReveal,
+                        onSetGlobalBuddyVisorHex = repository::setGlobalBuddyVisorHex,
+                        onSetShowUsageMetrics = repository::setShowUsageMetrics,
                         onSetShowGroups = repository::setShowGroups,
                         onSetShowProjects = repository::setShowProjects,
                         onSetShowKanban = repository::setShowKanban,
@@ -1163,7 +1235,13 @@ fun HermesApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.bg),
+                .background(colors.bg)
+                .drawWithContent {
+                    themeCaptureLayer.record {
+                        this@drawWithContent.drawContent()
+                    }
+                    drawLayer(themeCaptureLayer)
+                },
         ) {
             if (showFullScreenSinglePane) {
                 SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
@@ -1367,7 +1445,57 @@ fun HermesApp(
                     onDismiss = { pendingShare = null },
                 )
             }
+
+            // Smooth Circular Reveal overlay expanding from the tapped theme button
+            val snap = themeRevealSnapshot
+            if (snap != null) {
+                val p = themeRevealProgress.value.coerceIn(0f, 1f)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val dst = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
+                    if (reducedMotionForTheme) {
+                        drawImage(
+                            image = snap,
+                            dstSize = dst,
+                            alpha = (1f - p).coerceIn(0f, 1f),
+                        )
+                    } else {
+                        val origin = if (themeRevealOrigin == Offset.Zero) {
+                            Offset(size.width * 0.5f, size.height * 0.25f)
+                        } else {
+                            themeRevealOrigin
+                        }
+                        val maxRadius = kotlin.math.hypot(
+                            maxOf(origin.x, size.width - origin.x),
+                            maxOf(origin.y, size.height - origin.y),
+                        )
+                        val revealRadius = maxRadius * p
+                        val fullRect = Path().apply {
+                            addRect(Rect(0f, 0f, size.width, size.height))
+                        }
+                        val hole = Path().apply {
+                            addOval(
+                                Rect(
+                                    left = origin.x - revealRadius,
+                                    top = origin.y - revealRadius,
+                                    right = origin.x + revealRadius,
+                                    bottom = origin.y + revealRadius,
+                                ),
+                            )
+                        }
+                        val remaining = Path().apply {
+                            op(fullRect, hole, PathOperation.Difference)
+                        }
+                        clipPath(remaining) {
+                            drawImage(
+                                image = snap,
+                                dstSize = dst,
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
     }
 }
 
@@ -1745,17 +1873,9 @@ private fun buildUniversalSearchActions(
             id = "appearance",
             title = context.getString(R.string.settings_appearance),
             subtitle = context.getString(R.string.search_action_appearance_subtitle),
-            keywords = "theme dark light auto appearance tema oscuro claro modo",
+            keywords = "theme dark light auto appearance visor tokens cost metrics tema oscuro claro modo",
             badge = themeLabel,
-            dismissOnInvoke = false,
-            onInvoke = {
-                val next = when (s.themeMode) {
-                    ThemeMode.SYSTEM -> ThemeMode.DARK
-                    ThemeMode.DARK -> ThemeMode.LIGHT
-                    ThemeMode.LIGHT -> ThemeMode.SYSTEM
-                }
-                repository.setThemeMode(next)
-            },
+            onInvoke = { onNavigate(ScreenRoute.Settings(SettingsSection.APPEARANCE)) },
         ),
         UniversalSearchAction(
             id = "notifications_toggle",

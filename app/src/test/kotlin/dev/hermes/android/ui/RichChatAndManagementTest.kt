@@ -532,6 +532,7 @@ class RichChatAndManagementTest {
                 ChatScreen(
                     session = session,
                     allAgents = TestFixtures.sampleAgents,
+                    showUsageMetrics = true,
                     onBack = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},
@@ -664,6 +665,7 @@ class RichChatAndManagementTest {
                 ChatScreen(
                     session = session,
                     allAgents = TestFixtures.sampleAgents,
+                    showUsageMetrics = true,
                     onBack = {},
                     onSendMessage = { _, _ -> },
                     onSteer = {},

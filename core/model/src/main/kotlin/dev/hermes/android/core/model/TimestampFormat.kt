@@ -27,7 +27,9 @@ object TimestampFormat {
     private val MONTH_DAY_FMT = DateTimeFormatter.ofPattern("MMM d", Locale.US)
     private val MONTH_DAY_TIME_FMT = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)
 
-    private val PLACEHOLDER_LABELS = setOf("now", "recent", "just now", "n/a", "none", "null")
+    private const val MIN_VALID_EPOCH_MILLIS = 946_684_800_000L // 2000-01-01T00:00:00Z
+
+    private val PLACEHOLDER_LABELS = setOf("now", "recent", "just now", "n/a", "none", "null", "0", "0.0")
 
     fun formatClockTime(
         epochMillis: Long = System.currentTimeMillis(),
@@ -45,15 +47,20 @@ object TimestampFormat {
         val clean = raw?.trim().orEmpty()
         if (clean.isEmpty()) return ""
         if (clean.lowercase(Locale.US) in PLACEHOLDER_LABELS) return ""
+        clean.toDoubleOrNull()?.let { num ->
+            if (num < 1_000_000_000.0) return ""
+        }
 
         val nowZoned = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
         val today = nowZoned.toLocalDate()
 
         parseZonedDateTime(clean, zoneId)?.let { zoned ->
+            if (zoned.toInstant().toEpochMilli() < MIN_VALID_EPOCH_MILLIS) return ""
             return formatZonedRelative(zoned, today)
         }
 
         parseDateOnly(clean)?.let { date ->
+            if (date.year < 2000) return ""
             return formatDateOnlyRelative(date, today)
         }
 
@@ -69,9 +76,13 @@ object TimestampFormat {
         val clean = raw?.trim().orEmpty()
         if (clean.isEmpty()) return ""
         if (clean.lowercase(Locale.US) in PLACEHOLDER_LABELS) return ""
+        clean.toDoubleOrNull()?.let { num ->
+            if (num < 1_000_000_000.0) return ""
+        }
 
         val today = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
         parseZonedDateTime(clean, zoneId)?.let { zoned ->
+            if (zoned.toInstant().toEpochMilli() < MIN_VALID_EPOCH_MILLIS) return ""
             return if (zoned.toLocalDate() == today) {
                 TIME_FMT.format(zoned)
             } else {
@@ -79,6 +90,7 @@ object TimestampFormat {
             }
         }
         parseDateOnly(clean)?.let { date ->
+            if (date.year < 2000) return ""
             return formatDateOnlyRelative(date, today)
         }
         return clean.take(16)
@@ -108,10 +120,12 @@ object TimestampFormat {
     private fun parseZonedDateTime(raw: String, zoneId: ZoneId): ZonedDateTime? {
         // Numeric epoch seconds or milliseconds (including decimal seconds like 1733938200.5)
         raw.toDoubleOrNull()?.let { num ->
+            if (num <= 0.0) return null
             if (num > 1_000_000_000.0) {
                 val millis = if (num > 100_000_000_000.0) num.toLong() else (num * 1000.0).toLong()
                 return Instant.ofEpochMilli(millis).atZone(zoneId)
             }
+            return null
         }
 
         // ISO instant / offset datetime (e.g. 2026-12-12T18:52:10Z or 2026-12-12T18:52:10+00:00)

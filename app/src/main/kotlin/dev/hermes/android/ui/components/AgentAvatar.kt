@@ -67,7 +67,7 @@ fun AgentAvatar(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     accentColor: Color = DoomieBlue,
-    visorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
+    visorColor: Color = LocalGlobalBuddyVisorColor.current ?: Color(DEFAULT_BUDDY_VISOR_HEX),
     avatarDataUrl: String? = null,
     buddyShape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",

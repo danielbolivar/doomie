@@ -1,5 +1,6 @@
 package dev.hermes.android.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -23,6 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +65,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+
+/**
+ * App-wide global Buddy Visor color controlled from Settings -> Appearance.
+ * When non-null, every [MidnightMintBuddy] / [AgentAvatar] / [GroupDuoBuddy]
+ * adopts it seamlessly so all buddies stay cohesive across every screen.
+ */
+val LocalGlobalBuddyVisorColor = compositionLocalOf<Color?> { null }
 
 /**
  * Per-agent deterministic animation timing profile so sibling buddies breathe, blink,
@@ -129,7 +139,7 @@ fun MidnightMintBuddy(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     accentColor: Color = DoomieBlue,
-    visorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
+    visorColor: Color = LocalGlobalBuddyVisorColor.current ?: Color(DEFAULT_BUDDY_VISOR_HEX),
     micAmplitude: Float = 0f,
     showDisc: Boolean = false,
     shape: BuddyShape = BuddyShape.CLASSIC,
@@ -137,6 +147,12 @@ fun MidnightMintBuddy(
     contentDescription: String? = null,
 ) {
     val reducedMotion = LocalReducedMotion.current
+    val targetVisorColor = LocalGlobalBuddyVisorColor.current ?: visorColor
+    val effectiveVisorColor by animateColorAsState(
+        targetValue = targetVisorColor,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 220),
+        label = "buddyVisorColor",
+    )
 
     val effectiveSeed = remember(animationSeed, shape, accentColor) {
         animationSeed.ifBlank { "${shape.wireValue}:${accentColor.value}" }
@@ -163,7 +179,7 @@ fun MidnightMintBuddy(
         if (tinta.isDark) lerp(accentColor, Color.White, 0.72f) else lerp(accentColor, Color.Black, 0.14f)
     }
     val antennaTipColor = if (mood == BuddyMood.WAITING_APPROVAL) tinta.amber else highlightColor
-    val isLightVisor = remember(visorColor) { visorColor.luminance() > 0.45f }
+    val isLightVisor = remember(effectiveVisorColor) { effectiveVisorColor.luminance() > 0.45f }
     val ledColor = if (isLightVisor) Color(0xFF09090B) else Color(0xFFF8FAFC)
     val blushColor = if (!isLightVisor) {
         Color(0xFFFF8FA3).copy(alpha = 0.45f)
@@ -251,7 +267,7 @@ fun MidnightMintBuddy(
                         val fpLeft = (faceSpec.centerX - faceSpec.width / 2f) * s
                         val fpTop = (faceSpec.centerY - faceSpec.height / 2f) * s
                         drawRoundRect(
-                            color = visorColor,
+                            color = effectiveVisorColor,
                             topLeft = Offset(fpLeft, fpTop),
                             size = Size(faceSpec.width * s, faceSpec.height * s),
                             cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
@@ -1547,8 +1563,8 @@ fun GroupDuoBuddy(
     secondaryMood: BuddyMood = BuddyMood.IDLE,
     primaryShape: BuddyShape = BuddyShape.CLASSIC,
     secondaryShape: BuddyShape = BuddyShape.CIRCLE,
-    primaryVisorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
-    secondaryVisorColor: Color = Color(DEFAULT_BUDDY_VISOR_HEX),
+    primaryVisorColor: Color = LocalGlobalBuddyVisorColor.current ?: Color(DEFAULT_BUDDY_VISOR_HEX),
+    secondaryVisorColor: Color = LocalGlobalBuddyVisorColor.current ?: Color(DEFAULT_BUDDY_VISOR_HEX),
     animationSeed: String = "",
 ) {
     val baseSeed = animationSeed.ifBlank { "${primaryAccent.value}:${secondaryAccent.value}" }

@@ -111,16 +111,15 @@ class BuddyAvatarsAndLivelyMotionTest {
         // Starts in Profile photo mode because agent already has an uploaded photo
         composeRule.onNodeWithTag("profile_change_icon_button").assertExists()
 
-        // Switch to Animated buddy mode, pick Triangle and Paper visor
+        // Switch to Animated buddy mode and pick Triangle (visor color is now global in Settings -> Appearance)
         composeRule.onNodeWithTag("avatar_mode_buddy").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("buddy_shape_triangle").performScrollTo().performClick()
-        composeRule.onNodeWithTag("buddy_visor_ffffff").performScrollTo().performClick()
         composeRule.onNodeWithTag("profile_save_button").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         assertTrue("Expected switching back to Animated buddy and saving to clear uploaded photo", clearedAvatar)
         assertEquals(BuddyShape.TRIANGLE, savedShape)
-        assertEquals(dev.hermes.android.ui.components.BuddyVisorSwatches[1], savedVisorHex)
+        assertEquals(photoAgent.visorHex, savedVisorHex)
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.AndroidViewModel
@@ -39,6 +40,7 @@ data class PendingSharePayload(
     val uris: List<String> = emptyList(),
     val mimeType: String? = null,
     val isProcessText: Boolean = false,
+    val shortcutId: String? = null,
 )
 
 sealed interface DeepLinkTarget {
@@ -55,6 +57,7 @@ sealed interface DeepLinkTarget {
         val text: String?,
         val uris: List<String>,
         val mimeType: String?,
+        val shortcutId: String? = null,
     ) : DeepLinkTarget
 
     data class ProcessText(val selectedText: String) : DeepLinkTarget
@@ -66,6 +69,7 @@ fun DeepLinkTarget.toPendingSharePayloadOrNull(): PendingSharePayload? = when (t
         uris = uris,
         mimeType = mimeType,
         isProcessText = false,
+        shortcutId = shortcutId,
     )
     is DeepLinkTarget.ProcessText -> PendingSharePayload(
         text = selectedText,
@@ -214,11 +218,15 @@ class MainActivity : ComponentActivity() {
                         addAll(extractClipUris(intent.clipData))
                     }.distinct()
                     val mimeType = intent.type?.trim()?.takeIf { it.isNotEmpty() }
+                    val shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
                     return if (combinedText != null || uris.isNotEmpty()) {
                         DeepLinkTarget.Share(
                             text = combinedText,
                             uris = uris,
                             mimeType = mimeType,
+                            shortcutId = shortcutId,
                         )
                     } else {
                         null
@@ -237,11 +245,15 @@ class MainActivity : ComponentActivity() {
                         addAll(extractClipUris(intent.clipData))
                     }.distinct()
                     val mimeType = intent.type?.trim()?.takeIf { it.isNotEmpty() }
+                    val shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
                     return if (text != null || uris.isNotEmpty()) {
                         DeepLinkTarget.Share(
                             text = text,
                             uris = uris,
                             mimeType = mimeType,
+                            shortcutId = shortcutId,
                         )
                     } else {
                         null

@@ -202,9 +202,12 @@ class V040ExperienceUpgradeTest {
         assertEquals(NotificationScope.DEFAULT_ONLY, selectedScope)
 
         composeRule.onNodeWithTag("notif_custom_agent_dropdown").performScrollTo().performClick()
-        composeRule.onNodeWithTag("notif_custom_agent_list").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("notif_agent_switch_research").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("multi_agent_picker_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("multi_agent_picker_item_research").performClick()
         assertEquals("research", toggledAgentId)
+        composeRule.onNodeWithTag("multi_agent_picker_done").performClick()
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("bg_sync_live").performScrollTo().performClick()
         assertEquals(BackgroundSyncMode.LIVE, selectedSync)
@@ -862,7 +865,11 @@ class V040ExperienceUpgradeTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("default_talk_agent_coder").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_default_talk_agent_block").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("single_agent_picker_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("agent_picker_item_coder").performClick()
+        composeRule.waitForIdle()
         assertEquals("coder", selectedTalkAgentId)
 
         composeRule.onNodeWithTag("parakeet_download_button").performScrollTo().performClick()
