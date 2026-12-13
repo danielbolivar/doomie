@@ -21,10 +21,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -151,6 +153,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -177,6 +180,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -354,7 +358,24 @@ fun ChatScreen(
     var dictationSeconds by remember { mutableIntStateOf(0) }
     var activeActionMessageId by remember(session.id) { mutableStateOf<String?>(null) }
     var selectOverlayMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
+    var renderedSelectOverlayMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
+    if (selectOverlayMessage != null) {
+        renderedSelectOverlayMessage = selectOverlayMessage
+    }
     var quotedMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
+    var renderedQuotedMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
+    if (quotedMessage != null) {
+        renderedQuotedMessage = quotedMessage
+    }
+    var copiedFeedbackTick by remember(session.id) { mutableIntStateOf(0) }
+    var showCopiedFeedback by remember(session.id) { mutableStateOf(false) }
+    LaunchedEffect(copiedFeedbackTick) {
+        if (copiedFeedbackTick > 0) {
+            showCopiedFeedback = true
+            delay(1300L)
+            showCopiedFeedback = false
+        }
+    }
     var fullscreenImageModel by remember { mutableStateOf<String?>(null) }
     var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
     var forceScrollNextUpdate by remember(session.id) { mutableStateOf(false) }
@@ -939,8 +960,12 @@ fun ChatScreen(
                 }
 
                 // Quoted message reply bar above composer
-                AnimatedVisibility(visible = quotedMessage != null) {
-                    val quoted = quotedMessage
+                AnimatedVisibility(
+                    visible = quotedMessage != null,
+                    enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+                ) {
+                    val quoted = renderedQuotedMessage
                     if (quoted != null) {
                         Row(
                             modifier = Modifier
@@ -1236,53 +1261,94 @@ fun ChatScreen(
                                     )
                                 }
 
-                                // Flat Editorial Attach Popover right above "+" (replaces ModalBottomSheet)
-                                DropdownMenu(
-                                    expanded = showAttachSheet,
-                                    onDismissRequest = { showAttachSheet = false },
-                                    offset = DpOffset(x = 0.dp, y = (-8).dp),
-                                    containerColor = colors.surfaceElevated,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(0.75.dp, colors.hairline),
-                                    shadowElevation = 8.dp,
-                                    tonalElevation = 0.dp,
-                                    modifier = Modifier
-                                        .widthIn(min = 188.dp, max = 220.dp)
-                                        .testTag("attach_context_popover"),
-                                ) {
-                                    EditorialPopoverRow(
-                                        label = "Camera",
-                                        icon = Icons.Rounded.PhotoCamera,
-                                        tint = colors.ink,
-                                        testTag = "attach_camera_row",
-                                        onClick = {
-                                            MintHaptics.tap(view)
-                                            showAttachSheet = false
-                                            cameraPreviewLauncher.launch(null)
-                                        },
-                                    )
-                                    EditorialPopoverRow(
-                                        label = "Photos",
-                                        icon = Icons.Rounded.PhotoLibrary,
-                                        tint = colors.ink,
-                                        testTag = "attach_photos_row",
-                                        onClick = {
-                                            MintHaptics.tap(view)
-                                            showAttachSheet = false
-                                            imagePickerLauncher.launch("image/*")
-                                        },
-                                    )
-                                    EditorialPopoverRow(
-                                        label = "Files",
-                                        icon = Icons.Rounded.Description,
-                                        tint = colors.ink,
-                                        testTag = "attach_files_row",
-                                        onClick = {
-                                            MintHaptics.tap(view)
-                                            showAttachSheet = false
-                                            filePickerLauncher.launch(arrayOf("*/*"))
-                                        },
-                                    )
+                                // Flat Editorial Attach Popover anchored snugly right above "+"
+                                if (showAttachSheet) {
+                                    val marginPx = with(density) { 12.dp.roundToPx() }
+                                    val gapPx = with(density) { 8.dp.roundToPx() }
+                                    val attachPositionProvider = remember(marginPx, gapPx) {
+                                        object : PopupPositionProvider {
+                                            override fun calculatePosition(
+                                                anchorBounds: IntRect,
+                                                windowSize: IntSize,
+                                                layoutDirection: LayoutDirection,
+                                                popupContentSize: IntSize,
+                                            ): IntOffset {
+                                                val maxX = (windowSize.width - popupContentSize.width - marginPx)
+                                                    .coerceAtLeast(marginPx)
+                                                val x = anchorBounds.left.coerceIn(marginPx, maxX)
+                                                val y = (anchorBounds.top - popupContentSize.height - gapPx)
+                                                    .coerceAtLeast(marginPx)
+                                                return IntOffset(x, y)
+                                            }
+                                        }
+                                    }
+                                    Popup(
+                                        popupPositionProvider = attachPositionProvider,
+                                        onDismissRequest = { showAttachSheet = false },
+                                        properties = PopupProperties(focusable = true),
+                                    ) {
+                                        val enterAnim = remember { Animatable(0f) }
+                                        LaunchedEffect(Unit) {
+                                            enterAnim.animateTo(
+                                                1f,
+                                                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+                                            )
+                                        }
+                                        Surface(
+                                            color = colors.surfaceElevated,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(0.75.dp, colors.hairline),
+                                            shadowElevation = 8.dp,
+                                            tonalElevation = 0.dp,
+                                            modifier = Modifier
+                                                .widthIn(min = 188.dp, max = 220.dp)
+                                                .graphicsLayer {
+                                                    val p = enterAnim.value
+                                                    alpha = p.coerceIn(0f, 1f)
+                                                    val s = 0.90f + 0.10f * p
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    transformOrigin = TransformOrigin(0f, 1f)
+                                                }
+                                                .testTag("attach_context_popover"),
+                                        ) {
+                                            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                                                EditorialPopoverRow(
+                                                    label = "Camera",
+                                                    icon = Icons.Rounded.PhotoCamera,
+                                                    tint = colors.ink,
+                                                    testTag = "attach_camera_row",
+                                                    onClick = {
+                                                        MintHaptics.tap(view)
+                                                        showAttachSheet = false
+                                                        cameraPreviewLauncher.launch(null)
+                                                    },
+                                                )
+                                                EditorialPopoverRow(
+                                                    label = "Photos",
+                                                    icon = Icons.Rounded.PhotoLibrary,
+                                                    tint = colors.ink,
+                                                    testTag = "attach_photos_row",
+                                                    onClick = {
+                                                        MintHaptics.tap(view)
+                                                        showAttachSheet = false
+                                                        imagePickerLauncher.launch("image/*")
+                                                    },
+                                                )
+                                                EditorialPopoverRow(
+                                                    label = "Files",
+                                                    icon = Icons.Rounded.Description,
+                                                    tint = colors.ink,
+                                                    testTag = "attach_files_row",
+                                                    onClick = {
+                                                        MintHaptics.tap(view)
+                                                        showAttachSheet = false
+                                                        filePickerLauncher.launch(arrayOf("*/*"))
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -1774,11 +1840,13 @@ fun ChatScreen(
                                 MintHaptics.confirm(view)
                                 clipboardManager.setText(AnnotatedString(url))
                                 activeActionMessageId = null
+                                copiedFeedbackTick++
                             },
                             onCopyMessage = {
                                 MintHaptics.confirm(view)
                                 clipboardManager.setText(AnnotatedString(copyableText))
                                 activeActionMessageId = null
+                                copiedFeedbackTick++
                             },
                             onSelectMessage = {
                                 MintHaptics.tap(view)
@@ -1899,6 +1967,41 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
+            // Subtle top-center "Copied" confirmation pill
+            AnimatedVisibility(
+                visible = showCopiedFeedback,
+                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 2 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(0.75.dp, colors.hairline),
+                    shadowElevation = 6.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = if (colors.isDark) DoomieBlue else Color(0xFF2563EB),
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Copied",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
+                        )
+                    }
+                }
+            }
+
             // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom
             AnimatedVisibility(
                 visible = !isAtBottom && listState.layoutInfo.totalItemsCount > 0,
@@ -1951,22 +2054,29 @@ fun ChatScreen(
         }
     }
 
-    // Editorial Flat Text-Selection overlay (Copy or Quote exact highlighted fragment)
-    selectOverlayMessage?.let { targetMsg ->
-        MessageSelectOverlay(
-            message = targetMsg,
-            onCopyText = { textToCopy ->
-                MintHaptics.confirm(view)
-                clipboardManager.setText(AnnotatedString(textToCopy))
-                selectOverlayMessage = null
-            },
-            onQuoteText = { textToQuote ->
-                MintHaptics.tap(view)
-                quotedMessage = targetMsg.copy(text = textToQuote)
-                selectOverlayMessage = null
-            },
-            onDismiss = { selectOverlayMessage = null },
-        )
+    // Editorial Flat Text-Selection overlay with smooth enter/exit transition
+    AnimatedVisibility(
+        visible = selectOverlayMessage != null,
+        enter = fadeIn(tween(210)) + scaleIn(tween(230), initialScale = 0.96f),
+        exit = fadeOut(tween(210)) + scaleOut(tween(210), targetScale = 0.97f),
+    ) {
+        renderedSelectOverlayMessage?.let { targetMsg ->
+            MessageSelectOverlay(
+                message = targetMsg,
+                onCopyText = { textToCopy ->
+                    MintHaptics.confirm(view)
+                    clipboardManager.setText(AnnotatedString(textToCopy))
+                    selectOverlayMessage = null
+                    copiedFeedbackTick++
+                },
+                onQuoteText = { textToQuote ->
+                    MintHaptics.tap(view)
+                    quotedMessage = targetMsg.copy(text = textToQuote)
+                    selectOverlayMessage = null
+                },
+                onDismiss = { selectOverlayMessage = null },
+            )
+        }
     }
 
     // Full-screen pinch-to-zoom Image Viewer overlay
@@ -2680,7 +2790,7 @@ private fun ChatMessageRow(
     val copyableText = message.text.ifBlank { message.voiceNote?.transcript.orEmpty() }
     val hasCopyableContent = !message.isStreaming && copyableText.isNotBlank()
     val detectedLink = remember(copyableText) { extractPrimaryLink(copyableText) }
-    var pressOffset by remember(message.id) { mutableStateOf(DpOffset.Zero) }
+    var pressPositionPx by remember(message.id) { mutableStateOf(Offset.Zero) }
 
     // Swipe-right-to-quote gesture (Telegram/WhatsApp tactile rubber-band pull)
     val swipeOffsetX = remember(message.id) { Animatable(0f) }
@@ -2779,12 +2889,7 @@ private fun ChatMessageRow(
                             if (hasCopyableContent) {
                                 detectTapGestures(
                                     onLongPress = { offset ->
-                                        pressOffset = with(density) {
-                                            DpOffset(
-                                                x = (offset.x.toDp() - 48.dp).coerceAtLeast(0.dp),
-                                                y = (offset.y.toDp() - size.height.toDp() - 12.dp),
-                                            )
-                                        }
+                                        pressPositionPx = offset
                                         onOpenActionMenu()
                                     },
                                 )
@@ -2835,7 +2940,7 @@ private fun ChatMessageRow(
 
                 EditorialMessagePopover(
                     expanded = isActionMenuOpen && hasCopyableContent,
-                    offset = pressOffset,
+                    pressPositionPx = pressPositionPx,
                     detectedLink = detectedLink,
                     onDismiss = onDismissActionMenu,
                     onCopyLink = onCopyLink,
@@ -2855,12 +2960,7 @@ private fun ChatMessageRow(
                         if (hasCopyableContent) {
                             detectTapGestures(
                                 onLongPress = { offset ->
-                                    pressOffset = with(density) {
-                                        DpOffset(
-                                            x = (offset.x.toDp() - 32.dp).coerceAtLeast(0.dp),
-                                            y = (offset.y.toDp() - size.height.toDp() - 12.dp),
-                                        )
-                                    }
+                                    pressPositionPx = offset
                                     onOpenActionMenu()
                                 },
                             )
@@ -2963,7 +3063,7 @@ private fun ChatMessageRow(
 
             EditorialMessagePopover(
                 expanded = isActionMenuOpen && hasCopyableContent,
-                offset = pressOffset,
+                pressPositionPx = pressPositionPx,
                 detectedLink = detectedLink,
                 onDismiss = onDismissActionMenu,
                 onCopyLink = onCopyLink,
@@ -2997,7 +3097,7 @@ private fun shortenLinkLabel(url: String): String {
 @Composable
 private fun EditorialMessagePopover(
     expanded: Boolean,
-    offset: DpOffset,
+    pressPositionPx: Offset,
     detectedLink: String?,
     onDismiss: () -> Unit,
     onCopyLink: (String) -> Unit,
@@ -3006,60 +3106,110 @@ private fun EditorialMessagePopover(
     onQuote: () -> Unit,
     onShare: () -> Unit,
 ) {
+    if (!expanded) return
     val colors = Tinta.colors
+    val density = LocalDensity.current
     val linkTint = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val gapPx = with(density) { 12.dp.roundToPx() }
+    val topSafePx = with(density) { 56.dp.roundToPx() }
 
-    DropdownMenu(
-        expanded = expanded,
+    val positionProvider = remember(pressPositionPx, marginPx, gapPx, topSafePx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val fingerX = anchorBounds.left + pressPositionPx.x.roundToInt()
+                val fingerY = anchorBounds.top + pressPositionPx.y.roundToInt()
+                val maxX = (windowSize.width - popupContentSize.width - marginPx)
+                    .coerceAtLeast(marginPx)
+                val x = (fingerX - popupContentSize.width / 2).coerceIn(marginPx, maxX)
+                val aboveY = fingerY - popupContentSize.height - gapPx
+                val maxY = (windowSize.height - popupContentSize.height - marginPx)
+                    .coerceAtLeast(topSafePx)
+                val y = if (aboveY >= topSafePx) {
+                    aboveY
+                } else {
+                    (fingerY + gapPx).coerceIn(topSafePx, maxY)
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
         onDismissRequest = onDismiss,
-        offset = offset,
-        containerColor = colors.surfaceElevated,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.75.dp, colors.hairline),
-        shadowElevation = 6.dp,
-        tonalElevation = 0.dp,
-        modifier = Modifier
-            .widthIn(min = 212.dp, max = 252.dp)
-            .testTag("message_context_popover"),
+        properties = PopupProperties(focusable = true),
     ) {
-        if (!detectedLink.isNullOrBlank()) {
-            EditorialPopoverRow(
-                label = shortenLinkLabel(detectedLink),
-                icon = Icons.Rounded.ContentCopy,
-                tint = linkTint,
-                isMonospace = true,
-                testTag = "popover_copy_link",
-                onClick = { onCopyLink(detectedLink) },
+        val enterAnim = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
             )
         }
-        EditorialPopoverRow(
-            label = "Copy",
-            icon = Icons.Rounded.ContentCopy,
-            tint = colors.ink,
-            testTag = "popover_copy",
-            onClick = onCopy,
-        )
-        EditorialPopoverRow(
-            label = "Select",
-            icon = Icons.Rounded.TextFields,
-            tint = colors.ink,
-            testTag = "popover_select",
-            onClick = onSelect,
-        )
-        EditorialPopoverRow(
-            label = "Quote",
-            icon = Icons.AutoMirrored.Rounded.Reply,
-            tint = colors.ink,
-            testTag = "popover_quote",
-            onClick = onQuote,
-        )
-        EditorialPopoverRow(
-            label = "Share",
-            icon = Icons.Rounded.Share,
-            tint = colors.ink,
-            testTag = "popover_share",
-            onClick = onShare,
-        )
+        Surface(
+            color = colors.surfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.75.dp, colors.hairline),
+            shadowElevation = 8.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .widthIn(min = 212.dp, max = 252.dp)
+                .graphicsLayer {
+                    val p = enterAnim.value
+                    alpha = p.coerceIn(0f, 1f)
+                    val s = 0.90f + 0.10f * p
+                    scaleX = s
+                    scaleY = s
+                }
+                .testTag("message_context_popover"),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                if (!detectedLink.isNullOrBlank()) {
+                    EditorialPopoverRow(
+                        label = shortenLinkLabel(detectedLink),
+                        icon = Icons.Rounded.ContentCopy,
+                        tint = linkTint,
+                        isMonospace = true,
+                        testTag = "popover_copy_link",
+                        onClick = { onCopyLink(detectedLink) },
+                    )
+                }
+                EditorialPopoverRow(
+                    label = "Copy",
+                    icon = Icons.Rounded.ContentCopy,
+                    tint = colors.ink,
+                    testTag = "popover_copy",
+                    onClick = onCopy,
+                )
+                EditorialPopoverRow(
+                    label = "Select",
+                    icon = Icons.Rounded.TextFields,
+                    tint = colors.ink,
+                    testTag = "popover_select",
+                    onClick = onSelect,
+                )
+                EditorialPopoverRow(
+                    label = "Quote",
+                    icon = Icons.AutoMirrored.Rounded.Reply,
+                    tint = colors.ink,
+                    testTag = "popover_quote",
+                    onClick = onQuote,
+                )
+                EditorialPopoverRow(
+                    label = "Share",
+                    icon = Icons.Rounded.Share,
+                    tint = colors.ink,
+                    testTag = "popover_share",
+                    onClick = onShare,
+                )
+            }
+        }
     }
 }
 
@@ -3579,19 +3729,25 @@ private fun VoiceNoteBubbleContent(
         if (voiceNote.isTranscribing) {
             Text(
                 text = "Transcribing…",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
                 color = colors.onUserBubble.copy(alpha = 0.68f),
+                modifier = Modifier.padding(bottom = 2.dp),
             )
         } else if (!voiceNote.transcript.isNullOrBlank()) {
             Text(
                 text = voiceNote.transcript!!,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontStyle = FontStyle.Italic,
+                    lineHeight = 19.sp,
+                ),
                 color = colors.onUserBubble.copy(alpha = 0.86f),
-                maxLines = if (showFullTranscript) Int.MAX_VALUE else 2,
+                maxLines = if (showFullTranscript) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { showFullTranscript = !showFullTranscript },
+                    .clickable { showFullTranscript = !showFullTranscript }
+                    .padding(horizontal = 2.dp, vertical = 3.dp),
             )
         }
     }

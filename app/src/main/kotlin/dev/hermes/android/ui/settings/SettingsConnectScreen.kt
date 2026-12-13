@@ -1129,29 +1129,6 @@ fun SettingsConnectScreen(
                 }
             }
 
-            if (settings.serverUrl.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Disconnect server",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.inkMuted,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                MintHaptics.reject(view)
-                                onDisconnect()
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("settings_disconnect_button"),
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(20.dp))
         }
     }
