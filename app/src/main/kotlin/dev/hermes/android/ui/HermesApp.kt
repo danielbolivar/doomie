@@ -5,6 +5,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -232,21 +236,30 @@ fun HermesApp(
             }
         }
 
-        var backSwipeProgress by remember { mutableFloatStateOf(0f) }
+        val backSwipeAnim = remember { Animatable(0f) }
         var poppedViaPredictiveBack by remember { mutableStateOf(false) }
         var lastBackStackSize by remember { mutableIntStateOf(backStack.size) }
 
         PredictiveBackHandler(enabled = backStack.size > 1) { progress ->
+            var committed = false
             try {
                 progress.collect { event ->
-                    backSwipeProgress = event.progress
+                    backSwipeAnim.snapTo(event.progress)
                 }
                 if (backStack.size > 1) {
+                    committed = true
                     poppedViaPredictiveBack = true
                     backStack.removeAt(backStack.lastIndex)
                 }
             } finally {
-                backSwipeProgress = 0f
+                if (committed) {
+                    backSwipeAnim.snapTo(0f)
+                } else {
+                    backSwipeAnim.animateTo(
+                        0f,
+                        spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium),
+                    )
+                }
             }
         }
 
@@ -278,9 +291,10 @@ fun HermesApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        if (backSwipeProgress > 0f) {
-                            translationX = backSwipeProgress * size.width * 0.12f
-                            val scale = 1f - (backSwipeProgress * 0.04f)
+                        val p = backSwipeAnim.value
+                        if (p > 0f) {
+                            translationX = p * size.width * 0.12f
+                            val scale = 1f - (p * 0.04f)
                             scaleX = scale
                             scaleY = scale
                         }
@@ -369,6 +383,7 @@ fun HermesApp(
                             state.settings.notificationScope,
                             state.settings.notifiedAgentIds,
                             state.settings.sessionDrafts,
+                            state.settings.showKanban,
                         ) {
                             state.buildHomeItems()
                         }
@@ -383,6 +398,9 @@ fun HermesApp(
                             availableUpdate = state.availableUpdate,
                             isOfflineBannerVisible = state.isOfflineBannerVisible,
                             canPinShortcuts = canPinShortcuts,
+                            showGroups = state.settings.showGroups,
+                            showProjects = state.settings.showProjects,
+                            showRoutines = state.settings.showRoutines,
                             onOpenItem = { item ->
                                 if (item.kind == HomeItemKind.PROJECT) {
                                     repository.openProject(item.targetId)
@@ -427,10 +445,25 @@ fun HermesApp(
                                 agents = state.agents,
                                 kanbanState = state.projectKanban[project.id]
                                     ?: dev.hermes.android.core.model.ProjectKanbanState(boardSlug = project.boardSlug.orEmpty()),
+                                showKanban = state.settings.showKanban,
                                 onBack = ::popRoute,
                                 onOpenSession = { summary ->
                                     repository.openProjectSession(project.id, summary)
                                     val key = HermesRepository.projectSessionKey(project.id, summary.id)
+                                    pushRoute(ScreenRoute.Chat(key))
+                                },
+                                onNewChat = {
+                                    val defaultAgent = state.defaultTalkAgent
+                                    val newSummary = dev.hermes.android.core.model.ProjectSessionSummary(
+                                        id = "project-${project.id}-${System.currentTimeMillis()}",
+                                        title = project.label,
+                                        agentProfileId = defaultAgent.id,
+                                        preview = "",
+                                        lastActiveLabel = "now",
+                                    )
+                                    repository.openProjectSession(project.id, newSummary)
+                                    val key = HermesRepository.projectSessionKey(project.id, newSummary.id)
+                                    repository.createNewSession(key)
                                     pushRoute(ScreenRoute.Chat(key))
                                 },
                                 onRefreshKanban = { repository.refreshProjectKanban(project.id) },
@@ -608,6 +641,7 @@ fun HermesApp(
                                 onSelectAgentSession = { summary ->
                                     repository.openAgentHistoricalSession(session.agentProfileId, summary)
                                 },
+                                showAgentTechnicalTags = state.settings.showAgentTechnicalTags,
                             )
                         }
                     }
@@ -645,6 +679,11 @@ fun HermesApp(
                             onCancelParakeetDownload = repository::cancelParakeetDownload,
                             onDeleteParakeetModel = repository::deleteParakeetModel,
                             onSetThemeMode = repository::setThemeMode,
+                            onSetShowGroups = repository::setShowGroups,
+                            onSetShowProjects = repository::setShowProjects,
+                            onSetShowKanban = repository::setShowKanban,
+                            onSetShowRoutines = repository::setShowRoutines,
+                            onSetShowAgentTechnicalTags = repository::setShowAgentTechnicalTags,
                             onCheckUpdates = { repository.checkForUpdates(force = true) },
                             onOpenUpdateSheet = { showUpdateSheet = true },
                         )
@@ -674,63 +713,70 @@ fun HermesApp(
             }
             }
 
-            // Floating In-App Incoming Alert Banner (when another agent replies while viewing a chat)
+            // Floating In-App Incoming Alert Banner (cached for smooth exit animation)
             val banner = state.inAppBanner
+            var renderedBanner by remember { mutableStateOf(banner) }
+            if (banner != null) {
+                renderedBanner = banner
+            }
+            LaunchedEffect(banner?.id) {
+                if (banner != null) {
+                    delay(4500)
+                    repository.dismissInAppBanner()
+                }
+            }
             AnimatedVisibility(
                 visible = banner != null,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it },
-                exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it },
+                exit = fadeOut(tween(170)) + slideOutVertically(tween(200)) { -it },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
-                if (banner != null) {
-                    LaunchedEffect(banner.id) {
-                        delay(4500)
-                        repository.dismissInAppBanner()
-                    }
+                val activeBanner = renderedBanner
+                if (activeBanner != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(MintShapes.lg))
-                            .background(if (banner.isApproval) colors.amberSurface else colors.surfaceElevated)
+                            .background(if (activeBanner.isApproval) colors.amberSurface else colors.surfaceElevated)
                             .border(
                                 width = 0.75.dp,
-                                color = if (banner.isApproval) colors.amberBorder else colors.hairlineStrong,
+                                color = if (activeBanner.isApproval) colors.amberBorder else colors.hairlineStrong,
                                 shape = RoundedCornerShape(MintShapes.lg),
                             )
                             .clickable {
                                 MintHaptics.tap(view)
                                 repository.dismissInAppBanner()
-                                if (!banner.agentId.isNullOrBlank()) {
-                                    repository.openAgentSession(banner.agentId)
+                                if (!activeBanner.agentId.isNullOrBlank()) {
+                                    repository.openAgentSession(activeBanner.agentId)
                                 }
-                                pushRoute(ScreenRoute.Chat(banner.sessionKey))
+                                pushRoute(ScreenRoute.Chat(activeBanner.sessionKey))
                             }
-                            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                             .testTag("in_app_alert_banner"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         MidnightMintBuddy(
-                            mood = if (banner.isApproval) BuddyMood.WAITING_APPROVAL else BuddyMood.HAPPY,
+                            mood = if (activeBanner.isApproval) BuddyMood.WAITING_APPROVAL else BuddyMood.HAPPY,
                             size = 34.dp,
-                            accentColor = Color(banner.accentHex),
-                            shape = banner.buddyShape,
-                            animationSeed = banner.agentId ?: banner.id,
+                            accentColor = Color(activeBanner.accentHex),
+                            shape = activeBanner.buddyShape,
+                            animationSeed = activeBanner.agentId ?: activeBanner.id,
                             showDisc = false,
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = banner.title,
+                                text = activeBanner.title,
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (banner.isApproval) colors.amber else colors.ink,
+                                color = if (activeBanner.isApproval) colors.amber else colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = banner.body,
+                                text = activeBanner.body,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkSecondary,
                                 maxLines = 1,
@@ -739,7 +785,7 @@ fun HermesApp(
                         }
                         IconButton(
                             onClick = { repository.dismissInAppBanner() },
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -752,36 +798,47 @@ fun HermesApp(
                 }
             }
 
-            // Floating Tinta Toast pill
+            // Floating Tinta Toast pill (smooth enter/exit + IME-aware)
             val toast = state.toastMessage
+            var renderedToast by remember { mutableStateOf("") }
             if (!toast.isNullOrBlank()) {
-                LaunchedEffect(toast) {
+                renderedToast = toast
+            }
+            LaunchedEffect(toast) {
+                if (!toast.isNullOrBlank()) {
                     delay(2500)
                     repository.clearToast()
                 }
+            }
+            AnimatedVisibility(
+                visible = !toast.isNullOrBlank(),
+                enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 2 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 24.dp, vertical = 92.dp),
+            ) {
                 Surface(
                     shape = CircleShape,
                     color = colors.primary,
                     contentColor = colors.onPrimary,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 24.dp, vertical = 96.dp),
+                    shadowElevation = 6.dp,
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
                             tint = colors.onPrimary,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .padding(end = 4.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = toast,
+                            text = renderedToast,
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.onPrimary,
                         )

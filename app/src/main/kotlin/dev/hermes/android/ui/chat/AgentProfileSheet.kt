@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -95,6 +96,7 @@ fun AgentProfileSheet(
     agent: AgentProfile,
     details: AgentProfileDetails?,
     isSaving: Boolean,
+    showTechnicalTags: Boolean = false,
     onDismiss: () -> Unit,
     onLoadDetails: () -> Unit,
     onSaveProfile: (displayName: String, accentHex: Long, description: String, soul: String?, buddyShape: BuddyShape) -> Unit,
@@ -177,6 +179,7 @@ fun AgentProfileSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
@@ -295,21 +298,23 @@ fun AgentProfileSheet(
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ProfileMetaPill(text = "@${agent.id}", mono = true)
-                    val modelLabel = details?.model?.ifBlank { agent.model } ?: agent.model
-                    if (modelLabel.isNotBlank()) {
-                        ProfileMetaPill(text = modelLabel.substringAfterLast('/'))
-                    }
-                    val skills = details?.enabledSkillCount ?: agent.skillCount
-                    if (skills > 0) {
-                        ProfileMetaPill(text = "$skills skills")
+                if (showTechnicalTags) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ProfileMetaPill(text = "@${agent.id}", mono = true)
+                        val modelLabel = details?.model?.ifBlank { agent.model } ?: agent.model
+                        if (modelLabel.isNotBlank()) {
+                            ProfileMetaPill(text = modelLabel.substringAfterLast('/'))
+                        }
+                        val skills = details?.enabledSkillCount ?: agent.skillCount
+                        if (skills > 0) {
+                            ProfileMetaPill(text = "$skills skills")
+                        }
                     }
                 }
             }

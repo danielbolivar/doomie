@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -34,32 +35,38 @@ fun RollingCounterText(
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = LocalReducedMotion.current
+    val tabularStyle = style.copy(fontFeatureSettings = "tnum")
     if (reducedMotion) {
-        Text(text = text, style = style, color = color, modifier = modifier)
+        Text(text = text, style = tabularStyle, color = color, modifier = modifier)
         return
     }
     Row(modifier = modifier) {
         text.forEachIndexed { idx, ch ->
-            AnimatedContent(
-                targetState = ch,
-                transitionSpec = {
-                    val isDigit = targetState.isDigit() && initialState.isDigit()
-                    if (isDigit) {
-                        val up = targetState >= initialState
-                        (slideInVertically(tween(150)) { if (up) it / 2 else -it / 2 } + fadeIn(tween(120))) togetherWith
-                            (slideOutVertically(tween(150)) { if (up) -it / 2 else it / 2 } + fadeOut(tween(100)))
-                    } else {
-                        fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                    }
-                },
-                label = "rolling-digit-$idx",
-            ) { char ->
-                Text(
-                    text = char.toString(),
-                    style = style,
-                    color = color,
-                    maxLines = 1,
-                )
+            // Key right-to-left so 9 -> 10 or 0:59 -> 1:00 never scrambles existing slots
+            key(text.length - idx) {
+                AnimatedContent(
+                    targetState = ch,
+                    transitionSpec = {
+                        val isDigit = targetState.isDigit() && initialState.isDigit()
+                        if (isDigit) {
+                            val from = initialState.digitToInt()
+                            val to = targetState.digitToInt()
+                            val up = (to > from && !(from == 0 && to == 9)) || (from == 9 && to == 0)
+                            (slideInVertically(tween(150)) { if (up) it / 2 else -it / 2 } + fadeIn(tween(120))) togetherWith
+                                (slideOutVertically(tween(150)) { if (up) -it / 2 else it / 2 } + fadeOut(tween(100)))
+                        } else {
+                            fadeIn(tween(100)) togetherWith fadeOut(tween(100))
+                        }
+                    },
+                    label = "rolling-digit-${text.length - idx}",
+                ) { char ->
+                    Text(
+                        text = char.toString(),
+                        style = tabularStyle,
+                        color = color,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

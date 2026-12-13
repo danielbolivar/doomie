@@ -137,8 +137,7 @@ fun MidnightMintBuddy(
     animationSeed: String = "",
     contentDescription: String? = null,
 ) {
-    val context = LocalContext.current
-    val reducedMotion = LocalReducedMotion.current || remember(context) { isReducedMotionEnabled(context) }
+    val reducedMotion = LocalReducedMotion.current
 
     val effectiveSeed = remember(animationSeed, shape, accentColor) {
         animationSeed.ifBlank { "${shape.wireValue}:${accentColor.value}" }
@@ -161,11 +160,11 @@ fun MidnightMintBuddy(
     val earAndStemColor = remember(accentColor) {
         lerp(accentColor, Color.Black, 0.40f)
     }
-    val highlightColor = remember(accentColor) {
-        lerp(accentColor, Color.White, 0.72f)
+    val highlightColor = remember(accentColor, tinta.isDark) {
+        if (tinta.isDark) lerp(accentColor, Color.White, 0.72f) else lerp(accentColor, Color.Black, 0.14f)
     }
-    val antennaTipColor = if (mood == BuddyMood.WAITING_APPROVAL) AmberApproval else highlightColor
-    val ledColor = Color(0xFFF4FFFB)
+    val antennaTipColor = if (mood == BuddyMood.WAITING_APPROVAL) tinta.amber else highlightColor
+    val ledColor = Color(0xFFF8FAFC)
     val blushColor = Color(0xFFFF8FA3).copy(alpha = 0.45f)
 
     val canvasModifier = modifier
@@ -1282,6 +1281,9 @@ private fun rememberBuddyAnimationState(
         }
     }
 
+    val shouldBreathe = mood == BuddyMood.IDLE || mood == BuddyMood.SPEAKING || mood == BuddyMood.SLEEPING
+    val shouldIdleSway = mood == BuddyMood.IDLE || mood == BuddyMood.LISTENING || mood == BuddyMood.SPEAKING
+
     val infinite = rememberInfiniteTransition(label = "buddyLoops")
 
     val breatheDuration = when (mood) {
@@ -1289,171 +1291,206 @@ private fun rememberBuddyAnimationState(
         BuddyMood.SLEEPING -> (timing.breatheDurationMs * 1.45f).toInt()
         else -> timing.breatheDurationMs
     }
-    val breatheState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = breatheDuration, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-            initialStartOffset = StartOffset(
-                offsetMillis = timing.breatheStartOffsetMs % breatheDuration,
-                offsetType = StartOffsetType.FastForward,
+    val breatheState = if (shouldBreathe) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = breatheDuration, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.breatheStartOffsetMs % breatheDuration,
+                    offsetType = StartOffsetType.FastForward,
+                ),
             ),
-        ),
-        label = "breathe",
-    )
+            label = "breathe",
+        )
+    } else {
+        null
+    }
 
-    val idleSwayState = infinite.animateFloat(
-        initialValue = -1.6f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = timing.idleSwayDurationMs, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-            initialStartOffset = StartOffset(
-                offsetMillis = timing.idleSwayStartOffsetMs,
-                offsetType = StartOffsetType.FastForward,
+    val idleSwayState = if (shouldIdleSway) {
+        infinite.animateFloat(
+            initialValue = -1.6f,
+            targetValue = 1.6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = timing.idleSwayDurationMs, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.idleSwayStartOffsetMs,
+                    offsetType = StartOffsetType.FastForward,
+                ),
             ),
-        ),
-        label = "idleSway",
-    )
+            label = "idleSway",
+        )
+    } else {
+        null
+    }
 
-    val antennaSwayState = infinite.animateFloat(
-        initialValue = -5.5f,
-        targetValue = 5.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = timing.antennaDurationMs, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-            initialStartOffset = StartOffset(
-                offsetMillis = timing.antennaStartOffsetMs,
-                offsetType = StartOffsetType.FastForward,
+    val antennaSwayState = if (mood != BuddyMood.SLEEPING) {
+        infinite.animateFloat(
+            initialValue = -5.5f,
+            targetValue = 5.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = timing.antennaDurationMs, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.antennaStartOffsetMs,
+                    offsetType = StartOffsetType.FastForward,
+                ),
             ),
-        ),
-        label = "antennaSway",
-    )
+            label = "antennaSway",
+        )
+    } else {
+        null
+    }
 
-    val thinkSwayState = infinite.animateFloat(
-        initialValue = -3.2f,
-        targetValue = 3.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-            initialStartOffset = StartOffset(
-                offsetMillis = timing.idleSwayStartOffsetMs % 3000,
-                offsetType = StartOffsetType.FastForward,
+    val thinkSwayState = if (mood == BuddyMood.THINKING) {
+        infinite.animateFloat(
+            initialValue = -3.2f,
+            targetValue = 3.2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.idleSwayStartOffsetMs % 3000,
+                    offsetType = StartOffsetType.FastForward,
+                ),
             ),
-        ),
-        label = "thinkSway",
-    )
+            label = "thinkSway",
+        )
+    } else {
+        null
+    }
 
-    val workBobState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = -2.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "workBob",
-    )
-
-    val gearAngleState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "gearAngle",
-    )
-
-    val waveAngleState = infinite.animateFloat(
-        initialValue = -40f,
-        targetValue = -26f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "waveAngle",
-    )
-
-    val speakPulseState = infinite.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "speakPulse",
-    )
-
-    val sleepZState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = -3.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-            initialStartOffset = StartOffset(
-                offsetMillis = timing.breatheStartOffsetMs % 2600,
-                offsetType = StartOffsetType.FastForward,
+    val workBobState = if (mood == BuddyMood.USING_TOOL) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = -2.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
             ),
-        ),
-        label = "sleepZ",
-    )
+            label = "workBob",
+        )
+    } else {
+        null
+    }
 
-    val shouldBreathe = mood == BuddyMood.IDLE || mood == BuddyMood.SPEAKING || mood == BuddyMood.SLEEPING
+    val gearAngleState = if (mood == BuddyMood.USING_TOOL) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "gearAngle",
+        )
+    } else {
+        null
+    }
+
+    val waveAngleState = if (mood == BuddyMood.WAITING_APPROVAL) {
+        infinite.animateFloat(
+            initialValue = -40f,
+            targetValue = -26f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "waveAngle",
+        )
+    } else {
+        null
+    }
+
+    val speakPulseState = if (mood == BuddyMood.SPEAKING) {
+        infinite.animateFloat(
+            initialValue = 0.2f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "speakPulse",
+        )
+    } else {
+        null
+    }
+
+    val sleepZState = if (mood == BuddyMood.SLEEPING) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = -3.2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.breatheStartOffsetMs % 2600,
+                    offsetType = StartOffsetType.FastForward,
+                ),
+            ),
+            label = "sleepZ",
+        )
+    } else {
+        null
+    }
 
     return BuddyAnimationState(
         scaleX = {
             when {
                 mood == BuddyMood.LISTENING -> micScaleState.value
-                shouldBreathe -> 1f + 0.018f * breatheState.value
+                shouldBreathe -> 1f + 0.018f * (breatheState?.value ?: 0f)
                 else -> 1f
             }
         },
         scaleY = {
             when {
                 mood == BuddyMood.LISTENING -> micScaleState.value
-                shouldBreathe -> 1f + 0.03f * breatheState.value
+                shouldBreathe -> 1f + 0.03f * (breatheState?.value ?: 0f)
                 else -> 1f
             }
         },
         swayDeg = {
             when (mood) {
-                BuddyMood.THINKING -> thinkSwayState.value
-                BuddyMood.IDLE, BuddyMood.LISTENING -> idleSwayState.value
-                BuddyMood.SPEAKING -> idleSwayState.value * 1.15f
+                BuddyMood.THINKING -> thinkSwayState?.value ?: 0f
+                BuddyMood.IDLE, BuddyMood.LISTENING -> idleSwayState?.value ?: 0f
+                BuddyMood.SPEAKING -> (idleSwayState?.value ?: 0f) * 1.15f
                 else -> 0f
             }
         },
         bobY = {
             when (mood) {
-                BuddyMood.USING_TOOL -> workBobState.value
-                BuddyMood.SPEAKING -> -0.9f * speakPulseState.value
+                BuddyMood.USING_TOOL -> workBobState?.value ?: 0f
+                BuddyMood.SPEAKING -> -0.9f * (speakPulseState?.value ?: 0.5f)
                 else -> 0f
             }
         },
         hopY = hopAnim.asState(),
         leftEarDeg = leftEarState,
-        rightEarDeg = if (mood == BuddyMood.WAITING_APPROVAL) waveAngleState else rightEarBaseState,
+        rightEarDeg = waveAngleState ?: rightEarBaseState,
         idleEarTwitch = idleEarTwitchAnim.asState(),
         blinkScaleY = blinkAnim.asState(),
         gazeX = gazeXAnim.asState(),
         gazeY = gazeYAnim.asState(),
         antennaDeg = {
+            val sway = antennaSwayState?.value ?: 0f
             when (mood) {
-                BuddyMood.WAITING_APPROVAL -> antennaSwayState.value * 1.6f
-                BuddyMood.SLEEPING -> antennaSwayState.value * 0.35f
-                else -> antennaSwayState.value
+                BuddyMood.WAITING_APPROVAL -> sway * 1.6f
+                BuddyMood.SLEEPING -> sway * 0.35f
+                else -> sway
             }
         },
-        gearDeg = { if (mood == BuddyMood.USING_TOOL) gearAngleState.value else 0f },
+        gearDeg = { if (mood == BuddyMood.USING_TOOL) gearAngleState?.value ?: 0f else 0f },
         speakingAmplitude = {
             if (mood == BuddyMood.SPEAKING) {
-                if (clampedAmp > 0.02f) clampedAmp else speakPulseState.value
+                if (clampedAmp > 0.02f) clampedAmp else (speakPulseState?.value ?: 0.5f)
             } else {
                 0f
             }
         },
-        sleepZBob = { if (mood == BuddyMood.SLEEPING) sleepZState.value else 0f },
+        sleepZBob = { if (mood == BuddyMood.SLEEPING) sleepZState?.value ?: 0f else 0f },
     )
 }
 

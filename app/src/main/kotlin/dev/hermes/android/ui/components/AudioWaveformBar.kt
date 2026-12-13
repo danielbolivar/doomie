@@ -10,22 +10,26 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.Tinta
 import kotlin.math.PI
 import kotlin.math.sin
 
 /**
  * Live audio waveform visualizer driven by real-time mic amplitude bars (`amplitudeBars`).
- * Styled for Doomie Tinta: ultra-fine, silky high-FPS monochrome hairlines that ripple
- * immediately with speech without chunky/sticky lag.
+ * Reads phase inside the Canvas draw pass and skips infinite animations when inactive or
+ * Reduced Motion is enabled to guarantee zero unnecessary recompositions.
  */
 @Composable
 fun AudioWaveformBar(
@@ -37,27 +41,35 @@ fun AudioWaveformBar(
     height: Dp = 30.dp,
     isActive: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "audio-waveform-idle")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "waveform-phase",
-    )
+    val reducedMotion = LocalReducedMotion.current
+    val phaseState: State<Float> = if (isActive && !reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "audio-waveform-idle")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "waveform-phase",
+        )
+    } else {
+        rememberUpdatedState(0f)
+    }
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(height),
+            .height(height)
+            .semantics {
+                contentDescription = if (isActive) "Recording audio waveform" else "Audio waveform"
+            },
     ) {
+        val phase = phaseState.value
         val count = barCount.coerceAtLeast(12)
         val totalWidth = size.width
         val totalHeight = size.height
         val slotWidth = totalWidth / count
-        // Ultra-fine hairline capsules (1.4–2.0dp) like Telegram / Voice Memos
         val barWidth = (slotWidth * 0.42f).coerceIn(1.4.dp.toPx(), 2.0.dp.toPx())
         val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
         val minBarHeight = (totalHeight * 0.12f).coerceAtLeast(2.5.dp.toPx())
@@ -73,7 +85,7 @@ fun AudioWaveformBar(
         for (i in 0 until count) {
             val sampleIndex = i - emptyLeading
             val hasLiveSample = sampleIndex >= 0 && sampleIndex < recent.size
-            val idleRipple = if (isActive) {
+            val idleRipple = if (isActive && !reducedMotion) {
                 0.08f + 0.045f * ((sin(phase + i * 0.24f) + 1f) * 0.5f)
             } else {
                 0.08f

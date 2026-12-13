@@ -21,6 +21,26 @@ object MintHaptics {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
+    /** Crisp mechanical detent for switches (Android 14+ TOGGLE_ON / TOGGLE_OFF). */
+    fun toggle(view: View, checked: Boolean) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (checked) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        view.performHapticFeedback(code)
+    }
+
+    /** Subtle detent when stepping across dock tabs, segmented controls, or Kanban stages. */
+    fun segmentTick(view: View) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            HapticFeedbackConstants.SEGMENT_TICK
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        view.performHapticFeedback(code)
+    }
+
     /** Crisp magnetic snap when crossing a swipe threshold (Pin / Mute / Lock). */
     fun thresholdPop(view: View) {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -45,8 +65,8 @@ object MintHaptics {
 
     /** Heavy deliberate pulse while holding a high-risk approval action. */
     fun heavyHold(view: View) {
-        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            HapticFeedbackConstants.CONFIRM
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
         } else {
             HapticFeedbackConstants.LONG_PRESS
         }

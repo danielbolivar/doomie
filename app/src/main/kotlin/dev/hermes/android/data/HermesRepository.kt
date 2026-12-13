@@ -368,12 +368,12 @@ data class AppUiState(
         val projectItems = projects.map { p ->
             val key = PinnedEntry.keyFor(HomeItemKind.PROJECT, p.id)
             val projAgent = agents.firstOrNull { it.id == p.agentProfileId }
-            val kanban = projectKanban[p.id]
+            val kanban = if (settings.showKanban) projectKanban[p.id] else null
             val running = kanban?.runningCount ?: 0
             val blocked = kanban?.blockedCount ?: 0
             val preview = buildString {
                 if (p.sessionCount > 0) {
-                    append("${p.sessionCount} chats")
+                    append("${p.sessionCount} ${if (p.sessionCount == 1) "chat" else "chats"}")
                 }
                 if (running > 0) {
                     if (isNotEmpty()) append(" · ")
@@ -3262,6 +3262,26 @@ class HermesRepository(
         scope.launch(ioDispatcher) {
             prefs.setThemeMode(mode)
         }
+    }
+
+    fun setShowGroups(enabled: Boolean) {
+        scope.launch(ioDispatcher) { prefs.setShowGroups(enabled) }
+    }
+
+    fun setShowProjects(enabled: Boolean) {
+        scope.launch(ioDispatcher) { prefs.setShowProjects(enabled) }
+    }
+
+    fun setShowKanban(enabled: Boolean) {
+        scope.launch(ioDispatcher) { prefs.setShowKanban(enabled) }
+    }
+
+    fun setShowRoutines(enabled: Boolean) {
+        scope.launch(ioDispatcher) { prefs.setShowRoutines(enabled) }
+    }
+
+    fun setShowAgentTechnicalTags(enabled: Boolean) {
+        scope.launch(ioDispatcher) { prefs.setShowAgentTechnicalTags(enabled) }
     }
 
     fun setNotificationScope(scopeMode: NotificationScope) {

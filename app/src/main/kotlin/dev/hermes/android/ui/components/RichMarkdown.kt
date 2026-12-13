@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -71,6 +73,7 @@ fun RichMarkdown(
     markdown: String,
     modifier: Modifier = Modifier,
     textColor: Color = Tinta.colors.ink,
+    onImageClick: ((String) -> Unit)? = null,
 ) {
     val colors = Tinta.colors
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
@@ -195,6 +198,7 @@ fun RichMarkdown(
                     MarkdownImage(
                         url = block.url,
                         alt = block.alt,
+                        onClick = onImageClick?.let { cb -> { cb(block.url) } },
                     )
                 }
             }
@@ -243,13 +247,14 @@ private fun MarkdownCodeBlock(
                 )
                 Row(
                     modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
                         .clip(RoundedCornerShape(MintShapes.sm))
                         .clickable {
-                            MintHaptics.tap(view)
+                            MintHaptics.confirm(view)
                             clipboard.setText(AnnotatedString(code))
                             copied = true
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                         .testTag("copy_code_button"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -257,29 +262,50 @@ private fun MarkdownCodeBlock(
                     Icon(
                         imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         contentDescription = if (copied) "Copied code" else "Copy code",
-                        tint = if (copied) colors.ink else colors.inkSecondary,
+                        tint = if (copied) colors.accent else colors.inkSecondary,
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = if (copied) "Copied" else "Copy",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (copied) colors.ink else colors.inkSecondary,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (copied) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (copied) colors.accent else colors.inkSecondary,
                     )
                 }
             }
         }
+        val codeScrollState = rememberScrollState()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surface)
-                .horizontalScroll(rememberScrollState())
-                .padding(14.dp),
+                .background(colors.surface),
         ) {
-            Text(
-                text = code,
-                style = HermesMonoStyle,
-                color = colors.ink,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(codeScrollState)
+                    .padding(14.dp),
+            ) {
+                Text(
+                    text = code,
+                    style = HermesMonoStyle,
+                    color = colors.ink,
+                )
+            }
+            if (codeScrollState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(28.dp)
+                        .height(48.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, colors.surface),
+                            ),
+                        ),
+                )
+            }
         }
     }
 }
@@ -288,37 +314,88 @@ private fun MarkdownCodeBlock(
 private fun MarkdownTable(block: MarkdownBlock.Table) {
     val colors = Tinta.colors
     val shape = RoundedCornerShape(MintShapes.md)
-    Column(
+    val tableScrollState = rememberScrollState()
+    val columnCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0)
+    val columnWidths = remember(block) {
+        List(columnCount) { colIdx ->
+            val headerLen = block.headers.getOrNull(colIdx)?.sumOf { spanTextLength(it) } ?: 0
+            val maxRowLen = block.rows.maxOfOrNull { r ->
+                r.getOrNull(colIdx)?.sumOf { spanTextLength(it) } ?: 0
+            } ?: 0
+            val chars = maxOf(headerLen, maxRowLen).coerceIn(8, 28)
+            (chars * 8 + 28).dp.coerceIn(96.dp, 224.dp)
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surface)
-            .horizontalScroll(rememberScrollState()),
+            .background(colors.surface),
     ) {
-        Row(
-            modifier = Modifier.background(colors.surfaceElevated),
+        Column(
+            modifier = Modifier
+                .horizontalScroll(tableScrollState)
+                .width(IntrinsicSize.Max),
         ) {
-            block.headers.forEach { cell ->
-                TableCell(
-                    spans = cell,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.ink,
-                )
-            }
-        }
-        block.rows.forEach { row ->
-            HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
-            Row {
-                row.forEach { cell ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surfaceElevated),
+            ) {
+                for (colIdx in 0 until columnCount) {
+                    val cell = block.headers.getOrNull(colIdx).orEmpty()
                     TableCell(
                         spans = cell,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkSecondary,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.ink,
+                        columnWidth = columnWidths[colIdx],
+                        codeBackground = colors.bg,
                     )
                 }
             }
+            block.rows.forEach { row ->
+                HorizontalDivider(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.hairline,
+                    thickness = 0.75.dp,
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    for (colIdx in 0 until columnCount) {
+                        val cell = row.getOrNull(colIdx).orEmpty()
+                        TableCell(
+                            spans = cell,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary,
+                            columnWidth = columnWidths[colIdx],
+                            codeBackground = colors.surfaceElevated,
+                        )
+                    }
+                }
+            }
+        }
+        if (tableScrollState.canScrollForward) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(26.dp)
+                    .height(64.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, colors.surface),
+                        ),
+                    ),
+            )
         }
     }
+}
+
+private fun spanTextLength(span: InlineSpan): Int = when (span) {
+    is InlineSpan.Text -> span.text.length
+    is InlineSpan.Bold -> span.text.length
+    is InlineSpan.Italic -> span.text.length
+    is InlineSpan.Code -> span.text.length + 2
+    is InlineSpan.Link -> span.label.length
 }
 
 @Composable
@@ -326,13 +403,15 @@ private fun TableCell(
     spans: List<InlineSpan>,
     style: TextStyle,
     color: Color,
+    columnWidth: androidx.compose.ui.unit.Dp,
+    codeBackground: Color = Tinta.colors.surfaceElevated,
 ) {
     Text(
-        text = buildInlineAnnotatedString(spans),
+        text = buildInlineAnnotatedString(spans, codeBackground = codeBackground),
         style = style,
         color = color,
         modifier = Modifier
-            .widthIn(min = 96.dp, max = 220.dp)
+            .width(columnWidth)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     )
 }
@@ -341,8 +420,10 @@ private fun TableCell(
 private fun MarkdownImage(
     url: String,
     alt: String,
+    onClick: (() -> Unit)? = null,
 ) {
     val colors = Tinta.colors
+    val view = LocalView.current
     val model = rememberCoilImageModel(url)
     val shape = RoundedCornerShape(MintShapes.md)
     Column(
@@ -350,7 +431,16 @@ private fun MarkdownImage(
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surface)
-            .border(0.75.dp, colors.hairline, shape),
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable {
+                        MintHaptics.tap(view)
+                        onClick()
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         AsyncImage(
             model = model,
@@ -384,9 +474,12 @@ fun rememberCoilImageModel(source: String): Any {
 }
 
 @Composable
-fun buildInlineAnnotatedString(spans: List<InlineSpan>): AnnotatedString {
+fun buildInlineAnnotatedString(
+    spans: List<InlineSpan>,
+    codeBackground: Color = Tinta.colors.surfaceElevated,
+): AnnotatedString {
     val colors = Tinta.colors
-    return remember(spans, colors) {
+    return remember(spans, colors, codeBackground) {
         buildAnnotatedString {
             spans.forEach { span ->
                 when (span) {
@@ -401,7 +494,7 @@ fun buildInlineAnnotatedString(spans: List<InlineSpan>): AnnotatedString {
                         SpanStyle(
                             fontFamily = HermesMonoFamily,
                             fontSize = 13.5.sp,
-                            background = colors.surfaceElevated,
+                            background = codeBackground,
                             color = colors.ink,
                         ),
                     ) {
@@ -413,7 +506,7 @@ fun buildInlineAnnotatedString(spans: List<InlineSpan>): AnnotatedString {
                                 url = span.url,
                                 styles = TextLinkStyles(
                                     style = SpanStyle(
-                                        color = colors.ink,
+                                        color = colors.accent,
                                         textDecoration = TextDecoration.Underline,
                                     ),
                                 ),

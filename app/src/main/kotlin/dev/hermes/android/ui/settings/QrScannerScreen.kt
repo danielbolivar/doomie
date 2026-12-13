@@ -1,30 +1,42 @@
 package dev.hermes.android.ui.settings
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -45,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,14 +69,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -75,9 +92,14 @@ import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.protocol.HermesPairingPayload
 import dev.hermes.android.core.protocol.HermesQrParser
 import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.theme.MintHaptics
+import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /**
  * 100% FOSS QR Scanner powered by CameraX + ZXing (Apache-2.0, zero Play Services ML Kit).
@@ -89,8 +111,8 @@ fun QrScannerScreen(
     onQrPaired: (HermesPairingPayload) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val haptic = LocalHapticFeedback.current
     val colors = Tinta.colors
 
     var hasCameraPermission by remember {
@@ -99,21 +121,59 @@ fun QrScannerScreen(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
+    var permissionRequestedOnce by remember { mutableStateOf(false) }
+    var isPermanentlyDenied by remember { mutableStateOf(false) }
     var torchEnabled by remember { mutableStateOf(false) }
     var hasFlash by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var focusRingPoint by remember { mutableStateOf<Offset?>(null) }
     var feedbackMessage by remember { mutableStateOf("Point at your Hermes Gateway QR code") }
     var isWarningFeedback by remember { mutableStateOf(false) }
+    var lastWarningMs by remember { mutableLongStateOf(0L) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasCameraPermission = granted
+        permissionRequestedOnce = true
+        if (!granted) {
+            val activity = context as? Activity
+            val canShowRationale = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+            isPermanentlyDenied = !canShowRationale
+        } else {
+            isPermanentlyDenied = false
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = granted
+        if (granted) {
+            isPermanentlyDenied = false
+        }
     }
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    LaunchedEffect(isWarningFeedback, lastWarningMs) {
+        if (isWarningFeedback) {
+            delay(2500)
+            isWarningFeedback = false
+            feedbackMessage = "Point at your Hermes Gateway QR code"
+        }
+    }
+
+    LaunchedEffect(focusRingPoint) {
+        if (focusRingPoint != null) {
+            delay(700)
+            focusRingPoint = null
         }
     }
 
@@ -127,7 +187,15 @@ fun QrScannerScreen(
     ) {
         if (!hasCameraPermission) {
             CameraPermissionFallback(
+                isPermanentlyDenied = isPermanentlyDenied && permissionRequestedOnce,
                 onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                onOpenAppSettings = {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null),
+                    )
+                    runCatching { context.startActivity(intent) }
+                },
                 onCancel = onCancel,
             )
         } else {
@@ -136,16 +204,34 @@ fun QrScannerScreen(
 
             DisposableEffect(Unit) {
                 onDispose {
+                    runCatching { boundCamera?.cameraControl?.enableTorch(false) }
                     analysisExecutor.shutdown()
                 }
             }
 
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(boundCamera, previewViewRef) {
+                        detectTapGestures { offset ->
+                            val pv = previewViewRef ?: return@detectTapGestures
+                            val cam = boundCamera ?: return@detectTapGestures
+                            focusRingPoint = offset
+                            MintHaptics.tap(view)
+                            runCatching {
+                                val point = pv.meteringPointFactory.createPoint(offset.x, offset.y)
+                                val action = FocusMeteringAction.Builder(point)
+                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                    .build()
+                                cam.cameraControl.startFocusAndMetering(action)
+                            }
+                        }
+                    },
                 factory = { ctx ->
                     val previewView = PreviewView(ctx).apply {
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                     }
+                    previewViewRef = previewView
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener(
                         {
@@ -159,14 +245,19 @@ fun QrScannerScreen(
                                     if (parsed != null) {
                                         if (handled.compareAndSet(false, true)) {
                                             previewView.post {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                MintHaptics.confirm(view)
                                                 onQrPaired(parsed)
                                             }
                                         }
                                     } else {
-                                        previewView.post {
-                                            isWarningFeedback = true
-                                            feedbackMessage = "Not a Hermes pairing QR — try again"
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastWarningMs >= 1200L) {
+                                            lastWarningMs = now
+                                            previewView.post {
+                                                MintHaptics.reject(view)
+                                                isWarningFeedback = true
+                                                feedbackMessage = "Not a Hermes pairing QR — try again"
+                                            }
                                         }
                                     }
                                 }
@@ -200,6 +291,22 @@ fun QrScannerScreen(
             // Crisp matte viewfinder brackets (ZERO glow/blur)
             ViewfinderOverlay(modifier = Modifier.fillMaxSize())
 
+            // Tap-to-focus visual ring
+            AnimatedVisibility(
+                visible = focusRingPoint != null,
+                enter = fadeIn(tween(120)),
+                exit = fadeOut(tween(240)),
+            ) {
+                focusRingPoint?.let { pt ->
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((pt.x - 28.dp.toPx()).roundToInt(), (pt.y - 28.dp.toPx()).roundToInt()) }
+                            .size(56.dp)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                    )
+                }
+            }
+
             // Top bar: Cancel + Torch toggle
             Row(
                 modifier = Modifier
@@ -212,10 +319,14 @@ fun QrScannerScreen(
             ) {
                 Row(
                     modifier = Modifier
+                        .defaultMinSize(minHeight = MintTouch.chip)
                         .clip(RoundedCornerShape(999.dp))
                         .background(colors.surface.copy(alpha = 0.92f))
-                        .clickable(onClick = onCancel)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .clickable {
+                            MintHaptics.tap(view)
+                            onCancel()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -236,6 +347,7 @@ fun QrScannerScreen(
                             .background(if (torchEnabled) colors.primary else colors.surface.copy(alpha = 0.92f))
                             .clickable {
                                 val next = !torchEnabled
+                                MintHaptics.toggle(view, next)
                                 torchEnabled = next
                                 boundCamera?.cameraControl?.enableTorch(next)
                             },
@@ -256,7 +368,6 @@ fun QrScannerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 20.dp)
                     .clip(RoundedCornerShape(20.dp))
@@ -294,7 +405,9 @@ fun QrScannerScreen(
 
 @Composable
 private fun CameraPermissionFallback(
+    isPermanentlyDenied: Boolean,
     onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val colors = Tinta.colors
@@ -316,14 +429,18 @@ private fun CameraPermissionFallback(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Allow camera access to pair with your Hermes Gateway in one scan, or go back to type the address manually.",
+            text = if (isPermanentlyDenied) {
+                "Camera permission is turned off in Android Settings. Open Settings to enable it, or go back to enter the address manually."
+            } else {
+                "Allow camera access to pair with your Hermes Gateway in one scan, or go back to type the address manually."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = colors.inkMuted,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(24.dp))
         Button(
-            onClick = onRequestPermission,
+            onClick = if (isPermanentlyDenied) onOpenAppSettings else onRequestPermission,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
@@ -333,7 +450,10 @@ private fun CameraPermissionFallback(
                 contentColor = colors.onPrimary,
             ),
         ) {
-            Text("Allow camera", style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = if (isPermanentlyDenied) "Open Settings" else "Allow camera",
+                style = MaterialTheme.typography.labelLarge,
+            )
         }
         Spacer(modifier = Modifier.height(10.dp))
         OutlinedButton(
@@ -359,6 +479,9 @@ private fun ViewfinderOverlay(modifier: Modifier = Modifier) {
         val right = left + boxSize
         val bottom = top + boxSize
         val scrim = Color(0x9909090B)
+        val cornerPx = 12.dp.toPx()
+        val hairlinePx = 1.dp.toPx()
+        val strokePx = 3.5.dp.toPx()
 
         // Matte scrim around the viewfinder window
         drawRect(color = scrim, topLeft = Offset.Zero, size = Size(size.width, top))
@@ -371,21 +494,20 @@ private fun ViewfinderOverlay(modifier: Modifier = Modifier) {
             color = hairlineColor,
             topLeft = Offset(left, top),
             size = Size(boxSize, boxSize),
-            cornerRadius = CornerRadius(24f, 24f),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = hairlinePx),
         )
 
         // Crisp matte Tinta corner brackets
         val bracketLen = boxSize * 0.16f
-        val stroke = 10f
-        drawLine(bracketColor, Offset(left, top + bracketLen), Offset(left, top), stroke, StrokeCap.Round)
-        drawLine(bracketColor, Offset(left, top), Offset(left + bracketLen, top), stroke, StrokeCap.Round)
-        drawLine(bracketColor, Offset(right - bracketLen, top), Offset(right, top), stroke, StrokeCap.Round)
-        drawLine(bracketColor, Offset(right, top), Offset(right, top + bracketLen), stroke, StrokeCap.Round)
-        drawLine(bracketColor, Offset(left, bottom - bracketLen), Offset(left, bottom), stroke, StrokeCap.Round)
-        drawLine(bracketColor, Offset(left, bottom), Offset(left + bracketLen, bottom), stroke, StrokeCap.Round)
-        drawLine(bracketColor, Offset(right - bracketLen, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
-        drawLine(bracketColor, Offset(right, bottom), Offset(right, bottom - bracketLen), stroke, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, top + bracketLen), Offset(left, top), strokePx, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, top), Offset(left + bracketLen, top), strokePx, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right - bracketLen, top), Offset(right, top), strokePx, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right, top), Offset(right, top + bracketLen), strokePx, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, bottom - bracketLen), Offset(left, bottom), strokePx, StrokeCap.Round)
+        drawLine(bracketColor, Offset(left, bottom), Offset(left + bracketLen, bottom), strokePx, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right - bracketLen, bottom), Offset(right, bottom), strokePx, StrokeCap.Round)
+        drawLine(bracketColor, Offset(right, bottom), Offset(right, bottom - bracketLen), strokePx, StrokeCap.Round)
     }
 }
 
@@ -397,6 +519,7 @@ private class ZxingQrAnalyzer(
             mapOf(
                 DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
                 DecodeHintType.TRY_HARDER to true,
+                DecodeHintType.ALSO_INVERTED to true,
             ),
         )
     }

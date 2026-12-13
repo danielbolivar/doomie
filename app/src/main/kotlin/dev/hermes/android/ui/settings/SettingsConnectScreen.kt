@@ -3,15 +3,22 @@ package dev.hermes.android.ui.settings
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -44,13 +51,18 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.ViewKanban
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +74,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +83,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -137,6 +152,11 @@ fun SettingsConnectScreen(
     onCancelParakeetDownload: () -> Unit = {},
     onDeleteParakeetModel: () -> Unit = {},
     onSetThemeMode: (ThemeMode) -> Unit = {},
+    onSetShowGroups: (Boolean) -> Unit = {},
+    onSetShowProjects: (Boolean) -> Unit = {},
+    onSetShowKanban: (Boolean) -> Unit = {},
+    onSetShowRoutines: (Boolean) -> Unit = {},
+    onSetShowAgentTechnicalTags: (Boolean) -> Unit = {},
     onCheckUpdates: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
 ) {
@@ -144,15 +164,23 @@ fun SettingsConnectScreen(
     val view = LocalView.current
     val colors = Tinta.colors
     var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingPermissionLabel by remember { mutableStateOf<String?>(null) }
+    var deniedPermissionPrompt by remember { mutableStateOf<String?>(null) }
+    var showConfirmDeleteParakeet by remember { mutableStateOf(false) }
     var capabilitiesExpanded by rememberSaveable { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         val action = pendingPermissionAction
+        val label = pendingPermissionLabel
         pendingPermissionAction = null
+        pendingPermissionLabel = null
         if (granted) {
             action?.invoke()
+        } else if (!label.isNullOrBlank()) {
+            MintHaptics.reject(view)
+            deniedPermissionPrompt = label
         }
     }
 
@@ -166,6 +194,7 @@ fun SettingsConnectScreen(
                 onGranted()
             } else {
                 pendingPermissionAction = onGranted
+                pendingPermissionLabel = "Notifications"
                 runtimePermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         } else {
@@ -188,6 +217,7 @@ fun SettingsConnectScreen(
                     onSetCapabilityEnabled(kind, true)
                 } else {
                     pendingPermissionAction = { onSetCapabilityEnabled(kind, true) }
+                    pendingPermissionLabel = "Calendar"
                     runtimePermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
                 }
             }
@@ -262,7 +292,10 @@ fun SettingsConnectScreen(
             // 1. Direct Connection block (no accordion, single "Manage" button)
             TintaSettingsBlock {
                 val statusLabel = when (connectionState) {
-                    is ConnectionState.Connected -> "Connected · Hermes ${connectionState.serverVersion}"
+                    is ConnectionState.Connected -> {
+                        val ver = connectionState.serverVersion.trim()
+                        if (ver.isNotEmpty()) "Connected · Hermes $ver" else "Connected"
+                    }
                     ConnectionState.Connecting -> "Connecting…"
                     ConnectionState.Disconnected -> "Disconnected"
                     is ConnectionState.Error -> "Can't reach server"
@@ -302,12 +335,12 @@ fun SettingsConnectScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(
                                         when {
                                             isError -> colors.amber
-                                            isConnected -> colors.ink
+                                            isConnected -> colors.accent
                                             else -> colors.inkMuted
                                         },
                                     ),
@@ -325,7 +358,7 @@ fun SettingsConnectScreen(
                     val manageInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
+                            .defaultMinSize(minHeight = MintTouch.chip)
                             .tactilePress(manageInteraction, 0.94f)
                             .clip(CircleShape)
                             .background(colors.surfaceElevated)
@@ -333,7 +366,7 @@ fun SettingsConnectScreen(
                                 MintHaptics.tap(view)
                                 onOpenConnect()
                             }
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
                             .testTag("settings_manage_connection_button"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -368,7 +401,7 @@ fun SettingsConnectScreen(
                         ),
                         selected = settings.themeMode,
                         onSelect = { mode ->
-                            MintHaptics.tap(view)
+                            MintHaptics.segmentTick(view)
                             onSetThemeMode(mode)
                         },
                     )
@@ -407,8 +440,22 @@ fun SettingsConnectScreen(
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val togglePrivateNotifications: (Boolean) -> Unit = { enabled ->
+                        MintHaptics.toggle(view, enabled)
+                        if (enabled) {
+                            requestNotificationPermissionIfNeeded {
+                                onTogglePrivateNotifications(true)
+                            }
+                        } else {
+                            onTogglePrivateNotifications(false)
+                        }
+                    }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(MintShapes.sm))
+                            .clickable { togglePrivateNotifications(!settings.privateNotificationsEnabled) }
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -429,16 +476,7 @@ fun SettingsConnectScreen(
                         }
                         Switch(
                             checked = settings.privateNotificationsEnabled,
-                            onCheckedChange = { enabled ->
-                                MintHaptics.tap(view)
-                                if (enabled) {
-                                    requestNotificationPermissionIfNeeded {
-                                        onTogglePrivateNotifications(true)
-                                    }
-                                } else {
-                                    onTogglePrivateNotifications(false)
-                                }
-                            },
+                            onCheckedChange = togglePrivateNotifications,
                             colors = tintaSwitchColors(),
                             modifier = Modifier.testTag("settings_private_notifications_switch"),
                         )
@@ -466,7 +504,7 @@ fun SettingsConnectScreen(
                                 ),
                                 selected = settings.notificationScope,
                                 onSelect = { scope ->
-                                    MintHaptics.tap(view)
+                                    MintHaptics.segmentTick(view)
                                     if (scope == NotificationScope.CUSTOM && settings.notificationScope != NotificationScope.CUSTOM) {
                                         customAgentsExpanded = true
                                     } else if (scope != NotificationScope.CUSTOM) {
@@ -538,15 +576,18 @@ fun SettingsConnectScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.inkSecondary,
                                         )
+                                        val agentsChevronAngle by animateFloatAsState(
+                                            targetValue = if (customAgentsExpanded) 180f else 0f,
+                                            animationSpec = tween(200),
+                                            label = "agentsChevronAngle",
+                                        )
                                         Icon(
-                                            imageVector = if (customAgentsExpanded) {
-                                                Icons.Rounded.ExpandLess
-                                            } else {
-                                                Icons.Rounded.ExpandMore
-                                            },
+                                            imageVector = Icons.Rounded.ExpandMore,
                                             contentDescription = if (customAgentsExpanded) "Collapse agents" else "Choose agents",
                                             tint = colors.inkMuted,
-                                            modifier = Modifier.size(18.dp),
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .rotate(agentsChevronAngle),
                                         )
                                     }
 
@@ -676,19 +717,23 @@ fun SettingsConnectScreen(
                                         ),
                                         selected = settings.backgroundSyncMode,
                                         onSelect = { mode ->
-                                            MintHaptics.tap(view)
+                                            MintHaptics.segmentTick(view)
                                             onSetBackgroundSyncMode(mode)
                                         },
                                         modifier = Modifier.width(136.dp),
                                     )
                                 }
 
-                                if (settings.backgroundSyncMode == BackgroundSyncMode.LIVE &&
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                AnimatedVisibility(
+                                    visible = settings.backgroundSyncMode == BackgroundSyncMode.LIVE &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
+                                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .defaultMinSize(minHeight = MintTouch.chip)
                                             .clip(RoundedCornerShape(MintShapes.sm))
                                             .background(colors.surface3)
                                             .clickable {
@@ -699,7 +744,7 @@ fun SettingsConnectScreen(
                                                 }
                                                 runCatching { context.startActivity(intent) }
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
                                             .testTag("hide_sync_channel_button"),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -768,15 +813,18 @@ fun SettingsConnectScreen(
                             ),
                             selected = settings.sttEngineMode,
                             onSelect = { mode ->
-                                MintHaptics.tap(view)
+                                MintHaptics.segmentTick(view)
                                 onSetSttEngineMode(mode)
                             },
                             modifier = Modifier.width(152.dp),
                         )
                     }
 
-                    if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET ||
-                        parakeetModelState !is ParakeetModelState.NotDownloaded
+                    AnimatedVisibility(
+                        visible = settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET ||
+                            parakeetModelState !is ParakeetModelState.NotDownloaded,
+                        enter = expandVertically(tween(200)) + fadeIn(tween(160)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
                     ) {
                         Column(
                             modifier = Modifier
@@ -900,14 +948,14 @@ fun SettingsConnectScreen(
                                     ParakeetModelState.Ready -> {
                                         Box(
                                             modifier = Modifier
-                                                .height(32.dp)
+                                                .defaultMinSize(minHeight = 38.dp)
                                                 .clip(CircleShape)
                                                 .background(colors.surface3)
                                                 .clickable {
-                                                    MintHaptics.reject(view)
-                                                    onDeleteParakeetModel()
+                                                    MintHaptics.tap(view)
+                                                    showConfirmDeleteParakeet = true
                                                 }
-                                                .padding(horizontal = 12.dp)
+                                                .padding(horizontal = 14.dp, vertical = 8.dp)
                                                 .testTag("parakeet_delete_button"),
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -987,11 +1035,18 @@ fun SettingsConnectScreen(
                                 color = colors.inkMuted,
                             )
                         }
+                        val capsChevronAngle by animateFloatAsState(
+                            targetValue = if (capabilitiesExpanded) 180f else 0f,
+                            animationSpec = tween(200),
+                            label = "capsChevronAngle",
+                        )
                         Icon(
-                            imageVector = if (capabilitiesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = Icons.Rounded.ExpandMore,
                             contentDescription = if (capabilitiesExpanded) "Collapse phone capabilities" else "Expand phone capabilities",
                             tint = colors.inkMuted,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier
+                                .size(20.dp)
+                                .rotate(capsChevronAngle),
                         )
                     }
 
@@ -1008,7 +1063,7 @@ fun SettingsConnectScreen(
                                 checked = PhoneCapabilityKind.ALARMS in settings.enabledCapabilities,
                                 testTag = "cap_alarms_switch",
                                 onCheckedChange = { enabled ->
-                                    MintHaptics.tap(view)
+                                    MintHaptics.toggle(view, enabled)
                                     requestCapabilityEnable(PhoneCapabilityKind.ALARMS, enabled)
                                 },
                             )
@@ -1020,7 +1075,7 @@ fun SettingsConnectScreen(
                                 checked = PhoneCapabilityKind.TIMERS in settings.enabledCapabilities,
                                 testTag = "cap_timers_switch",
                                 onCheckedChange = { enabled ->
-                                    MintHaptics.tap(view)
+                                    MintHaptics.toggle(view, enabled)
                                     requestCapabilityEnable(PhoneCapabilityKind.TIMERS, enabled)
                                 },
                             )
@@ -1032,7 +1087,7 @@ fun SettingsConnectScreen(
                                 checked = PhoneCapabilityKind.REMINDERS in settings.enabledCapabilities,
                                 testTag = "cap_reminders_switch",
                                 onCheckedChange = { enabled ->
-                                    MintHaptics.tap(view)
+                                    MintHaptics.toggle(view, enabled)
                                     requestCapabilityEnable(PhoneCapabilityKind.REMINDERS, enabled)
                                 },
                             )
@@ -1044,7 +1099,7 @@ fun SettingsConnectScreen(
                                 checked = PhoneCapabilityKind.CALENDAR_QUERY in settings.enabledCapabilities,
                                 testTag = "cap_calendar_switch",
                                 onCheckedChange = { enabled ->
-                                    MintHaptics.tap(view)
+                                    MintHaptics.toggle(view, enabled)
                                     requestCapabilityEnable(PhoneCapabilityKind.CALENDAR_QUERY, enabled)
                                 },
                             )
@@ -1053,7 +1108,93 @@ fun SettingsConnectScreen(
                 }
             }
 
-            // 3. Compact App version block with B1 Papel & Tinta Doomie icon
+            // 3. Workspace modules visibility block (flat borderless tonal block)
+            TintaSettingsBlock {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        text = "Workspace",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.ink,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Hide modules you don't use to keep Doomie focused",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    CapabilitySwitchRow(
+                        icon = Icons.Rounded.Groups,
+                        title = "Group chats",
+                        subtitle = "Show Groups tab and multi-agent rooms",
+                        checked = settings.showGroups,
+                        testTag = "settings_module_groups",
+                        onCheckedChange = { enabled ->
+                            MintHaptics.toggle(view, enabled)
+                            onSetShowGroups(enabled)
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                    CapabilitySwitchRow(
+                        icon = Icons.Rounded.FolderOpen,
+                        title = "Projects",
+                        subtitle = "Show Projects tab and workspace sessions",
+                        checked = settings.showProjects,
+                        testTag = "settings_module_projects",
+                        onCheckedChange = { enabled ->
+                            MintHaptics.toggle(view, enabled)
+                            onSetShowProjects(enabled)
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                    CapabilitySwitchRow(
+                        icon = Icons.Rounded.ViewKanban,
+                        title = "Kanban boards",
+                        subtitle = if (settings.showProjects) {
+                            "Show Board view inside projects"
+                        } else {
+                            "Requires Projects to be enabled"
+                        },
+                        checked = settings.showKanban,
+                        enabled = settings.showProjects,
+                        testTag = "settings_module_kanban",
+                        onCheckedChange = { enabled ->
+                            MintHaptics.toggle(view, enabled)
+                            onSetShowKanban(enabled)
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                    CapabilitySwitchRow(
+                        icon = Icons.Rounded.Schedule,
+                        title = "Routines",
+                        subtitle = "Show Routines tab and scheduled jobs",
+                        checked = settings.showRoutines,
+                        testTag = "settings_module_routines",
+                        onCheckedChange = { enabled ->
+                            MintHaptics.toggle(view, enabled)
+                            onSetShowRoutines(enabled)
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+                    CapabilitySwitchRow(
+                        icon = Icons.Rounded.Code,
+                        title = "Agent technical tags",
+                        subtitle = "Show @id, model and skill count in profiles",
+                        checked = settings.showAgentTechnicalTags,
+                        testTag = "settings_module_agent_tags",
+                        onCheckedChange = { enabled ->
+                            MintHaptics.toggle(view, enabled)
+                            onSetShowAgentTechnicalTags(enabled)
+                        },
+                    )
+                }
+            }
+
+            // 4. Compact App version block with B1 Papel & Tinta Doomie icon
             TintaSettingsBlock {
                 Row(
                     modifier = Modifier
@@ -1086,7 +1227,7 @@ fun SettingsConnectScreen(
                         val installInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
-                                .height(34.dp)
+                                .defaultMinSize(minHeight = MintTouch.chip)
                                 .tactilePress(installInteraction, 0.94f)
                                 .clip(CircleShape)
                                 .background(colors.primary)
@@ -1094,7 +1235,7 @@ fun SettingsConnectScreen(
                                     MintHaptics.tap(view)
                                     onOpenUpdateSheet()
                                 }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -1107,7 +1248,7 @@ fun SettingsConnectScreen(
                         val checkInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
-                                .height(34.dp)
+                                .defaultMinSize(minHeight = MintTouch.chip)
                                 .tactilePress(checkInteraction, 0.94f)
                                 .clip(CircleShape)
                                 .background(colors.surfaceElevated)
@@ -1115,7 +1256,7 @@ fun SettingsConnectScreen(
                                     MintHaptics.tap(view)
                                     onCheckUpdates()
                                 }
-                                .padding(horizontal = 14.dp)
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
                                 .testTag("settings_check_updates_button"),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1131,6 +1272,84 @@ fun SettingsConnectScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
         }
+    }
+
+    if (showConfirmDeleteParakeet) {
+        AlertDialog(
+            onDismissRequest = { showConfirmDeleteParakeet = false },
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.ink,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = "Remove offline speech model?",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes the ~${ParakeetOnDeviceStt.ESTIMATED_TOTAL_MB} MB Parakeet v3 model from your phone. You can download it again anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmDeleteParakeet = false
+                        MintHaptics.reject(view)
+                        onDeleteParakeetModel()
+                    },
+                ) {
+                    Text("Remove", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDeleteParakeet = false }) {
+                    Text("Cancel", color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    val deniedLabel = deniedPermissionPrompt
+    if (deniedLabel != null) {
+        AlertDialog(
+            onDismissRequest = { deniedPermissionPrompt = null },
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.ink,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = "$deniedLabel permission needed",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = "Android blocked $deniedLabel access. Open App Settings to enable it for Doomie.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deniedPermissionPrompt = null
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        )
+                        runCatching { context.startActivity(intent) }
+                    },
+                ) {
+                    Text("Open Settings", color = colors.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deniedPermissionPrompt = null }) {
+                    Text("Not now", color = colors.inkSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -1181,7 +1400,7 @@ private fun <T> TintaSegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .defaultMinSize(minHeight = 36.dp)
                     .tactilePress(interaction, 0.95f)
                     .clip(CircleShape)
                     .background(bg)
@@ -1211,6 +1430,7 @@ private fun CapabilitySwitchRow(
     subtitle: String,
     checked: Boolean,
     testTag: String,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val colors = Tinta.colors
@@ -1218,6 +1438,9 @@ private fun CapabilitySwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 52.dp)
+            .alpha(if (enabled) 1f else 0.48f)
+            .clip(RoundedCornerShape(MintShapes.sm))
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1242,6 +1465,7 @@ private fun CapabilitySwitchRow(
         }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
             colors = tintaSwitchColors(),
             modifier = Modifier.testTag(testTag),
@@ -1267,13 +1491,22 @@ fun DoomieB1Badge(
     size: Dp = 38.dp,
     modifier: Modifier = Modifier,
 ) {
+    val colors = Tinta.colors
     val paper = Color(0xFFF7F7F5)
     val ink = Color(0xFF09090B)
     val zinc = Color(0xFF3F3F46)
+    val badgeShape = RoundedCornerShape(size * 0.27f)
     Canvas(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.27f)),
+            .clip(badgeShape)
+            .then(
+                if (!colors.isDark) {
+                    Modifier.border(0.75.dp, colors.hairlineStrong, badgeShape)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         val w = this.size.width
         val h = this.size.height

@@ -55,6 +55,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -113,16 +114,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -134,8 +141,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
@@ -178,6 +192,9 @@ fun HomeScreen(
     availableUpdate: ReleaseInfo?,
     isOfflineBannerVisible: Boolean = false,
     canPinShortcuts: Boolean = false,
+    showGroups: Boolean = true,
+    showProjects: Boolean = true,
+    showRoutines: Boolean = true,
     onOpenItem: (HomeListItem) -> Unit,
     onOpenRoutine: (HermesRoutine) -> Unit = {},
     onRefreshRoutines: () -> Unit = {},
@@ -198,11 +215,31 @@ fun HomeScreen(
     val view = LocalView.current
     val colors = Tinta.colors
     val coroutineScope = rememberCoroutineScope()
-    val filters = remember {
-        listOf(HomeFilter.ALL, HomeFilter.AGENTS, HomeFilter.GROUPS, HomeFilter.PROJECTS, HomeFilter.ROUTINES)
+    val filters = remember(showGroups, showProjects, showRoutines) {
+        buildList {
+            add(HomeFilter.ALL)
+            add(HomeFilter.AGENTS)
+            if (showGroups) add(HomeFilter.GROUPS)
+            if (showProjects) add(HomeFilter.PROJECTS)
+            if (showRoutines) add(HomeFilter.ROUTINES)
+        }
+    }
+    val visibleItems = remember(items, showGroups, showProjects) {
+        items.filter { item ->
+            when (item.kind) {
+                HomeItemKind.GROUP -> showGroups
+                HomeItemKind.PROJECT -> showProjects
+                HomeItemKind.AGENT -> true
+            }
+        }
     }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { filters.size })
-    val activeFilter = filters[pagerState.currentPage]
+    val activeFilter = filters.getOrElse(pagerState.currentPage) { HomeFilter.ALL }
+    LaunchedEffect(filters.size) {
+        if (pagerState.currentPage >= filters.size) {
+            pagerState.scrollToPage(0)
+        }
+    }
     var lastHapticPage by remember { mutableIntStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
 
@@ -242,13 +279,22 @@ fun HomeScreen(
         }
     }
 
+    val pageListStates = remember(filters.size) { List(filters.size) { LazyListState() } }
+    var pullSearchPx by remember { mutableStateOf(0f) }
+    val pullSearchThresholdPx = with(LocalDensity.current) { 74.dp.toPx() }
+    val hasFullScreenOverlay = searchOpen ||
+        showCreateAgentSheet ||
+        showCreateGroupSheet ||
+        showCreateProjectSheet ||
+        showCreateRoutineSheet
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg),
     ) {
-        if (!searchOpen) {
         Scaffold(
+            modifier = if (hasFullScreenOverlay) Modifier.clearAndSetSemantics {} else Modifier,
             containerColor = colors.bg,
             contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
             topBar = {
@@ -342,25 +388,76 @@ fun HomeScreen(
                     )
                     return@HorizontalPager
                 }
-                val pageItems = remember(items, pageFilter) {
-                    sortHomeItems(items = items, filter = pageFilter, query = "")
+                val pageItems = remember(visibleItems, pageFilter) {
+                    sortHomeItems(items = visibleItems, filter = pageFilter, query = "")
+                }
+                val pageListState = pageListStates[pageIndex]
+                val pullToSearchConnection = remember(pageListState, pageFilter, pullSearchThresholdPx) {
+                    var crossed = false
+                    object : NestedScrollConnection {
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            if (source == NestedScrollSource.UserInput && available.y < 0f && pullSearchPx > 0f) {
+                                pullSearchPx = (pullSearchPx + available.y).coerceAtLeast(0f)
+                                if (pullSearchPx < pullSearchThresholdPx * 0.7f) crossed = false
+                            }
+                            return Offset.Zero
+                        }
+
+                        override fun onPostScroll(
+                            consumed: Offset,
+                            available: Offset,
+                            source: NestedScrollSource,
+                        ): Offset {
+                            val atTop = pageListState.firstVisibleItemIndex == 0 &&
+                                pageListState.firstVisibleItemScrollOffset == 0
+                            if (source == NestedScrollSource.UserInput && atTop && available.y > 0f) {
+                                val next = (pullSearchPx + available.y * 0.65f).coerceAtMost(pullSearchThresholdPx * 1.35f)
+                                if (!crossed && next >= pullSearchThresholdPx) {
+                                    crossed = true
+                                    MintHaptics.thresholdPop(view)
+                                }
+                                pullSearchPx = next
+                            }
+                            return Offset.Zero
+                        }
+
+                        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                            val shouldOpenSearch = pullSearchPx >= pullSearchThresholdPx
+                            pullSearchPx = 0f
+                            crossed = false
+                            if (shouldOpenSearch) {
+                                searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
+                                searchOpen = true
+                            }
+                            return Velocity.Zero
+                        }
+                    }
                 }
 
                 PullToRefreshBox(
                     isRefreshing = isRefreshing,
                     onRefresh = {
-                        MintHaptics.tick(view)
-                        isRefreshing = true
-                        onRefreshCatalog()
-                        coroutineScope.launch {
-                            delay(650)
-                            isRefreshing = false
+                        if (pullSearchPx >= pullSearchThresholdPx * 0.85f) {
+                            pullSearchPx = 0f
+                            searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
+                            searchOpen = true
+                        } else {
+                            MintHaptics.tick(view)
+                            isRefreshing = true
+                            onRefreshCatalog()
+                            coroutineScope.launch {
+                                delay(650)
+                                isRefreshing = false
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        state = pageListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(pullToSearchConnection),
                         contentPadding = PaddingValues(top = 2.dp, bottom = 112.dp),
                     ) {
                         if (isOfflineBannerVisible) {
@@ -472,7 +569,11 @@ fun HomeScreen(
                                     color = colors.hairline,
                                 )
                             }
-                            Box(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(),
+                            ) {
                                 HomeChatRow(
                                     item = item,
                                     avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
@@ -538,15 +639,50 @@ fun HomeScreen(
             }
         }
 
-        // Subtle ink dissolve above floating dock
+        // Subtle pull-to-search Spotlight hint pill while pulling down at top
+        AnimatedVisibility(
+            visible = !searchOpen && pullSearchPx > pullSearchThresholdPx * 0.45f,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 60.dp),
+        ) {
+            val ready = pullSearchPx >= pullSearchThresholdPx
+            Surface(
+                shape = CircleShape,
+                color = if (ready) colors.primary else colors.surfaceElevated,
+                shadowElevation = 4.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = if (ready) colors.onPrimary else colors.inkSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (ready) "Release to search" else "Pull to search",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (ready) colors.onPrimary else colors.inkSecondary,
+                    )
+                }
+            }
+        }
+
+        // Full-bleed ink dissolve behind floating dock (zero un-faded strip underneath)
         EdgeFadeOverlay(
             color = colors.bg,
             fromBottom = true,
-            height = 36.dp,
+            height = 76.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 52.dp),
+                .navigationBarsPadding(),
         )
 
         // Subtle scrim when Speed-Dial Pills are open
@@ -568,7 +704,7 @@ fun HomeScreen(
             )
         }
 
-        // Option 3: Floating Speed-Dial Pills above the untouched dock
+        // Option 3: Floating Speed-Dial Pills aligned directly above the centered "+" dock button
         AnimatedVisibility(
             visible = showAddSheet,
             enter = fadeIn(tween(140)) + slideInVertically(
@@ -576,52 +712,62 @@ fun HomeScreen(
             ) { it / 2 },
             exit = fadeOut(tween(110)) + slideOutVertically(tween(120)) { it / 2 },
             modifier = Modifier
-                .align(Alignment.BottomEnd)
+                .align(Alignment.BottomCenter)
+                .widthIn(max = 316.dp)
+                .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 78.dp),
+                .padding(end = 6.dp, bottom = 78.dp),
         ) {
-            val skyAccent = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+            val skyAccent = colors.accent
             Column(
-                modifier = Modifier.testTag("home_add_sheet"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_add_sheet"),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SpeedDialPill(
-                    label = "New routine",
-                    icon = Icons.Rounded.Repeat,
-                    tint = colors.ink,
-                    borderColor = colors.hairline,
-                    testTag = "create_routine_button",
-                    onClick = {
-                        MintHaptics.tap(view)
-                        showAddSheet = false
-                        showCreateRoutineSheet = true
-                    },
-                )
-                SpeedDialPill(
-                    label = "New project",
-                    icon = Icons.Rounded.Folder,
-                    tint = colors.ink,
-                    borderColor = colors.hairline,
-                    testTag = "create_project_button",
-                    onClick = {
-                        MintHaptics.tap(view)
-                        showAddSheet = false
-                        showCreateProjectSheet = true
-                    },
-                )
-                SpeedDialPill(
-                    label = "New group",
-                    icon = Icons.Rounded.GroupAdd,
-                    tint = colors.ink,
-                    borderColor = colors.hairline,
-                    testTag = "create_group_button",
-                    onClick = {
-                        MintHaptics.tap(view)
-                        showAddSheet = false
-                        showCreateGroupSheet = true
-                    },
-                )
+                if (showRoutines) {
+                    SpeedDialPill(
+                        label = "New routine",
+                        icon = Icons.Rounded.Repeat,
+                        tint = colors.ink,
+                        borderColor = colors.hairline,
+                        testTag = "create_routine_button",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            showAddSheet = false
+                            showCreateRoutineSheet = true
+                        },
+                    )
+                }
+                if (showProjects) {
+                    SpeedDialPill(
+                        label = "New project",
+                        icon = Icons.Rounded.Folder,
+                        tint = colors.ink,
+                        borderColor = colors.hairline,
+                        testTag = "create_project_button",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            showAddSheet = false
+                            showCreateProjectSheet = true
+                        },
+                    )
+                }
+                if (showGroups) {
+                    SpeedDialPill(
+                        label = "New group",
+                        icon = Icons.Rounded.GroupAdd,
+                        tint = colors.ink,
+                        borderColor = colors.hairline,
+                        testTag = "create_group_button",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            showAddSheet = false
+                            showCreateGroupSheet = true
+                        },
+                    )
+                }
                 SpeedDialPill(
                     label = "New agent",
                     icon = Icons.Rounded.SmartToy,
@@ -637,23 +783,39 @@ fun HomeScreen(
             }
         }
 
-        // D5-D Plano Tinta centered floating morph dock (untouched) — "+" rotates to "×" when speed-dial is open
+        // D5-D Plano Tinta centered floating morph dock — active-tab tap scrolls to top or jumps to next unread
         TintaMorphDock(
             activeFilter = activeFilter,
+            enabledFilters = filters,
             isAddMenuOpen = showAddSheet,
             onSelectFilter = { next ->
                 val targetIndex = filters.indexOf(next).coerceAtLeast(0)
                 if (targetIndex != pagerState.currentPage) {
-                    MintHaptics.tap(view)
+                    MintHaptics.segmentTick(view)
                     coroutineScope.launch {
                         pagerState.animateScrollToPage(targetIndex)
+                    }
+                } else if (next != HomeFilter.ROUTINES) {
+                    val activeState = pageListStates[targetIndex]
+                    if (activeState.firstVisibleItemIndex > 0 || activeState.firstVisibleItemScrollOffset > 0) {
+                        MintHaptics.segmentTick(view)
+                        coroutineScope.launch {
+                            activeState.animateScrollToItem(0)
+                        }
+                    } else {
+                        val nextUnread = sortHomeItems(items = visibleItems, filter = next, query = "")
+                            .firstOrNull { it.unreadCount > 0 || it.hasPendingApproval }
+                        if (nextUnread != null) {
+                            MintHaptics.tap(view)
+                            onOpenItem(nextUnread)
+                        }
                     }
                 }
             },
             onScrubFilter = { next ->
                 val targetIndex = filters.indexOf(next).coerceAtLeast(0)
                 if (targetIndex != pagerState.currentPage) {
-                    MintHaptics.tick(view)
+                    MintHaptics.segmentTick(view)
                     coroutineScope.launch {
                         pagerState.scrollToPage(targetIndex)
                     }
@@ -661,14 +823,18 @@ fun HomeScreen(
             },
             onAddClick = {
                 MintHaptics.tap(view)
-                showAddSheet = !showAddSheet
+                if (!showGroups && !showProjects && !showRoutines) {
+                    showCreateAgentSheet = true
+                } else {
+                    showAddSheet = !showAddSheet
+                }
             },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .then(if (hasFullScreenOverlay) Modifier.clearAndSetSemantics {} else Modifier),
         )
-        }
 
         // Focused Search Full-Canvas Overlay
         AnimatedVisibility(
@@ -677,10 +843,12 @@ fun HomeScreen(
             exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 16 },
         ) {
             FocusedSearchOverlay(
-                items = items,
+                items = visibleItems,
                 agents = agents,
                 query = searchQuery,
                 scope = searchScope,
+                showGroups = showGroups,
+                showProjects = showProjects,
                 offline = isOfflineBannerVisible,
                 onQueryChange = { searchQuery = it },
                 onScopeChange = {
@@ -1082,6 +1250,13 @@ fun HomeScreen(
 @Composable
 private fun TintaMorphDock(
     activeFilter: HomeFilter,
+    enabledFilters: List<HomeFilter> = listOf(
+        HomeFilter.ALL,
+        HomeFilter.AGENTS,
+        HomeFilter.GROUPS,
+        HomeFilter.PROJECTS,
+        HomeFilter.ROUTINES,
+    ),
     isAddMenuOpen: Boolean = false,
     onSelectFilter: (HomeFilter) -> Unit,
     onScrubFilter: (HomeFilter) -> Unit = onSelectFilter,
@@ -1089,14 +1264,15 @@ private fun TintaMorphDock(
     modifier: Modifier = Modifier,
 ) {
     val colors = Tinta.colors
-    val tabs = remember {
-        listOf(
+    val tabs = remember(enabledFilters) {
+        val catalog = listOf(
             Triple(HomeFilter.ALL, "All", Icons.Rounded.ChatBubbleOutline),
             Triple(HomeFilter.AGENTS, "Agents", Icons.Rounded.SmartToy),
             Triple(HomeFilter.GROUPS, "Groups", Icons.Rounded.Groups),
             Triple(HomeFilter.PROJECTS, "Projects", Icons.Rounded.FolderOpen),
             Triple(HomeFilter.ROUTINES, "Routines", Icons.Rounded.Repeat),
         )
+        catalog.filter { it.first in enabledFilters }
     }
     var tabsRowWidthPx by remember { mutableIntStateOf(1) }
 
@@ -1561,8 +1737,8 @@ private fun HomeChatRow(
     enableHeroBuddy: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onTogglePin: () -> Unit,
-    onMarkAsRead: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
+    onMarkAsRead: (() -> Unit)? = null,
     onToggleMute: (() -> Unit)? = null,
 ) {
     val colors = Tinta.colors
@@ -1614,7 +1790,6 @@ private fun HomeChatRow(
                         .padding(horizontal = 10.dp, vertical = 2.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(colors.surface)
-                        .border(0.75.dp, colors.hairline, RoundedCornerShape(16.dp))
                 } else {
                     Modifier.background(colors.bg)
                 },
@@ -1630,13 +1805,14 @@ private fun HomeChatRow(
             .testTag("home_row_${item.key}")
             .semantics {
                 contentDescription = accessibleSummary
-                val actions = mutableListOf(
-                    CustomAccessibilityAction(if (item.isPinned) "Unpin" else "Pin to top") {
+                val actions = mutableListOf<CustomAccessibilityAction>()
+                if (onTogglePin != null) {
+                    actions += CustomAccessibilityAction(if (item.isPinned) "Unpin" else "Pin to top") {
                         onTogglePin()
                         true
-                    },
-                )
-                if (item.unreadCount > 0) {
+                    }
+                }
+                if (onMarkAsRead != null && item.unreadCount > 0) {
                     actions += CustomAccessibilityAction("Mark as read") {
                         onMarkAsRead()
                         true
@@ -1843,6 +2019,8 @@ private fun FocusedSearchOverlay(
     agents: List<AgentProfile>,
     query: String,
     scope: HomeFilter,
+    showGroups: Boolean = true,
+    showProjects: Boolean = true,
     offline: Boolean,
     onQueryChange: (String) -> Unit,
     onScopeChange: (HomeFilter) -> Unit,
@@ -1858,13 +2036,13 @@ private fun FocusedSearchOverlay(
         val pinned = items.filter { it.isPinned }
         (pinned + items.filterNot { it.isPinned }).take(6)
     }
-    val scopes = remember {
-        listOf(
-            HomeFilter.ALL to "All",
-            HomeFilter.AGENTS to "Agents",
-            HomeFilter.GROUPS to "Groups",
-            HomeFilter.PROJECTS to "Projects",
-        )
+    val scopes = remember(showGroups, showProjects) {
+        buildList {
+            add(HomeFilter.ALL to "All")
+            add(HomeFilter.AGENTS to "Agents")
+            if (showGroups) add(HomeFilter.GROUPS to "Groups")
+            if (showProjects) add(HomeFilter.PROJECTS to "Projects")
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -1933,22 +2111,33 @@ private fun FocusedSearchOverlay(
                             .testTag("home_search_field"),
                     )
                 }
-                if (query.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = query.isNotEmpty(),
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(100)),
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
-                            .background(colors.surfaceElevated)
                             .clickable { onQueryChange("") }
                             .testTag("search_clear_button"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search",
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(13.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1957,14 +2146,15 @@ private fun FocusedSearchOverlay(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                 color = colors.inkSecondary,
                 modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onClose)
-                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .padding(horizontal = 8.dp, vertical = 12.dp)
                     .testTag("search_cancel_button"),
             )
         }
 
-        // Scope chips
+        // Scope chips (44dp touch floor + animated tonal color)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1974,13 +2164,23 @@ private fun FocusedSearchOverlay(
         ) {
             scopes.forEach { (filter, label) ->
                 val selected = scope == filter
+                val chipBg by animateColorAsState(
+                    targetValue = if (selected) colors.primary else colors.surface,
+                    animationSpec = tween(150),
+                    label = "search-scope-bg",
+                )
+                val chipFg by animateColorAsState(
+                    targetValue = if (selected) colors.onPrimary else colors.inkSecondary,
+                    animationSpec = tween(150),
+                    label = "search-scope-fg",
+                )
                 Box(
                     modifier = Modifier
-                        .height(34.dp)
+                        .height(40.dp)
                         .clip(CircleShape)
-                        .background(if (selected) colors.primary else colors.surface)
+                        .background(chipBg)
                         .clickable { onScopeChange(filter) }
-                        .padding(horizontal = 14.dp)
+                        .padding(horizontal = 15.dp)
                         .testTag("search_scope_${filter.name.lowercase()}"),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1989,7 +2189,7 @@ private fun FocusedSearchOverlay(
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
-                        color = if (selected) colors.onPrimary else colors.inkSecondary,
+                        color = chipFg,
                     )
                 }
             }
@@ -2117,8 +2317,8 @@ private fun FocusedSearchOverlay(
                         highlightQuery = query,
                         onClick = { onOpenItem(item) },
                         onLongClick = {},
-                        onTogglePin = {},
-                        onMarkAsRead = {},
+                        onTogglePin = null,
+                        onMarkAsRead = null,
                     )
                 }
             }
@@ -2160,7 +2360,7 @@ private fun highlightMatch(
 }
 
 /**
- * Option 2: Flat editorial popover (matching Chat Option C) anchored to the spotlighted Home row.
+ * Unified Borderless Spotlight + Flat Popover (Popup-anchored, matching Chat's EditorialMessagePopover).
  */
 @Composable
 private fun HomeRowContextPopover(
@@ -2173,55 +2373,104 @@ private fun HomeRowContextPopover(
     onToggleMute: () -> Unit,
     onPinToHomeScreen: () -> Unit,
 ) {
+    if (!expanded) return
     val colors = Tinta.colors
-    val skyAccent = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    val density = LocalDensity.current
+    val skyAccent = colors.accent
+    val marginPx = with(density) { 14.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val topSafePx = with(density) { 56.dp.roundToPx() }
 
-    DropdownMenu(
-        expanded = expanded,
+    val positionProvider = remember(marginPx, gapPx, topSafePx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val maxX = (windowSize.width - popupContentSize.width - marginPx)
+                    .coerceAtLeast(marginPx)
+                val x = (anchorBounds.right - popupContentSize.width - marginPx).coerceIn(marginPx, maxX)
+                val belowY = anchorBounds.bottom + gapPx
+                val maxY = (windowSize.height - popupContentSize.height - marginPx)
+                    .coerceAtLeast(topSafePx)
+                val y = if (belowY <= maxY) {
+                    belowY
+                } else {
+                    (anchorBounds.top - popupContentSize.height - gapPx).coerceIn(topSafePx, maxY)
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
         onDismissRequest = onDismiss,
-        offset = DpOffset(x = 120.dp, y = 4.dp),
-        containerColor = colors.surfaceElevated,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.75.dp, colors.hairline),
-        shadowElevation = 8.dp,
-        tonalElevation = 0.dp,
-        modifier = Modifier
-            .widthIn(min = 216.dp, max = 248.dp)
-            .testTag("home_context_popover"),
+        properties = PopupProperties(focusable = true),
     ) {
-        if (item.unreadCount > 0) {
-            HomePopoverRow(
-                label = "Mark as read",
-                icon = Icons.Rounded.Check,
-                tint = skyAccent,
-                testTag = "home_popover_mark_read",
-                onClick = onMarkAsRead,
+        val enterAnim = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
             )
         }
-        HomePopoverRow(
-            label = if (item.isPinned) "Unpin" else "Pin to top",
-            icon = Icons.Rounded.PushPin,
-            tint = colors.ink,
-            testTag = "home_popover_pin",
-            onClick = onTogglePin,
-        )
-        if (item.kind == HomeItemKind.AGENT) {
-            HomePopoverRow(
-                label = if (item.isMuted) "Unmute notifications" else "Mute notifications",
-                icon = if (item.isMuted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                tint = colors.ink,
-                testTag = "home_popover_mute",
-                onClick = onToggleMute,
-            )
-        }
-        if (canPinShortcuts) {
-            HomePopoverRow(
-                label = "Add to home screen",
-                icon = Icons.Rounded.AddToHomeScreen,
-                tint = colors.ink,
-                testTag = "home_popover_shortcut",
-                onClick = onPinToHomeScreen,
-            )
+        Surface(
+            color = colors.surfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.75.dp, colors.hairline),
+            shadowElevation = 8.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .widthIn(min = 216.dp, max = 248.dp)
+                .graphicsLayer {
+                    val p = enterAnim.value
+                    alpha = p.coerceIn(0f, 1f)
+                    val s = 0.90f + 0.10f * p
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(0.85f, 0f)
+                }
+                .testTag("home_context_popover"),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                if (item.unreadCount > 0) {
+                    HomePopoverRow(
+                        label = "Mark as read",
+                        icon = Icons.Rounded.Check,
+                        tint = skyAccent,
+                        testTag = "home_popover_mark_read",
+                        onClick = onMarkAsRead,
+                    )
+                }
+                HomePopoverRow(
+                    label = if (item.isPinned) "Unpin" else "Pin to top",
+                    icon = Icons.Rounded.PushPin,
+                    tint = colors.ink,
+                    testTag = "home_popover_pin",
+                    onClick = onTogglePin,
+                )
+                if (item.kind == HomeItemKind.AGENT) {
+                    HomePopoverRow(
+                        label = if (item.isMuted) "Unmute notifications" else "Mute notifications",
+                        icon = if (item.isMuted) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                        tint = colors.ink,
+                        testTag = "home_popover_mute",
+                        onClick = onToggleMute,
+                    )
+                }
+                if (canPinShortcuts) {
+                    HomePopoverRow(
+                        label = "Add to home screen",
+                        icon = Icons.Rounded.AddToHomeScreen,
+                        tint = colors.ink,
+                        testTag = "home_popover_shortcut",
+                        onClick = onPinToHomeScreen,
+                    )
+                }
+            }
         }
     }
 }

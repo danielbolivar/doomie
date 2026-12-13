@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -32,15 +33,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +59,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,8 +80,10 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.HermesProject
+import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
+import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.ui.components.AgentAvatar
@@ -85,6 +93,7 @@ import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.sharedBuddyElement
 import dev.hermes.android.ui.theme.tactilePress
 
 private enum class ProjectSection {
@@ -99,8 +108,10 @@ fun ProjectScreen(
     sessions: List<ProjectSessionSummary>,
     agents: List<AgentProfile>,
     kanbanState: ProjectKanbanState = ProjectKanbanState(),
+    showKanban: Boolean = true,
     onBack: () -> Unit,
     onOpenSession: (ProjectSessionSummary) -> Unit,
+    onNewChat: (() -> Unit)? = null,
     onRefreshKanban: () -> Unit = {},
     onOpenTask: (KanbanTask) -> Unit = {},
     onCreateTask: (title: String, description: String, stage: KanbanStage, assignee: String, branch: String, priority: String) -> Unit = { _, _, _, _, _, _ -> },
@@ -113,11 +124,15 @@ fun ProjectScreen(
     var showEditSheet by remember { mutableStateOf(false) }
     var showCreateTaskScreen by remember { mutableStateOf(false) }
     var activeSection by rememberSaveable(project.id) { mutableStateOf(ProjectSection.CHATS) }
-    val subtitleText = if (kanbanState.tasks.isNotEmpty()) {
-        "${sessions.size} chats · ${kanbanState.tasks.size} tasks"
+    val effectiveSection = if (showKanban) activeSection else ProjectSection.CHATS
+    val chatCountLabel = if (sessions.size == 1) "1 chat" else "${sessions.size} chats"
+    val taskCountLabel = if (kanbanState.tasks.size == 1) "1 task" else "${kanbanState.tasks.size} tasks"
+    val subtitleText = if (showKanban && kanbanState.tasks.isNotEmpty()) {
+        "$chatCountLabel · $taskCountLabel"
     } else {
-        "${sessions.size} chats · Project"
+        "$chatCountLabel · Project"
     }
+    val heroKey = remember(project.id) { "buddy-${PinnedEntry.keyFor(HomeItemKind.PROJECT, project.id)}" }
 
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
     Scaffold(
@@ -156,6 +171,15 @@ fun ProjectScreen(
                     )
                 }
 
+                ProjectBuddyBadge(
+                    accentColor = Color(project.accentHex),
+                    size = 34.dp,
+                    animationSeed = project.id,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .sharedBuddyElement(heroKey),
+                )
+
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -177,7 +201,7 @@ fun ProjectScreen(
                     )
                 }
 
-                if (activeSection == ProjectSection.BOARD) {
+                if (effectiveSection == ProjectSection.BOARD) {
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
@@ -190,6 +214,23 @@ fun ProjectScreen(
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "New task",
+                            tint = colors.ink,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                } else if (onNewChat != null) {
+                    IconButton(
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onNewChat()
+                        },
+                        modifier = Modifier
+                            .size(MintTouch.icon)
+                            .testTag("project_new_chat_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EditNote,
+                            contentDescription = "New project chat",
                             tint = colors.ink,
                             modifier = Modifier.size(21.dp),
                         )
@@ -229,69 +270,71 @@ fun ProjectScreen(
                 }
             }
 
-            // Flat borderless Tinta segmented switcher: Chats | Board
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 2.dp, bottom = 8.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                listOf(
-                    Triple(ProjectSection.CHATS, "Chats", sessions.size),
-                    Triple(ProjectSection.BOARD, "Board", kanbanState.tasks.size),
-                ).forEach { (section, label, count) ->
-                    val selected = activeSection == section
-                    val pillBg by animateColorAsState(
-                        targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
-                        animationSpec = tween(160),
-                        label = "proj-seg-bg",
-                    )
-                    val pillFg by animateColorAsState(
-                        targetValue = if (selected) colors.ink else colors.inkSecondary,
-                        animationSpec = tween(160),
-                        label = "proj-seg-fg",
-                    )
-                    val interaction = remember { MutableInteractionSource() }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .tactilePress(interaction, 0.96f)
-                            .clip(CircleShape)
-                            .background(pillBg)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                            ) {
-                                if (activeSection != section) {
-                                    MintHaptics.tap(view)
-                                    activeSection = section
-                                    if (section == ProjectSection.BOARD) {
-                                        onRefreshKanban()
+            if (showKanban) {
+                // Flat borderless Tinta segmented switcher: Chats | Board
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 2.dp, bottom = 8.dp)
+                        .clip(CircleShape)
+                        .background(colors.surface)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    listOf(
+                        Triple(ProjectSection.CHATS, "Chats", sessions.size),
+                        Triple(ProjectSection.BOARD, "Board", kanbanState.tasks.size),
+                    ).forEach { (section, label, count) ->
+                        val selected = effectiveSection == section
+                        val pillBg by animateColorAsState(
+                            targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
+                            animationSpec = tween(160),
+                            label = "proj-seg-bg",
+                        )
+                        val pillFg by animateColorAsState(
+                            targetValue = if (selected) colors.ink else colors.inkSecondary,
+                            animationSpec = tween(160),
+                            label = "proj-seg-fg",
+                        )
+                        val interaction = remember { MutableInteractionSource() }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .tactilePress(interaction, 0.96f)
+                                .clip(CircleShape)
+                                .background(pillBg)
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                ) {
+                                    if (activeSection != section) {
+                                        MintHaptics.segmentTick(view)
+                                        activeSection = section
+                                        if (section == ProjectSection.BOARD) {
+                                            onRefreshKanban()
+                                        }
                                     }
                                 }
-                            }
-                            .testTag("project_tab_${section.name.lowercase()}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = pillFg,
-                        )
-                        if (count > 0) {
+                                .testTag("project_tab_${section.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        ) {
                             Text(
-                                text = count.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = pillFg.copy(alpha = 0.65f),
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = pillFg,
                             )
+                            if (count > 0) {
+                                Text(
+                                    text = count.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pillFg.copy(alpha = 0.65f),
+                                )
+                            }
                         }
                     }
                 }
@@ -299,7 +342,7 @@ fun ProjectScreen(
             }
         },
     ) { innerPadding ->
-        if (activeSection == ProjectSection.BOARD) {
+        if (effectiveSection == ProjectSection.BOARD) {
             ProjectKanbanBoard(
                 kanbanState = kanbanState,
                 agents = agents,
@@ -432,11 +475,34 @@ fun ProjectScreen(
                                     text = summary.branch,
                                     style = HermesMonoStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
                                     color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
+                                        .widthIn(max = 144.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(colors.surface)
                                         .padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
+                            }
+                            if (summary.unreadCount > 0) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accent)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = summary.unreadCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.onAccent,
+                                    )
+                                }
                             }
                         }
                     }
@@ -451,6 +517,7 @@ fun ProjectScreen(
 
         ModalBottomSheet(
             onDismissRequest = { showEditSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.surface,
             contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
@@ -458,7 +525,9 @@ fun ProjectScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -1,5 +1,7 @@
 package dev.hermes.android.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -13,10 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -49,10 +55,12 @@ import dev.hermes.android.core.updater.ApkInstallStatus
 import dev.hermes.android.core.updater.ApkInstaller
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateDownloadState
+import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
+import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -85,8 +93,19 @@ fun UpdateBottomSheet(
         }
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val buddyMood = when {
+        !canInstallPackages -> BuddyMood.WAITING_APPROVAL
+        downloadState is UpdateDownloadState.Downloading ||
+            downloadState is UpdateDownloadState.VerifyingChecksum -> BuddyMood.THINKING
+        downloadState is UpdateDownloadState.Failed ||
+            installStatus is ApkInstallStatus.Failed -> BuddyMood.WAITING_APPROVAL
+        else -> BuddyMood.HAPPY
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = colors.surface,
         contentColor = colors.ink,
         shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
@@ -94,6 +113,7 @@ fun UpdateBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp),
@@ -101,7 +121,7 @@ fun UpdateBottomSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             MidnightMintBuddy(
-                mood = BuddyMood.HAPPY,
+                mood = buddyMood,
                 size = 88.dp,
                 showDisc = false,
             )
@@ -195,7 +215,9 @@ fun UpdateBottomSheet(
                     Button(
                         onClick = {
                             MintHaptics.tap(view)
-                            context.startActivity(ApkInstaller.createUnknownSourcesIntent(context))
+                            runCatching {
+                                context.startActivity(ApkInstaller.createUnknownSourcesIntent(context))
+                            }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -258,27 +280,42 @@ fun UpdateBottomSheet(
 
                     is UpdateDownloadState.Downloading -> {
                         val clampedProgress = downloadState.progress.coerceIn(0f, 1f)
+                        val animatedProgress by animateFloatAsState(
+                            targetValue = clampedProgress,
+                            animationSpec = tween(140),
+                            label = "updateDownloadProgress",
+                        )
                         val percent = (clampedProgress * 100f).roundToInt()
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(MintTouch.std)
                                 .clip(CircleShape)
-                                .background(colors.primary),
+                                .background(colors.surfaceElevated),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
-                                    .fillMaxWidth(clampedProgress)
+                                    .fillMaxWidth(animatedProgress)
                                     .fillMaxHeight()
-                                    .background(Color.Black.copy(alpha = 0.22f)),
+                                    .background(colors.accent),
                             )
-                            Text(
-                                text = "Downloading · $percent%",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.onPrimary,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "Downloading ·",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (animatedProgress > 0.55f) colors.onAccent else colors.ink,
+                                )
+                                RollingCounterText(
+                                    text = "$percent%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (animatedProgress > 0.55f) colors.onAccent else colors.ink,
+                                )
+                            }
                         }
                         Text(
                             text = "Downloading from GitHub Releases",
@@ -334,12 +371,17 @@ fun UpdateBottomSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = colors.ink,
+                                tint = colors.accent,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Package verified · ${downloadState.verifiedSha256.take(12)}",
+                                text = "Package verified ·",
                                 style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkSecondary,
+                            )
+                            Text(
+                                text = downloadState.verifiedSha256.take(12),
+                                style = HermesMonoStyle.copy(fontSize = 11.5.sp),
                                 color = colors.inkSecondary,
                             )
                         }
@@ -354,7 +396,7 @@ fun UpdateBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Lock,
+                                    imageVector = Icons.Rounded.ErrorOutline,
                                     contentDescription = null,
                                     tint = colors.amber,
                                     modifier = Modifier.size(18.dp),
@@ -428,6 +470,16 @@ fun UpdateBottomSheet(
                                     )
                                 }
                             }
+                            if (installFailure != null) {
+                                SecondarySheetButton(
+                                    label = "Download again",
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        ApkInstaller.resetInstallStatus()
+                                        onDownload()
+                                    },
+                                )
+                            }
                             SecondarySheetButton(
                                 label = "Not now",
                                 onClick = {
@@ -450,7 +502,7 @@ fun UpdateBottomSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Lock,
+                                imageVector = Icons.Rounded.ErrorOutline,
                                 contentDescription = null,
                                 tint = colors.amber,
                                 modifier = Modifier.size(18.dp),

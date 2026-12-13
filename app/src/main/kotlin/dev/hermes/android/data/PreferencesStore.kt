@@ -45,6 +45,11 @@ data class StoredSettings(
     val notifiedAgentIds: Set<String> = emptySet(),
     val backgroundSyncMode: BackgroundSyncMode = BackgroundSyncMode.QUIET,
     val sessionDrafts: Map<String, String> = emptyMap(),
+    val showGroups: Boolean = true,
+    val showProjects: Boolean = true,
+    val showKanban: Boolean = true,
+    val showRoutines: Boolean = true,
+    val showAgentTechnicalTags: Boolean = false,
 ) {
     fun isAgentNotificationsAllowed(agentId: String?, defaultAgentId: String): Boolean {
         if (!privateNotificationsEnabled) return false
@@ -88,6 +93,11 @@ class PreferencesStore(
         val NOTIFIED_AGENT_IDS = stringSetPreferencesKey("notified_agent_ids")
         val BACKGROUND_SYNC_MODE = stringPreferencesKey("background_sync_mode")
         val SESSION_DRAFTS = stringSetPreferencesKey("session_drafts")
+        val SHOW_GROUPS = booleanPreferencesKey("show_groups")
+        val SHOW_PROJECTS = booleanPreferencesKey("show_projects")
+        val SHOW_KANBAN = booleanPreferencesKey("show_kanban")
+        val SHOW_ROUTINES = booleanPreferencesKey("show_routines")
+        val SHOW_AGENT_TECHNICAL_TAGS = booleanPreferencesKey("show_agent_technical_tags")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -172,6 +182,11 @@ class PreferencesStore(
             notifiedAgentIds = prefs[Keys.NOTIFIED_AGENT_IDS] ?: emptySet(),
             backgroundSyncMode = parsedSyncMode,
             sessionDrafts = parsedDrafts,
+            showGroups = prefs[Keys.SHOW_GROUPS] ?: true,
+            showProjects = prefs[Keys.SHOW_PROJECTS] ?: true,
+            showKanban = prefs[Keys.SHOW_KANBAN] ?: true,
+            showRoutines = prefs[Keys.SHOW_ROUTINES] ?: true,
+            showAgentTechnicalTags = prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] ?: false,
         )
     }
 
@@ -321,6 +336,41 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.BACKGROUND_SYNC_MODE] = mode.name
+        }
+    }
+
+    suspend fun setShowGroups(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SHOW_GROUPS] = enabled
+        }
+    }
+
+    suspend fun setShowProjects(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SHOW_PROJECTS] = enabled
+        }
+    }
+
+    suspend fun setShowKanban(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SHOW_KANBAN] = enabled
+        }
+    }
+
+    suspend fun setShowRoutines(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SHOW_ROUTINES] = enabled
+        }
+    }
+
+    suspend fun setShowAgentTechnicalTags(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] = enabled
         }
     }
 

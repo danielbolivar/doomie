@@ -2,6 +2,7 @@ package dev.hermes.android.ui.components
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,7 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,12 +20,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.ui.theme.DoomieBlue
 import dev.hermes.android.ui.theme.Tinta
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 val AgentAccentSwatches: List<Long> = listOf(
     0xFF60A5FA, // Electric Sky (Default Doomie)
@@ -36,9 +41,12 @@ val AgentAccentSwatches: List<Long> = listOf(
     0xFF818CF8, // Indigo
 )
 
+private val avatarBitmapCache = LruCache<String, ImageBitmap>(48)
+
 /**
- * Renders a bot's custom uploaded avatar photo when [avatarDataUrl] is available,
- * otherwise falls back cleanly to [MidnightMintBuddy] in [buddyShape] tinted with [accentColor].
+ * Renders a bot's custom uploaded avatar photo when [avatarDataUrl] is available
+ * (decoded off the main thread with LRU caching and downsampling), otherwise falls back
+ * cleanly to [MidnightMintBuddy] in [buddyShape] tinted with [accentColor].
  */
 @Composable
 fun AgentAvatar(
@@ -53,21 +61,47 @@ fun AgentAvatar(
     micAmplitude: Float = 0f,
     contentDescription: String? = null,
 ) {
-    val decodedBitmap = remember(avatarDataUrl) {
-        decodeAvatarDataUrl(avatarDataUrl)
+    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
+    val cacheKey = avatarDataUrl?.let { "${it.hashCode()}:${it.length}:$targetPx" }
+    val cachedNow = cacheKey?.let { avatarBitmapCache.get(it) }
+
+    val decodedBitmap by produceState<ImageBitmap?>(initialValue = cachedNow, key1 = cacheKey) {
+        if (avatarDataUrl.isNullOrBlank() || cacheKey == null) {
+            value = null
+            return@produceState
+        }
+        val existing = avatarBitmapCache.get(cacheKey)
+        if (existing != null) {
+            value = existing
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.Default) {
+            decodeAvatarDataUrl(avatarDataUrl, targetPx)
+        }
+        if (decoded != null) {
+            avatarBitmapCache.put(cacheKey, decoded)
+        }
+        value = decoded
     }
 
     if (decodedBitmap != null) {
+        val colors = Tinta.colors
+        val borderWidth = if (size <= 24.dp) 1.dp else 1.5.dp
+        val ringColor = when (mood) {
+            BuddyMood.WAITING_APPROVAL -> colors.amber
+            BuddyMood.USING_TOOL, BuddyMood.THINKING, BuddyMood.SPEAKING, BuddyMood.LISTENING -> colors.accent
+            else -> accentColor.copy(alpha = 0.65f)
+        }
         Box(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(Tinta.colors.surfaceElevated)
-                .border(1.5.dp, accentColor.copy(alpha = 0.72f), CircleShape),
+                .background(colors.surfaceElevated)
+                .border(borderWidth, ringColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                bitmap = decodedBitmap,
+                bitmap = decodedBitmap!!,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -88,12 +122,19 @@ fun AgentAvatar(
     }
 }
 
-private fun decodeAvatarDataUrl(dataUrl: String?): ImageBitmap? {
-    if (dataUrl.isNullOrBlank()) return null
-    return runCatching {
-        val base64Part = dataUrl.substringAfter("base64,", missingDelimiterValue = dataUrl).trim()
-        val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-        if (bytes.isEmpty()) return null
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-    }.getOrNull()
-}
+private fun decodeAvatarDataUrl(dataUrl: String, targetPx: Int): ImageBitmap? = runCatching {
+    val base64Part = dataUrl.substringAfter("base64,", missingDelimiterValue = dataUrl).trim()
+    val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+    if (maxDim > 0 && targetPx > 0) {
+        while (maxDim / (sample * 2) >= targetPx * 2) {
+            sample *= 2
+        }
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}.getOrNull()

@@ -35,7 +35,7 @@ object MintShapes {
 
 object MintTouch {
     val icon = 44.dp
-    val chip = 42.dp
+    val chip = 44.dp
     val row = 72.dp
     val std = 52.dp
     val key = 60.dp
@@ -89,9 +89,11 @@ fun Modifier.tactilePress(
         animationSpec = MintMotion.TactileSpring,
         label = "tactile-press-scale",
     )
+    val pressAlpha = if (isPressed && reducedMotion) 0.76f else 1f
     graphicsLayer {
         scaleX = scale
         scaleY = scale
+        alpha = pressAlpha
     }
 }
 

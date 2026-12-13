@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,8 +44,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinkOff
@@ -52,7 +56,10 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +75,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +87,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -85,12 +96,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ConnectionState
@@ -152,6 +166,9 @@ fun ConnectScreen(
 
     var showManualSheet by remember { mutableStateOf(false) }
     var showSwitchServerFlow by remember { mutableStateOf(false) }
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var copiedUrlFeedback by remember { mutableStateOf(false) }
+    var lastAttemptedUrl by remember { mutableStateOf<String?>(null) }
     var manualUrl by remember(settings.serverUrl) {
         mutableStateOf(settings.serverUrl)
     }
@@ -159,8 +176,17 @@ fun ConnectScreen(
     var authTargetUrl by remember { mutableStateOf<String?>(null) }
     var authSheetMode by remember { mutableStateOf(AuthSheetMode.CHOOSER) }
     var tokenInput by remember { mutableStateOf("") }
+    var showTokenSecret by remember { mutableStateOf(false) }
     var usernameInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
+    var showPasswordSecret by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedUrlFeedback) {
+        if (copiedUrlFeedback) {
+            delay(1600)
+            copiedUrlFeedback = false
+        }
+    }
 
     var showConnectingSheet by remember { mutableStateOf(false) }
     val isConnectedManageMode = settings.serverUrl.isNotBlank() &&
@@ -270,7 +296,7 @@ fun ConnectScreen(
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
-                            if (showSwitchServerFlow && connectionState is ConnectionState.Connected) {
+                            if (showSwitchServerFlow && settings.serverUrl.isNotBlank()) {
                                 showSwitchServerFlow = false
                             } else {
                                 onBack()
@@ -302,7 +328,7 @@ fun ConnectScreen(
                 ?.takeIf { it.isNotBlank() }
                 ?: settings.serverUrl
             val isOnline = connectionState is ConnectionState.Connected
-            val connectedAccent = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+            val connectedAccent = colors.accent
             val statusDotColor = when (connectionState) {
                 is ConnectionState.Connected -> connectedAccent
                 ConnectionState.Connecting -> colors.inkSecondary
@@ -356,26 +382,32 @@ fun ConnectScreen(
 
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 MintHaptics.confirm(view)
                                 clipboardManager.setText(AnnotatedString(activeUrl))
+                                copiedUrlFeedback = true
                             }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = activeUrl,
-                            style = HermesMonoStyle.copy(fontSize = 12.5.sp),
-                            color = colors.inkSecondary,
+                            text = if (copiedUrlFeedback) "Copied server URL" else activeUrl,
+                            style = if (copiedUrlFeedback) {
+                                MaterialTheme.typography.labelMedium
+                            } else {
+                                HermesMonoStyle.copy(fontSize = 12.5.sp)
+                            },
+                            color = if (copiedUrlFeedback) colors.accent else colors.inkSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
+                            imageVector = if (copiedUrlFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                             contentDescription = "Copy server URL",
-                            tint = colors.inkMuted,
+                            tint = if (copiedUrlFeedback) colors.accent else colors.inkMuted,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -464,11 +496,11 @@ fun ConnectScreen(
                         icon = Icons.Rounded.LinkOff,
                         title = "Disconnect",
                         subtitle = "Sign out and unlink this server",
-                        tint = Color(0xFFE56B6F),
+                        tint = colors.danger,
                         testTag = "manage_disconnect_row",
                         onClick = {
-                            MintHaptics.reject(view)
-                            onDisconnect()
+                            MintHaptics.tap(view)
+                            showDisconnectConfirm = true
                         },
                     )
                 }
@@ -735,6 +767,11 @@ fun ConnectScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(MintShapes.md))
                         .background(colors.surface)
+                        .clickable {
+                            val next = !settings.privateNotificationsEnabled
+                            MintHaptics.toggle(view, next)
+                            onTogglePrivateNotifications(next)
+                        }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -760,7 +797,7 @@ fun ConnectScreen(
                     Switch(
                         checked = settings.privateNotificationsEnabled,
                         onCheckedChange = { enabled ->
-                            MintHaptics.tap(view)
+                            MintHaptics.toggle(view, enabled)
                             onTogglePrivateNotifications(enabled)
                         },
                         colors = SwitchDefaults.colors(
@@ -780,8 +817,21 @@ fun ConnectScreen(
 
     // 1. Enter address sheet
     if (showManualSheet) {
+        val manualSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val submitManualAddress: () -> Unit = {
+            val target = manualUrl.trim()
+            if (target.isNotEmpty()) {
+                MintHaptics.tap(view)
+                lastAttemptedUrl = target
+                onInspectServer(target)
+                showManualSheet = false
+                authTargetUrl = target
+                authSheetMode = AuthSheetMode.CHOOSER
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { showManualSheet = false },
+            sheetState = manualSheetState,
             containerColor = colors.surface,
             contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
@@ -789,7 +839,9 @@ fun ConnectScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -815,7 +867,11 @@ fun ConnectScreen(
                         textStyle = HermesMonoStyle.copy(color = colors.ink),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Done,
                             autoCorrectEnabled = false,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { submitManualAddress() },
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -837,16 +893,7 @@ fun ConnectScreen(
                     )
                 }
                 Button(
-                    onClick = {
-                        val target = manualUrl.trim()
-                        if (target.isNotEmpty()) {
-                            MintHaptics.tap(view)
-                            onInspectServer(target)
-                            showManualSheet = false
-                            authTargetUrl = target
-                            authSheetMode = AuthSheetMode.CHOOSER
-                        }
-                    },
+                    onClick = submitManualAddress,
                     enabled = manualUrl.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -866,11 +913,14 @@ fun ConnectScreen(
 
     // 2. Choose how to sign in sheet
     authTargetUrl?.let { targetUrl ->
+        val authSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val passwordFocusRequester = remember { FocusRequester() }
         ModalBottomSheet(
             onDismissRequest = {
                 authTargetUrl = null
                 authSheetMode = AuthSheetMode.CHOOSER
             },
+            sheetState = authSheetState,
             containerColor = colors.surface,
             contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
@@ -878,7 +928,9 @@ fun ConnectScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
                     .testTag("auth_providers_sheet"),
@@ -896,7 +948,23 @@ fun ConnectScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
-                        if (!connectionTestStatus.isNullOrBlank()) {
+                        if (authProviders.isEmpty() && connectionTestStatus.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.inkSecondary,
+                                )
+                                Text(
+                                    text = "Checking server sign-in methods…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        } else if (!connectionTestStatus.isNullOrBlank()) {
                             Text(
                                 text = connectionTestStatus,
                                 style = MaterialTheme.typography.labelSmall,
@@ -943,6 +1011,7 @@ fun ConnectScreen(
                                     icon = Icons.Rounded.Language,
                                     onClick = {
                                         MintHaptics.tap(view)
+                                        lastAttemptedUrl = targetUrl
                                         authTargetUrl = null
                                         authSheetMode = AuthSheetMode.CHOOSER
                                         showConnectingSheet = true
@@ -954,6 +1023,17 @@ fun ConnectScreen(
                     }
 
                     AuthSheetMode.TOKEN -> {
+                        val submitToken: () -> Unit = {
+                            MintHaptics.tap(view)
+                            val tok = tokenInput
+                            tokenInput = ""
+                            showTokenSecret = false
+                            lastAttemptedUrl = targetUrl
+                            authTargetUrl = null
+                            authSheetMode = AuthSheetMode.CHOOSER
+                            showConnectingSheet = true
+                            onConnectWithToken(targetUrl, tok)
+                        }
                         Text(
                             text = "Session token",
                             style = MaterialTheme.typography.titleLarge,
@@ -969,10 +1049,55 @@ fun ConnectScreen(
                             onValueChange = { tokenInput = it },
                             label = { Text("Session token", color = colors.inkMuted) },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showTokenSecret) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            val clip = clipboardManager.getText()?.text?.trim()
+                                            if (!clip.isNullOrBlank()) {
+                                                MintHaptics.confirm(view)
+                                                tokenInput = clip
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentPaste,
+                                            contentDescription = "Paste token",
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            MintHaptics.tap(view)
+                                            showTokenSecret = !showTokenSecret
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showTokenSecret) {
+                                                Icons.Rounded.VisibilityOff
+                                            } else {
+                                                Icons.Rounded.Visibility
+                                            },
+                                            contentDescription = if (showTokenSecret) "Hide token" else "Show token",
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
                                 autoCorrectEnabled = false,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { submitToken() },
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -982,15 +1107,7 @@ fun ConnectScreen(
                             colors = fieldColors,
                         )
                         Button(
-                            onClick = {
-                                MintHaptics.tap(view)
-                                val tok = tokenInput
-                                tokenInput = ""
-                                authTargetUrl = null
-                                authSheetMode = AuthSheetMode.CHOOSER
-                                showConnectingSheet = true
-                                onConnectWithToken(targetUrl, tok)
-                            },
+                            onClick = submitToken,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(MintTouch.std),
@@ -1021,6 +1138,20 @@ fun ConnectScreen(
                     }
 
                     AuthSheetMode.PASSWORD -> {
+                        val submitPassword: () -> Unit = {
+                            if (usernameInput.isNotBlank() && passwordInput.isNotBlank()) {
+                                MintHaptics.tap(view)
+                                val user = usernameInput
+                                val pass = passwordInput
+                                passwordInput = ""
+                                showPasswordSecret = false
+                                lastAttemptedUrl = targetUrl
+                                authTargetUrl = null
+                                authSheetMode = AuthSheetMode.CHOOSER
+                                showConnectingSheet = true
+                                onConnectWithPassword(targetUrl, user, pass)
+                            }
+                        }
                         Text(
                             text = "Username and password",
                             style = MaterialTheme.typography.titleLarge,
@@ -1031,7 +1162,13 @@ fun ConnectScreen(
                             onValueChange = { usernameInput = it },
                             label = { Text("Username", color = colors.inkMuted) },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Next,
+                                autoCorrectEnabled = false,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { passwordFocusRequester.requestFocus() },
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("password_username_input"),
@@ -1044,29 +1181,48 @@ fun ConnectScreen(
                             onValueChange = { passwordInput = it },
                             label = { Text("Password", color = colors.inkMuted) },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showPasswordSecret) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        showPasswordSecret = !showPasswordSecret
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (showPasswordSecret) {
+                                            Icons.Rounded.VisibilityOff
+                                        } else {
+                                            Icons.Rounded.Visibility
+                                        },
+                                        contentDescription = if (showPasswordSecret) "Hide password" else "Show password",
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
                                 autoCorrectEnabled = false,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { submitPassword() },
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(passwordFocusRequester)
                                 .testTag("password_secret_input"),
                             shape = RoundedCornerShape(MintShapes.md),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                             colors = fieldColors,
                         )
                         Button(
-                            onClick = {
-                                MintHaptics.tap(view)
-                                val user = usernameInput
-                                val pass = passwordInput
-                                passwordInput = ""
-                                authTargetUrl = null
-                                authSheetMode = AuthSheetMode.CHOOSER
-                                showConnectingSheet = true
-                                onConnectWithPassword(targetUrl, user, pass)
-                            },
+                            onClick = submitPassword,
                             enabled = usernameInput.isNotBlank() && passwordInput.isNotBlank(),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1105,6 +1261,7 @@ fun ConnectScreen(
     if (showConnectingSheet && (isConnectingFlow || connectSteps.isNotEmpty())) {
         val hasError = connectSteps.any { !it.error.isNullOrBlank() }
         val allDone = connectSteps.isNotEmpty() && connectSteps.all { it.isDone }
+        val connectingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
         ModalBottomSheet(
             onDismissRequest = {
@@ -1112,6 +1269,7 @@ fun ConnectScreen(
                     showConnectingSheet = false
                 }
             },
+            sheetState = connectingSheetState,
             containerColor = colors.surface,
             contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
@@ -1119,7 +1277,9 @@ fun ConnectScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1175,6 +1335,12 @@ fun ConnectScreen(
                                         tint = colors.onPrimary,
                                         modifier = Modifier.size(15.dp),
                                     )
+                                    !step.error.isNullOrBlank() -> Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = "Step failed",
+                                        tint = colors.amber,
+                                        modifier = Modifier.size(15.dp),
+                                    )
                                     step.isActive -> CircularProgressIndicator(
                                         modifier = Modifier.size(13.dp),
                                         strokeWidth = 2.dp,
@@ -1186,7 +1352,7 @@ fun ConnectScreen(
                                 Text(
                                     text = step.label,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = if (step.isDone) colors.ink else colors.inkMuted,
+                                    color = if (step.isDone || step.isActive || !step.error.isNullOrBlank()) colors.ink else colors.inkMuted,
                                 )
                                 if (!step.error.isNullOrBlank()) {
                                     Text(
@@ -1280,7 +1446,7 @@ fun ConnectScreen(
                                             .clip(CircleShape)
                                             .background(if (selected) colors.primary else colors.surface)
                                             .clickable {
-                                                MintHaptics.tap(view)
+                                                MintHaptics.segmentTick(view)
                                                 onSetThemeMode(mode)
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1314,7 +1480,7 @@ fun ConnectScreen(
                                             .clip(CircleShape)
                                             .background(if (selected) colors.primary else colors.surface)
                                             .clickable {
-                                                MintHaptics.tap(view)
+                                                MintHaptics.segmentTick(view)
                                                 onSetNotificationScope(scope)
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1343,6 +1509,33 @@ fun ConnectScreen(
                         Text("Start chatting", style = MaterialTheme.typography.labelLarge)
                     }
                 } else {
+                    if (hasError && !isConnectingFlow) {
+                        Button(
+                            onClick = {
+                                MintHaptics.tap(view)
+                                showConnectingSheet = false
+                                val retryUrl = lastAttemptedUrl?.takeIf { it.isNotBlank() }
+                                    ?: settings.serverUrl.takeIf { it.isNotBlank() }
+                                if (retryUrl != null) {
+                                    onInspectServer(retryUrl)
+                                    authTargetUrl = retryUrl
+                                    authSheetMode = AuthSheetMode.CHOOSER
+                                } else {
+                                    showManualSheet = true
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(MintTouch.std),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary,
+                            ),
+                        ) {
+                            Text("Try again", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                     Button(
                         onClick = {
                             MintHaptics.tap(view)
@@ -1363,6 +1556,43 @@ fun ConnectScreen(
                 }
             }
         }
+    }
+
+    if (showDisconnectConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectConfirm = false },
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.ink,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = "Disconnect from server?",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = "You will be signed out of ${settings.serverUrl.ifBlank { "this Hermes server" }} and need to pair again to chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDisconnectConfirm = false
+                        MintHaptics.reject(view)
+                        onDisconnect()
+                    },
+                ) {
+                    Text("Disconnect", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectConfirm = false }) {
+                    Text("Cancel", color = colors.inkSecondary)
+                }
+            },
+        )
     }
 }
 
