@@ -26,6 +26,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -74,7 +75,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -94,7 +94,6 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -102,9 +101,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -163,8 +164,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -322,6 +325,7 @@ fun ChatScreen(
     var isVoiceLocked by remember { mutableStateOf(true) }
     var dictationSeconds by remember { mutableIntStateOf(0) }
     var activeActionMessageId by remember(session.id) { mutableStateOf<String?>(null) }
+    var selectOverlayMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
     var quotedMessage by remember(session.id) { mutableStateOf<ChatMessage?>(null) }
     var fullscreenImageModel by remember { mutableStateOf<String?>(null) }
     var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
@@ -442,11 +446,11 @@ fun ChatScreen(
         }
     }
 
-    BackHandler(enabled = fullscreenImageModel != null || activeActionMessageId != null) {
-        if (fullscreenImageModel != null) {
-            fullscreenImageModel = null
-        } else {
-            activeActionMessageId = null
+    BackHandler(enabled = fullscreenImageModel != null || selectOverlayMessage != null || activeActionMessageId != null) {
+        when {
+            fullscreenImageModel != null -> fullscreenImageModel = null
+            selectOverlayMessage != null -> selectOverlayMessage = null
+            else -> activeActionMessageId = null
         }
     }
 
@@ -1520,14 +1524,29 @@ fun ChatScreen(
                             onSeekVoiceNote = onSeekVoiceNote,
                             onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
                             isActionMenuOpen = activeActionMessageId == msg.id,
-                            onToggleActionMenu = {
-                                MintHaptics.tap(view)
-                                activeActionMessageId = if (activeActionMessageId == msg.id) null else msg.id
+                            onOpenActionMenu = {
+                                MintHaptics.longPress(view)
+                                activeActionMessageId = msg.id
+                            },
+                            onDismissActionMenu = {
+                                if (activeActionMessageId == msg.id) {
+                                    activeActionMessageId = null
+                                }
+                            },
+                            onCopyLink = { url ->
+                                MintHaptics.confirm(view)
+                                clipboardManager.setText(AnnotatedString(url))
+                                activeActionMessageId = null
                             },
                             onCopyMessage = {
                                 MintHaptics.confirm(view)
                                 clipboardManager.setText(AnnotatedString(copyableText))
                                 activeActionMessageId = null
+                            },
+                            onSelectMessage = {
+                                MintHaptics.tap(view)
+                                activeActionMessageId = null
+                                selectOverlayMessage = msg.copy(text = copyableText)
                             },
                             onQuoteMessage = {
                                 MintHaptics.tap(view)
@@ -1692,6 +1711,24 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    // Editorial Flat Text-Selection overlay (Copy or Quote exact highlighted fragment)
+    selectOverlayMessage?.let { targetMsg ->
+        MessageSelectOverlay(
+            message = targetMsg,
+            onCopyText = { textToCopy ->
+                MintHaptics.confirm(view)
+                clipboardManager.setText(AnnotatedString(textToCopy))
+                selectOverlayMessage = null
+            },
+            onQuoteText = { textToQuote ->
+                MintHaptics.tap(view)
+                quotedMessage = targetMsg.copy(text = textToQuote)
+                selectOverlayMessage = null
+            },
+            onDismiss = { selectOverlayMessage = null },
+        )
     }
 
     // Full-screen pinch-to-zoom Image Viewer overlay
@@ -2425,41 +2462,50 @@ private fun ChatMessageRow(
     onSeekVoiceNote: (messageId: String, audioPath: String, fraction: Float) -> Unit = { _, _, _ -> },
     onCycleVoiceNoteSpeed: () -> Unit = {},
     isActionMenuOpen: Boolean = false,
-    onToggleActionMenu: () -> Unit = {},
+    onOpenActionMenu: () -> Unit = {},
+    onDismissActionMenu: () -> Unit = {},
+    onCopyLink: (String) -> Unit = {},
     onCopyMessage: () -> Unit = {},
+    onSelectMessage: () -> Unit = {},
     onQuoteMessage: () -> Unit = {},
     onShareMessage: () -> Unit = {},
     onImageClick: (String) -> Unit = {},
 ) {
     val colors = Tinta.colors
-    val hasCopyableContent = !message.isStreaming &&
-        (message.text.isNotBlank() || !message.voiceNote?.transcript.isNullOrBlank())
+    val density = LocalDensity.current
+    val copyableText = message.text.ifBlank { message.voiceNote?.transcript.orEmpty() }
+    val hasCopyableContent = !message.isStreaming && copyableText.isNotBlank()
+    val detectedLink = remember(copyableText) { extractPrimaryLink(copyableText) }
+    var pressOffset by remember(message.id) { mutableStateOf(DpOffset.Zero) }
 
     if (message.author == MessageAuthor.USER) {
-        Column(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.End,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                if (hasCopyableContent) {
-                    MessageMoreButton(
-                        messageId = message.id,
-                        expanded = isActionMenuOpen,
-                        onClick = onToggleActionMenu,
-                        modifier = Modifier.padding(end = 4.dp, bottom = 2.dp),
-                    )
-                }
+            Box {
                 Column(
                     modifier = Modifier
                         .widthIn(max = 310.dp)
                         .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
                         .background(colors.userBubble)
-                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                        .pointerInput(message.id, hasCopyableContent) {
+                            if (hasCopyableContent) {
+                                detectTapGestures(
+                                    onLongPress = { offset ->
+                                        pressOffset = with(density) {
+                                            DpOffset(
+                                                x = (offset.x.toDp() - 48.dp).coerceAtLeast(0.dp),
+                                                y = (offset.y.toDp() - size.height.toDp() - 12.dp),
+                                            )
+                                        }
+                                        onOpenActionMenu()
+                                    },
+                                )
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 11.dp)
+                        .testTag("chat_message_${message.id}"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (message.isSteer) {
@@ -2486,115 +2532,134 @@ private fun ChatMessageRow(
                             onCycleSpeed = onCycleVoiceNoteSpeed,
                         )
                     } else if (message.text.isNotBlank()) {
-                        SelectionContainer {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.onUserBubble,
-                            )
-                        }
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onUserBubble,
+                        )
                     }
                 }
-            }
-            AnimatedVisibility(visible = isActionMenuOpen && hasCopyableContent) {
-                MessageActionInlinePill(
+
+                EditorialMessagePopover(
+                    expanded = isActionMenuOpen && hasCopyableContent,
+                    offset = pressOffset,
+                    detectedLink = detectedLink,
+                    onDismiss = onDismissActionMenu,
+                    onCopyLink = onCopyLink,
                     onCopy = onCopyMessage,
+                    onSelect = onSelectMessage,
                     onQuote = onQuoteMessage,
                     onShare = onShareMessage,
-                    onDismiss = onToggleActionMenu,
                 )
             }
         }
     } else {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (showTurnHeader) {
-                Row(
-                    modifier = if (isGroupChat) {
-                        Modifier.testTag("group_turn_header")
-                    } else {
-                        Modifier
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AgentAvatar(
-                        mood = if (message.isStreaming) BuddyMood.SPEAKING else BuddyMood.IDLE,
-                        size = 24.dp,
-                        accentColor = speakerColor,
-                        avatarDataUrl = speakerAvatarDataUrl,
-                        buddyShape = speakerShape,
-                        animationSeed = speakerAnimationSeed,
-                        showDisc = false,
-                    )
-                    Text(
-                        text = speakerName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkSecondary,
-                    )
-                }
-            }
-
-            if (!message.resolvedApprovalSummary.isNullOrBlank()) {
-                val isDenied = message.resolvedApprovalSummary!!.startsWith("Denied", ignoreCase = true) ||
-                    message.resolvedApprovalSummary!!.contains("said no", ignoreCase = true)
-                Row(
-                    modifier = Modifier.defaultMinSize(minHeight = 36.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceElevated),
-                        contentAlignment = Alignment.Center,
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(message.id, hasCopyableContent) {
+                        if (hasCopyableContent) {
+                            detectTapGestures(
+                                onLongPress = { offset ->
+                                    pressOffset = with(density) {
+                                        DpOffset(
+                                            x = (offset.x.toDp() - 32.dp).coerceAtLeast(0.dp),
+                                            y = (offset.y.toDp() - size.height.toDp() - 12.dp),
+                                        )
+                                    }
+                                    onOpenActionMenu()
+                                },
+                            )
+                        }
+                    }
+                    .testTag("chat_message_${message.id}"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showTurnHeader) {
+                    Row(
+                        modifier = if (isGroupChat) {
+                            Modifier.testTag("group_turn_header")
+                        } else {
+                            Modifier
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = if (isDenied) Icons.Rounded.Close else Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = if (isDenied) colors.inkMuted else colors.ink,
-                            modifier = Modifier.size(15.dp),
+                        AgentAvatar(
+                            mood = if (message.isStreaming) BuddyMood.SPEAKING else BuddyMood.IDLE,
+                            size = 24.dp,
+                            accentColor = speakerColor,
+                            avatarDataUrl = speakerAvatarDataUrl,
+                            buddyShape = speakerShape,
+                            animationSeed = speakerAnimationSeed,
+                            showDisc = false,
+                        )
+                        Text(
+                            text = speakerName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.inkSecondary,
                         )
                     }
-                    Text(
-                        text = message.resolvedApprovalSummary!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
+                }
+
+                if (!message.resolvedApprovalSummary.isNullOrBlank()) {
+                    val isDenied = message.resolvedApprovalSummary!!.startsWith("Denied", ignoreCase = true) ||
+                        message.resolvedApprovalSummary!!.contains("said no", ignoreCase = true)
+                    Row(
+                        modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isDenied) Icons.Rounded.Close else Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = if (isDenied) colors.inkMuted else colors.ink,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = message.resolvedApprovalSummary!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                }
+
+                val hasThinking = !message.thinkingText.isNullOrBlank()
+                val hasTools = message.toolSteps.isNotEmpty()
+                val isActivelyWorking = message.isStreaming || message.toolSteps.any { it.isRunning }
+
+                if (message.isStreaming && message.text.isBlank() && !hasTools && !hasThinking) {
+                    // C1 Before first token: clean inline dots + shimmering text directly on canvas
+                    val liveLabel = activeToolLabel?.let { "Using $it…" } ?: "Thinking…"
+                    C1ThinkingInline(label = liveLabel)
+                } else if (hasThinking || hasTools) {
+                    // C1 Quiet 1-line tool & reasoning summary expanding 1 single flat level (thin left rail)
+                    C1QuietActivityRow(
+                        messageId = message.id,
+                        thinkingText = message.thinkingText,
+                        toolSteps = message.toolSteps,
+                        isActive = isActivelyWorking,
+                        activeToolLabel = activeToolLabel,
                     )
                 }
-            }
 
-            val hasThinking = !message.thinkingText.isNullOrBlank()
-            val hasTools = message.toolSteps.isNotEmpty()
-            val isActivelyWorking = message.isStreaming || message.toolSteps.any { it.isRunning }
+                if (message.attachments.isNotEmpty()) {
+                    MessageAttachmentsView(
+                        attachments = message.attachments,
+                        onImageClick = onImageClick,
+                    )
+                }
 
-            if (message.isStreaming && message.text.isBlank() && !hasTools && !hasThinking) {
-                // C1 Before first token: clean inline dots + shimmering text directly on canvas
-                val liveLabel = activeToolLabel?.let { "Using $it…" } ?: "Thinking…"
-                C1ThinkingInline(label = liveLabel)
-            } else if (hasThinking || hasTools) {
-                // C1 Quiet 1-line tool & reasoning summary expanding 1 single flat level (thin left rail)
-                C1QuietActivityRow(
-                    messageId = message.id,
-                    thinkingText = message.thinkingText,
-                    toolSteps = message.toolSteps,
-                    isActive = isActivelyWorking,
-                    activeToolLabel = activeToolLabel,
-                )
-            }
-
-            if (message.attachments.isNotEmpty()) {
-                MessageAttachmentsView(
-                    attachments = message.attachments,
-                    onImageClick = onImageClick,
-                )
-            }
-
-            if (message.text.isNotBlank()) {
-                SelectionContainer {
+                if (message.text.isNotBlank()) {
                     RichMarkdown(
                         markdown = message.text,
                         modifier = Modifier.fillMaxWidth(),
@@ -2603,99 +2668,299 @@ private fun ChatMessageRow(
                 }
             }
 
-            if (hasCopyableContent) {
-                if (isActionMenuOpen) {
-                    MessageActionInlinePill(
-                        onCopy = onCopyMessage,
-                        onQuote = onQuoteMessage,
-                        onShare = onShareMessage,
-                        onDismiss = onToggleActionMenu,
+            EditorialMessagePopover(
+                expanded = isActionMenuOpen && hasCopyableContent,
+                offset = pressOffset,
+                detectedLink = detectedLink,
+                onDismiss = onDismissActionMenu,
+                onCopyLink = onCopyLink,
+                onCopy = onCopyMessage,
+                onSelect = onSelectMessage,
+                onQuote = onQuoteMessage,
+                onShare = onShareMessage,
+            )
+        }
+    }
+}
+
+private val PRIMARY_URL_REGEX = Regex("""https?://[^\s<>()\[\]"'`]+""")
+
+private fun extractPrimaryLink(text: String): String? {
+    val raw = PRIMARY_URL_REGEX.find(text)?.value ?: return null
+    return raw.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
+}
+
+private fun shortenLinkLabel(url: String): String {
+    val noScheme = url.removePrefix("https://").removePrefix("http://")
+    return if (noScheme.length <= 26) noScheme else "${noScheme.take(25)}…"
+}
+
+/**
+ * Option C (Refined): Ultra-flat Editorial Contextual Popover anchored at the press position.
+ * No internal dividers, no "Detected link" header — detected URLs appear cleanly in accent blue.
+ */
+@Composable
+private fun EditorialMessagePopover(
+    expanded: Boolean,
+    offset: DpOffset,
+    detectedLink: String?,
+    onDismiss: () -> Unit,
+    onCopyLink: (String) -> Unit,
+    onCopy: () -> Unit,
+    onSelect: () -> Unit,
+    onQuote: () -> Unit,
+    onShare: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val linkTint = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
+
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        offset = offset,
+        containerColor = colors.surfaceElevated,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.75.dp, colors.hairline),
+        shadowElevation = 6.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .widthIn(min = 212.dp, max = 252.dp)
+            .testTag("message_context_popover"),
+    ) {
+        if (!detectedLink.isNullOrBlank()) {
+            EditorialPopoverRow(
+                label = shortenLinkLabel(detectedLink),
+                icon = Icons.Rounded.ContentCopy,
+                tint = linkTint,
+                isMonospace = true,
+                testTag = "popover_copy_link",
+                onClick = { onCopyLink(detectedLink) },
+            )
+        }
+        EditorialPopoverRow(
+            label = "Copy",
+            icon = Icons.Rounded.ContentCopy,
+            tint = colors.ink,
+            testTag = "popover_copy",
+            onClick = onCopy,
+        )
+        EditorialPopoverRow(
+            label = "Select",
+            icon = Icons.Rounded.TextFields,
+            tint = colors.ink,
+            testTag = "popover_select",
+            onClick = onSelect,
+        )
+        EditorialPopoverRow(
+            label = "Quote",
+            icon = Icons.AutoMirrored.Rounded.Reply,
+            tint = colors.ink,
+            testTag = "popover_quote",
+            onClick = onQuote,
+        )
+        EditorialPopoverRow(
+            label = "Share",
+            icon = Icons.Rounded.Share,
+            tint = colors.ink,
+            testTag = "popover_share",
+            onClick = onShare,
+        )
+    }
+}
+
+@Composable
+private fun EditorialPopoverRow(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    isMonospace: Boolean = false,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tactilePress(interaction, 0.97f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = if (isMonospace) {
+                HermesMonoStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        )
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint.copy(alpha = 0.85f),
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/**
+ * Option C Stage 2: Distraction-free Editorial Select Overlay.
+ * Users can natively drag-select any fragment and either Copy or Quote that exact snippet.
+ */
+@Composable
+private fun MessageSelectOverlay(
+    message: ChatMessage,
+    onCopyText: (String) -> Unit,
+    onQuoteText: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val accentSky = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
+    val fullText = message.text
+    var textFieldValue by remember(message.id, fullText) {
+        mutableStateOf(TextFieldValue(fullText))
+    }
+    val hasSelection = !textFieldValue.selection.collapsed
+    val selectedFragment = if (hasSelection) {
+        fullText.substring(
+            textFieldValue.selection.min.coerceIn(0, fullText.length),
+            textFieldValue.selection.max.coerceIn(0, fullText.length),
+        ).trim()
+    } else {
+        ""
+    }
+    val effectiveText = selectedFragment.ifEmpty { fullText }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .windowInsetsPadding(
+                WindowInsets.statusBars.union(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                ),
+            )
+            .navigationBarsPadding()
+            .testTag("message_select_overlay"),
+    ) {
+        // Flat minimalist header: Cancel on left, plain Copy & Quote on right
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 54.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Cancel",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkMuted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onDismiss)
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .testTag("select_cancel_button"),
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onCopyText(effectiveText) }
+                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                        .testTag("select_copy_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy",
+                        tint = accentSky,
+                        modifier = Modifier.size(16.dp),
                     )
-                } else {
-                    MessageMoreButton(
-                        messageId = message.id,
-                        expanded = false,
-                        onClick = onToggleActionMenu,
+                    Text(
+                        text = "Copy",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = accentSky,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onQuoteText(effectiveText) }
+                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                        .testTag("select_quote_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = "Quote",
+                        tint = colors.ink,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Quote",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
                     )
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun MessageMoreButton(
-    messageId: String,
-    expanded: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Tinta.colors
-    val interaction = remember { MutableInteractionSource() }
-    Box(
-        modifier = modifier
-            .size(width = 34.dp, height = 28.dp)
-            .tactilePress(interaction, 0.90f)
-            .clip(CircleShape)
-            .background(if (expanded) colors.surfaceElevated else Color.Transparent)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .testTag("message_more_button_$messageId"),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.MoreHoriz,
-            contentDescription = "Message actions",
-            tint = if (expanded) colors.ink else colors.inkMuted.copy(alpha = 0.72f),
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
+        HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
 
-@Composable
-private fun MessageActionInlinePill(
-    onCopy: () -> Unit,
-    onQuote: () -> Unit,
-    onShare: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Tinta.colors
-    Row(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(colors.surfaceElevated)
-            .border(0.75.dp, colors.hairlineStrong, CircleShape)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-            .testTag("message_action_pill"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        MessagePillAction(
-            icon = Icons.Rounded.ContentCopy,
-            label = "Copy",
-            onClick = onCopy,
-        )
-        MessagePillAction(
-            icon = Icons.AutoMirrored.Rounded.Reply,
-            label = "Quote",
-            onClick = onQuote,
-        )
-        MessagePillAction(
-            icon = Icons.Rounded.Share,
-            label = "Share",
-            onClick = onShare,
-        )
-        IconButton(
-            onClick = onDismiss,
-            modifier = Modifier.size(28.dp),
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 22.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Dismiss actions",
-                tint = colors.inkMuted,
-                modifier = Modifier.size(15.dp),
+            BasicTextField(
+                value = textFieldValue,
+                onValueChange = { next ->
+                    textFieldValue = textFieldValue.copy(selection = next.selection)
+                },
+                readOnly = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = colors.ink,
+                    fontSize = 16.sp,
+                    lineHeight = 25.sp,
+                ),
+                cursorBrush = SolidColor(accentSky),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("message_select_field"),
             )
         }
+
+        Text(
+            text = if (hasSelection) {
+                "${selectedFragment.length} chars selected · Copy or Quote"
+            } else {
+                "Long-press or drag to select any fragment"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = if (hasSelection) accentSky else colors.inkMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+        )
     }
 }
 
@@ -2845,7 +3110,7 @@ private fun VoiceNoteBubbleContent(
 
         if (voiceNote.isTranscribing) {
             Text(
-                text = "Transcribing & sending…",
+                text = "Transcribing…",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onUserBubble.copy(alpha = 0.68f),
             )

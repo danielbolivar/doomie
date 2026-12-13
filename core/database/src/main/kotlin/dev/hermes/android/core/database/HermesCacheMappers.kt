@@ -15,6 +15,7 @@ import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.SyncWatermark
 import dev.hermes.android.core.model.ToolStep
+import dev.hermes.android.core.model.VoiceNoteData
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -174,6 +175,7 @@ object HermesCacheMappers {
             isSteer = isSteer,
             senderId = senderId,
             seq = seq,
+            voiceNoteJson = voiceNote?.let { json.encodeToString(it) },
         )
 
     fun CachedMessageEntity.toDomain(): ChatMessage =
@@ -194,6 +196,9 @@ object HermesCacheMappers {
             isSteer = isSteer,
             senderId = senderId,
             seq = seq,
+            voiceNote = voiceNoteJson?.let { raw ->
+                runCatching { json.decodeFromString<VoiceNoteData>(raw) }.getOrNull()
+            },
         )
 
     fun CachedSessionEntity.toDomain(messages: List<CachedMessageEntity>): ChatSession =

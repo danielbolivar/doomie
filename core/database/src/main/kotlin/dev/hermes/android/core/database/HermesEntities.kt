@@ -99,6 +99,7 @@ data class CachedMessageEntity(
     val isSteer: Boolean = false,
     val senderId: String = "",
     val seq: Long = 0L,
+    val voiceNoteJson: String? = null,
 )
 
 @Entity(tableName = "pinned_entries")

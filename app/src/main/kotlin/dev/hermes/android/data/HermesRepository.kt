@@ -1417,9 +1417,25 @@ class HermesRepository(
     }
 
     fun markAsRead(itemKey: String) {
+        val kindPrefix = itemKey.substringBefore(':', "")
+        val targetId = itemKey.substringAfter(':', itemKey)
+        val currentSession = _state.value.sessions[itemKey]
+        val latestAgentMsg = currentSession?.messages?.lastOrNull {
+            it.author == MessageAuthor.AGENT && it.text.isNotBlank()
+        }
+        if (currentSession != null && latestAgentMsg != null && targetId.isNotBlank()) {
+            recordNotifiedSignature(targetId, buildMessageSignature(currentSession.id, latestAgentMsg))
+        }
+        // Cancel any lingering Android system notifications for this chat/session
+        runCatching {
+            val nm = context.getSystemService(android.app.NotificationManager::class.java)
+            if (nm != null && currentSession != null) {
+                nm.cancel(currentSession.id.hashCode())
+                currentSession.pendingApproval?.requestId?.let { nm.cancel(it.hashCode()) }
+                currentSession.pendingClarify?.requestId?.let { nm.cancel(it.hashCode()) }
+            }
+        }
         _state.update { st ->
-            val kindPrefix = itemKey.substringBefore(':', "")
-            val targetId = itemKey.substringAfter(':', itemKey)
             st.copy(
                 agents = if (kindPrefix == "agent") {
                     st.agents.map { if (it.id == targetId) it.copy(unreadCount = 0) else it }
@@ -1435,6 +1451,11 @@ class HermesRepository(
                     st.projects.map { if (it.id == targetId) it.copy(unreadCount = 0) else it }
                 } else {
                     st.projects
+                },
+                inAppBanner = if (st.inAppBanner?.sessionKey == itemKey || st.inAppBanner?.agentId == targetId) {
+                    null
+                } else {
+                    st.inAppBanner
                 },
             )
         }
@@ -1507,18 +1528,24 @@ class HermesRepository(
 
         _state.update { st ->
             val current = st.sessions[sessionKey] ?: return@update st
-            val mergedMessages = if (mappedMessages.isNotEmpty()) mappedMessages else current.messages
+            val mergedMessages = mergeServerMessagesWithLocal(
+                local = current.messages,
+                server = mappedMessages,
+            )
             val nextId = effectiveId.ifBlank { current.id }
+            val hasOptimisticPendingTurn = mergedMessages.size > mappedMessages.size ||
+                mergedMessages.any { it.isStreaming }
+            val effectiveStreaming = resumed.running || (current.isStreaming && hasOptimisticPendingTurn)
             val next = current.copy(
                 id = nextId,
                 messages = mergedMessages,
-                isStreaming = resumed.running,
+                isStreaming = effectiveStreaming,
                 pendingApproval = openApproval,
                 pendingClarify = openClarify,
                 pendingSensitivePrompt = openSensitive,
                 activeMood = when {
                     hasOpenRequest -> BuddyMood.WAITING_APPROVAL
-                    resumed.running -> BuddyMood.THINKING
+                    effectiveStreaming -> if (current.activeMood == BuddyMood.SPEAKING) BuddyMood.SPEAKING else BuddyMood.THINKING
                     else -> if (current.activeMood == BuddyMood.WAITING_APPROVAL) BuddyMood.IDLE else current.activeMood
                 },
                 lastSeq = maxOf(current.lastSeq, resumed.lastSeq),
@@ -1529,13 +1556,13 @@ class HermesRepository(
             val prevLastText = previousLastAgentMsg?.text?.trim().orEmpty()
             val hasNewAssistantMessage = newLastAgentMsg != null &&
                 agentLastText.isNotEmpty() &&
-                (previousLastAgentMsg == null ||
-                    newLastAgentMsg.id != previousLastAgentMsg.id ||
-                    agentLastText != prevLastText)
+                agentLastText != prevLastText
 
             val isViewingThisChat = appInForeground.get() && activeChatSessionKey == sessionKey
             val sig = newLastAgentMsg?.let { buildMessageSignature(nextId, it) }
-            if (notifyOnNewMessage && hasNewAssistantMessage && sig != null) {
+            if (isViewingThisChat && sig != null) {
+                lastNotifiedSignatures[current.targetId] = sig
+            } else if (notifyOnNewMessage && hasNewAssistantMessage && sig != null) {
                 val alreadyNotified = lastNotifiedSignatures[current.targetId] == sig
                 if (!alreadyNotified) {
                     newlyArrivedPreview = agentLastText
@@ -1555,7 +1582,11 @@ class HermesRepository(
                             canonicalSessionId = ag.canonicalSessionId ?: if (resumed.title.equals("Bot Chat", ignoreCase = true)) nextId else null,
                             lastPreview = agentLastText.ifBlank { ag.lastPreview },
                             lastUpdatedLabel = newLastAgentMsg?.timestampLabel?.takeIf { it.isNotBlank() } ?: ag.lastUpdatedLabel,
-                            unreadCount = if (shouldIncrementUnread) ag.unreadCount + 1 else ag.unreadCount,
+                            unreadCount = when {
+                                isViewingThisChat -> 0
+                                shouldIncrementUnread -> ag.unreadCount + 1
+                                else -> ag.unreadCount
+                            },
                             hasPendingApproval = hasOpenRequest,
                             mood = if (hasOpenRequest) BuddyMood.WAITING_APPROVAL else ag.mood,
                         )
@@ -1895,13 +1926,8 @@ class HermesRepository(
 
         val currentLatest = _state.value.sessions[sessionKey] ?: session
         val hydratedHistory = resumedResult?.let { mapResumedMessages(it.messages) }.orEmpty()
-        val mergedMessages = if (hydratedHistory.isNotEmpty() && currentLatest.messages.size <= 1) {
-            val trailingUser = currentLatest.messages.lastOrNull()?.takeIf { it.author == MessageAuthor.USER }
-            if (trailingUser != null && hydratedHistory.lastOrNull()?.text?.trim() != trailingUser.text.trim()) {
-                hydratedHistory + trailingUser
-            } else {
-                hydratedHistory
-            }
+        val mergedMessages = if (hydratedHistory.isNotEmpty()) {
+            mergeServerMessagesWithLocal(local = currentLatest.messages, server = hydratedHistory)
         } else {
             currentLatest.messages
         }
@@ -2672,14 +2698,17 @@ class HermesRepository(
                 voiceNote = voiceData,
             )
 
+            var persistedVoiceSession: ChatSession? = null
             _state.update { st ->
                 val cur = st.sessions[sessionKey] ?: return@update st
                 val updated = cur.copy(
                     messages = cur.messages + voiceMsg,
                     lastSeq = if (isGroup) nextSeq else cur.lastSeq,
                 )
+                persistedVoiceSession = updated
                 st.copy(sessions = st.sessions + (sessionKey to updated))
             }
+            persistedVoiceSession?.let { persistSessionAsync(sessionKey, it) }
 
             val transcriptResult = voiceEngine.transcribeVoiceClip(clip)
             val transcript = transcriptResult.getOrNull()?.trim().orEmpty()
@@ -2880,7 +2909,11 @@ class HermesRepository(
     }
 
     fun setActiveChatSessionKey(sessionKey: String?) {
+        val previousKey = activeChatSessionKey
         activeChatSessionKey = sessionKey
+        if (!previousKey.isNullOrBlank() && previousKey != sessionKey) {
+            markAsRead(previousKey)
+        }
         if (!sessionKey.isNullOrBlank()) {
             markAsRead(sessionKey)
         }
@@ -3911,7 +3944,10 @@ class HermesRepository(
                     var targetId: String? = null
                     updateSessionById(sessionId, persist = true) { current ->
                         targetId = current.targetId
-                        val mergedMessages = if (mappedMessages.isNotEmpty()) mappedMessages else current.messages
+                        val mergedMessages = mergeServerMessagesWithLocal(
+                            local = current.messages,
+                            server = mappedMessages,
+                        )
                         current.copy(
                             id = sessionId.ifBlank { current.id },
                             messages = mergedMessages,
@@ -4264,5 +4300,108 @@ class HermesRepository(
 
         fun projectSessionKey(projectId: String, sessionId: String): String =
             "project:$projectId:$sessionId"
+
+        /**
+         * Offline-first optimistic merger:
+         * 1. Enriches server messages with locally persisted VoiceNoteData (playable audio + waveform)
+         *    and attachment previews so server snapshots NEVER strip audio bubbles.
+         * 2. Preserves optimistic in-flight user messages (text, voice notes, steers) until the server
+         *    snapshot catches up — preventing sent messages from disappearing and reappearing.
+         * 3. Preserves active live-streaming assistant turns so background syncs never wipe tokens mid-stream.
+         */
+        internal fun mergeServerMessagesWithLocal(
+            local: List<ChatMessage>,
+            server: List<ChatMessage>,
+        ): List<ChatMessage> {
+            if (server.isEmpty()) return local
+            if (local.isEmpty()) return server
+
+            val localVoiceById = local.mapNotNull { m -> m.voiceNote?.let { m.id to m } }.toMap()
+            val localVoiceCandidates = local.filter { it.author == MessageAuthor.USER && it.voiceNote != null }
+            val localAttachmentsByNormText = local
+                .filter { it.author == MessageAuthor.USER && it.attachments.isNotEmpty() }
+                .associateBy { it.text.trim() }
+
+            val matchedLocalVoiceIds = mutableSetOf<String>()
+
+            val enrichedServer = server.map { srv ->
+                if (srv.author != MessageAuthor.USER) {
+                    srv
+                } else {
+                    val srvNorm = srv.text.trim()
+                    val matchedVoice = localVoiceById[srv.id] ?: localVoiceCandidates.firstOrNull { candidate ->
+                        candidate.id !in matchedLocalVoiceIds &&
+                            srvNorm.isNotEmpty() &&
+                            (candidate.text.trim() == srvNorm ||
+                                candidate.voiceNote?.transcript?.trim() == srvNorm)
+                    }
+                    val withVoice = if (matchedVoice != null) {
+                        matchedLocalVoiceIds += matchedVoice.id
+                        val vn = matchedVoice.voiceNote!!
+                        srv.copy(
+                            voiceNote = vn.copy(
+                                isTranscribing = false,
+                                transcript = vn.transcript?.takeIf { it.isNotBlank() } ?: srv.text,
+                            ),
+                        )
+                    } else {
+                        srv
+                    }
+                    if (withVoice.attachments.isEmpty() && srvNorm.isNotEmpty()) {
+                        val localAtts = localAttachmentsByNormText[srvNorm]?.attachments
+                        if (!localAtts.isNullOrEmpty()) withVoice.copy(attachments = localAtts) else withVoice
+                    } else {
+                        withVoice
+                    }
+                }
+            }.toMutableList()
+
+            val serverIds = enrichedServer.mapTo(HashSet()) { it.id }
+            val recentServerUserTexts = enrichedServer
+                .takeLast(12)
+                .filter { it.author == MessageAuthor.USER }
+                .map { it.text.trim() }
+                .toMutableList()
+
+            val optimisticTail = mutableListOf<ChatMessage>()
+            for (msg in local) {
+                val isOptimisticUser = msg.author == MessageAuthor.USER && (
+                    msg.id.startsWith("u-") ||
+                        msg.id.startsWith("vn-") ||
+                        msg.id.startsWith("steer-") ||
+                        msg.voiceNote?.isTranscribing == true
+                    )
+                val isLiveAgent = msg.author == MessageAuthor.AGENT && (
+                    msg.isStreaming || msg.id.startsWith("live-") || msg.id.startsWith("interim-")
+                    )
+                if (isOptimisticUser) {
+                    if (msg.id in serverIds || msg.id in matchedLocalVoiceIds) continue
+                    val norm = msg.text.trim()
+                    if (norm.isNotEmpty() && msg.voiceNote?.isTranscribing != true) {
+                        val matchIdx = recentServerUserTexts.indexOf(norm)
+                        if (matchIdx >= 0) {
+                            recentServerUserTexts.removeAt(matchIdx)
+                            continue
+                        }
+                    }
+                    optimisticTail += msg
+                } else if (isLiveAgent && msg.isStreaming) {
+                    val lastSrv = enrichedServer.lastOrNull()
+                    val serverAlreadyHasThisReply = lastSrv != null &&
+                        lastSrv.author == MessageAuthor.AGENT &&
+                        optimisticTail.isEmpty() &&
+                        msg.text.trim().isNotEmpty() &&
+                        lastSrv.text.trim().startsWith(msg.text.trim().take(40))
+                    if (!serverAlreadyHasThisReply) {
+                        optimisticTail += msg
+                    }
+                }
+            }
+
+            if (optimisticTail.isNotEmpty()) {
+                enrichedServer += optimisticTail
+            }
+            return enrichedServer
+        }
     }
 }

@@ -2,11 +2,13 @@ package dev.hermes.android.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import dev.hermes.android.audio.VoiceStreamEngine
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BackgroundSyncMode
@@ -21,6 +23,7 @@ import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.VoiceNoteData
 import dev.hermes.android.data.ConnectProgressStep
 import dev.hermes.android.data.DiscoveredServer
+import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.connect.ConnectScreen
@@ -274,7 +277,7 @@ class V040ExperienceUpgradeTest {
     }
 
     @Test
-    fun `ChatScreen opens inline Copy Quote Share pill via 3-dot button without blocking selection`() {
+    fun `ChatScreen long-press opens flat editorial popover with detected link and Select overlay`() {
         val session = ChatSession(
             id = "sess-more-1",
             kind = HomeItemKind.AGENT,
@@ -304,10 +307,22 @@ class V040ExperienceUpgradeTest {
             }
         }
 
-        composeRule.onNodeWithTag("message_action_pill").assertDoesNotExist()
-        composeRule.onNodeWithTag("message_more_button_a1").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("message_action_pill").assertIsDisplayed()
-        composeRule.onNodeWithText("Quote").performClick()
+        composeRule.onNodeWithTag("message_context_popover").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat_message_a1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("message_context_popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("popover_copy_link").assertIsDisplayed()
+        composeRule.onNodeWithTag("popover_copy").assertIsDisplayed()
+        composeRule.onNodeWithTag("popover_select").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("message_select_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("select_copy_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("select_quote_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("message_select_overlay").assertDoesNotExist()
         composeRule.onNodeWithTag("quote_reply_bar").assertIsDisplayed()
     }
 
@@ -349,5 +364,96 @@ class V040ExperienceUpgradeTest {
         composeRule.onNodeWithTag("chat_jump_bottom_pill").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat_jump_bottom_pill").assertDoesNotExist()
+    }
+
+    @Test
+    fun `mergeServerMessagesWithLocal keeps optimistic sends, streaming turns, and playable voice notes`() {
+        val localVoice = ChatMessage(
+            id = "vn-100",
+            author = MessageAuthor.USER,
+            text = "Check my calendar",
+            timestampLabel = "10:00",
+            voiceNote = VoiceNoteData(
+                localAudioPath = "/tmp/vn-100.wav",
+                durationSeconds = 5,
+                waveformBars = listOf(0.2f, 0.8f, 0.5f),
+                isTranscribing = false,
+                transcript = "Check my calendar",
+            ),
+        )
+        val optimisticText = ChatMessage(
+            id = "u-101",
+            author = MessageAuthor.USER,
+            text = "And send me the summary",
+            timestampLabel = "10:01",
+        )
+        val liveAgent = ChatMessage(
+            id = "live-102",
+            author = MessageAuthor.AGENT,
+            text = "On it…",
+            timestampLabel = "10:01",
+            isStreaming = true,
+        )
+
+        // Server snapshot echoes the voice transcript WITHOUT voiceNote and hasn't ingested u-101 yet
+        val serverSnapshot = listOf(
+            ChatMessage(
+                id = "srv-1",
+                author = MessageAuthor.USER,
+                text = "Check my calendar",
+                timestampLabel = "10:00",
+                voiceNote = null,
+            ),
+            ChatMessage(
+                id = "srv-2",
+                author = MessageAuthor.AGENT,
+                text = "You have 2 meetings today.",
+                timestampLabel = "10:00",
+            ),
+        )
+
+        val merged = HermesRepository.mergeServerMessagesWithLocal(
+            local = listOf(localVoice, optimisticText, liveAgent),
+            server = serverSnapshot,
+        )
+
+        assertEquals(4, merged.size)
+        // Server voice echo preserves local playable VoiceNoteData!
+        assertEquals("/tmp/vn-100.wav", merged[0].voiceNote?.localAudioPath)
+        assertEquals(5, merged[0].voiceNote?.durationSeconds)
+        // Optimistic user message and live streaming turn are NOT wiped!
+        assertEquals("u-101", merged[2].id)
+        assertEquals("And send me the summary", merged[2].text)
+        assertEquals("live-102", merged[3].id)
+        assertTrue(merged[3].isStreaming)
+    }
+
+    @Test
+    fun `mergeServerMessagesWithLocal preserves in-flight transcribing voice note`() {
+        val transcribingVoice = ChatMessage(
+            id = "vn-200",
+            author = MessageAuthor.USER,
+            text = "",
+            timestampLabel = "10:05",
+            voiceNote = VoiceNoteData(
+                localAudioPath = "/tmp/vn-200.wav",
+                durationSeconds = 3,
+                waveformBars = listOf(0.4f, 0.7f),
+                isTranscribing = true,
+                transcript = null,
+            ),
+        )
+        val serverHistory = listOf(
+            ChatMessage(id = "srv-1", author = MessageAuthor.AGENT, text = "Hello!", timestampLabel = "10:00"),
+        )
+
+        val merged = HermesRepository.mergeServerMessagesWithLocal(
+            local = listOf(serverHistory[0], transcribingVoice),
+            server = serverHistory,
+        )
+
+        assertEquals(2, merged.size)
+        assertEquals("vn-200", merged[1].id)
+        assertTrue(merged[1].voiceNote?.isTranscribing == true)
     }
 }
