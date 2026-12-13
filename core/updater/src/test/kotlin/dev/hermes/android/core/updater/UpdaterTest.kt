@@ -548,4 +548,99 @@ class UpdaterTest {
         }
         assertTrue(cancelled)
     }
+
+    @Test
+    fun `retries transient socket timeout once during streaming APK download and succeeds`() = runTest {
+        val apkBytes = "doomie-streamed-apk-payload".toByteArray()
+        val expectedSha = Sha256Verifier.sha256Hex(apkBytes)
+        var apkAttempts = 0
+
+        val engine = MockEngine { req ->
+            when {
+                req.url.encodedPath.endsWith(".apk") -> {
+                    apkAttempts++
+                    if (apkAttempts == 1) {
+                        throw java.net.SocketTimeoutException(
+                            "Socket timeout has expired [url=https://release-assets.githubusercontent.com/secret?jwt=eyJhbGciOiJIUzI1NiJ9.payload.sig, socket_timeout=unknown] ms",
+                        )
+                    }
+                    respond(
+                        content = apkBytes,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentLength, apkBytes.size.toString()),
+                    )
+                }
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val updater = GitHubReleaseUpdater(engine = engine)
+        val tempDir = createTempDirectory("updater-retry-test").toFile()
+        try {
+            val release = ReleaseInfo(
+                versionTag = "v0.6.1",
+                title = "v0.6.1",
+                changelogNotes = listOf("Streaming download fix"),
+                apkAssetName = "doomie-0.6.1-release.apk",
+                apkDownloadUrl = "https://example.invalid/doomie-0.6.1-release.apk",
+                apkSizeBytes = apkBytes.size.toLong(),
+                checksumsUrl = null,
+                expectedSha256FromApi = expectedSha,
+                releaseHtmlUrl = "https://github.com/danielbolivar/doomie/releases/tag/v0.6.1",
+                etag = null,
+            )
+            val result = updater.downloadAndVerify(release, tempDir, onProgress = {})
+            assertTrue("Expected retry to succeed, got ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals(2, apkAttempts)
+            val (file, sha) = result.getOrThrow()
+            assertTrue(file.isFile)
+            assertEquals(expectedSha, sha)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `sanitizes socket timeout and raw signed URLs so JWT tokens never leak into UI errors`() = runTest {
+        val rawKtorMessage = "Socket timeout has expired [url=https://release-assets.githubusercontent.com/asset?sig=abc&jwt=eyJhbGciOiJIUzI1NiJ9.secret, socket_timeout=unknown] ms"
+        val formatted = GitHubReleaseUpdater.formatUserFacingError(IOException(rawKtorMessage))
+        assertEquals("Download timed out. Check your connection and try again.", formatted)
+        assertFalse(formatted.contains("jwt="))
+        assertFalse(formatted.contains("https://"))
+
+        val sanitized = GitHubReleaseUpdater.sanitizeErrorText(
+            "Transfer interrupted [url=https://release-assets.githubusercontent.com/file?jwt=secret] ms",
+        )
+        assertEquals("Transfer interrupted", sanitized)
+        assertFalse(sanitized.contains("jwt="))
+        assertFalse(sanitized.contains("https://"))
+
+        // When both download attempts time out, the returned failure message is clean and human-readable
+        val failingEngine = MockEngine {
+            throw java.net.SocketTimeoutException(rawKtorMessage)
+        }
+        val updater = GitHubReleaseUpdater(engine = failingEngine)
+        val tempDir = createTempDirectory("updater-fail-test").toFile()
+        try {
+            val release = ReleaseInfo(
+                versionTag = "v0.6.1",
+                title = "v0.6.1",
+                changelogNotes = emptyList(),
+                apkAssetName = "doomie-0.6.1-release.apk",
+                apkDownloadUrl = "https://example.invalid/doomie-0.6.1-release.apk",
+                apkSizeBytes = 1024L,
+                checksumsUrl = null,
+                expectedSha256FromApi = "a".repeat(64),
+                releaseHtmlUrl = "https://github.com/danielbolivar/doomie/releases/tag/v0.6.1",
+                etag = null,
+            )
+            val result = updater.downloadAndVerify(release, tempDir, onProgress = {})
+            assertTrue(result.isFailure)
+            val msg = result.exceptionOrNull()?.message.orEmpty()
+            assertEquals("Download timed out. Check your connection and try again.", msg)
+            assertFalse(msg.contains("jwt="))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -75,7 +75,12 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          TAG_MSG="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents)')"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+          TAG_TYPE="$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || true)"
+          TAG_MSG=""
+          if [ "$TAG_TYPE" = "tag" ]; then
+            TAG_MSG="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents)')"
+          fi
           PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
           {
             echo "## What's new in ${TAG}"

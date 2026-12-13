@@ -537,6 +537,7 @@
     <string name="updater_package_verified">Package verified ·</string>
     <string name="updater_cancel_download">Cancel download</string>
     <string name="updater_view_on_github">View on GitHub</string>
+    <string name="updater_download_in_browser">Download in browser</string>
     <string name="updater_opening_installer">Opening installer</string>
     <string name="updater_installing">Installing</string>
     <string name="updater_retry_install">Retry install %1$s</string>

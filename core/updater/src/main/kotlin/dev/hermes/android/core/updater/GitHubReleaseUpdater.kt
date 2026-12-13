@@ -4,9 +4,16 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
@@ -17,15 +24,20 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 class GitHubReleaseUpdater(
     private val owner: String = DEFAULT_REPO_OWNER,
     private val repo: String = DEFAULT_REPO_NAME,
-    engine: HttpClientEngine = OkHttp.create(),
+    engine: HttpClientEngine = defaultOkHttpEngine(),
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -35,6 +47,11 @@ class GitHubReleaseUpdater(
     private val client = HttpClient(engine) {
         install(ContentNegotiation) {
             json(json)
+        }
+        install(HttpTimeout) {
+            connectTimeoutMillis = 25_000L
+            socketTimeoutMillis = 60_000L
+            requestTimeoutMillis = 60_000L
         }
     }
 
@@ -56,11 +73,11 @@ class GitHubReleaseUpdater(
             } catch (io: IOException) {
                 val fallback = checkLatestReleaseViaWebFallback(currentVersionName)
                 if (fallback != null) return fallback
-                return UpdateCheckResult.Failed(io.message ?: "Could not check for updates")
+                return UpdateCheckResult.Failed(formatUserFacingError(io, fallback = "Could not check for updates"))
             } catch (t: Throwable) {
                 val fallback = checkLatestReleaseViaWebFallback(currentVersionName)
                 if (fallback != null) return fallback
-                return UpdateCheckResult.Failed(t.message ?: "Could not check for updates")
+                return UpdateCheckResult.Failed(formatUserFacingError(t, fallback = "Could not check for updates"))
             }
 
             val etag = apiResponse.headers[HttpHeaders.ETag]
@@ -113,7 +130,7 @@ class GitHubReleaseUpdater(
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
-            UpdateCheckResult.Failed(err.message ?: "Could not check for updates")
+            UpdateCheckResult.Failed(formatUserFacingError(err, fallback = "Could not check for updates"))
         }
     }
 
@@ -159,27 +176,56 @@ class GitHubReleaseUpdater(
                     ?: error("Checksum for ${release.apkAssetName} missing in SHA256SUMS.txt")
             }
 
-            val response = client.get(release.apkDownloadUrl)
-            if (!response.status.isSuccess()) {
-                error("APK download failed (HTTP ${response.status.value})")
-            }
-            val channel = response.bodyAsChannel()
-            val total = release.apkSizeBytes.coerceAtLeast(1L)
-            var downloaded = 0L
-            val buffer = ByteArray(16 * 1024)
-
-            tempFile.outputStream().use { out ->
-                while (!channel.isClosedForRead) {
-                    currentCoroutineContext().ensureActive()
-                    val read = channel.readAvailable(buffer, 0, buffer.size)
-                    if (read < 0) break
-                    if (read > 0) {
-                        out.write(buffer, 0, read)
-                        downloaded += read
-                        onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            var lastDownloadError: Throwable? = null
+            for (attempt in 0..1) {
+                try {
+                    if (attempt > 0) {
+                        tempFile.delete()
+                        onProgress(0f)
+                        delay(1_500L)
                     }
+                    client.prepareGet(release.apkDownloadUrl) {
+                        timeout {
+                            connectTimeoutMillis = 30_000L
+                            socketTimeoutMillis = 90_000L
+                            requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                        }
+                    }.execute { response ->
+                        if (!response.status.isSuccess()) {
+                            error("APK download failed (HTTP ${response.status.value})")
+                        }
+                        val channel = response.bodyAsChannel()
+                        val contentLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
+                        val total = (if (contentLength > 0L) contentLength else release.apkSizeBytes).coerceAtLeast(1L)
+                        var downloaded = 0L
+                        val buffer = ByteArray(64 * 1024)
+
+                        tempFile.outputStream().use { out ->
+                            while (!channel.isClosedForRead) {
+                                currentCoroutineContext().ensureActive()
+                                val read = channel.readAvailable(buffer, 0, buffer.size)
+                                if (read < 0) break
+                                if (read > 0) {
+                                    out.write(buffer, 0, read)
+                                    downloaded += read
+                                    onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                                }
+                            }
+                        }
+                    }
+                    lastDownloadError = null
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    lastDownloadError = err
+                    if (attempt == 0 && isRetryableDownloadError(err)) {
+                        continue
+                    }
+                    throw err
                 }
             }
+            if (lastDownloadError != null) throw lastDownloadError
 
             currentCoroutineContext().ensureActive()
             onVerifying()
@@ -204,7 +250,7 @@ class GitHubReleaseUpdater(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Result.failure(t)
+            Result.failure(IOException(formatUserFacingError(t), t))
         } finally {
             if (!verifiedSuccess) {
                 tempFile.delete()
@@ -309,6 +355,82 @@ class GitHubReleaseUpdater(
     companion object {
         const val DEFAULT_REPO_OWNER = "danielbolivar"
         const val DEFAULT_REPO_NAME = "doomie"
+
+        private val KTOR_URL_BRACKET_RE = Regex("\\s*\\[url=[^]]*](?:\\s*ms)?", RegexOption.IGNORE_CASE)
+        private val RAW_URL_RE = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+
+        internal fun defaultOkHttpEngine(): HttpClientEngine = OkHttp.create {
+            config {
+                connectTimeout(30, TimeUnit.SECONDS)
+                readTimeout(90, TimeUnit.SECONDS)
+                writeTimeout(30, TimeUnit.SECONDS)
+                callTimeout(0, TimeUnit.MILLISECONDS)
+                retryOnConnectionFailure(true)
+            }
+        }
+
+        internal fun isRetryableDownloadError(t: Throwable): Boolean {
+            if (t is SocketTimeoutException ||
+                t is java.net.SocketTimeoutException ||
+                t is ConnectTimeoutException ||
+                t is HttpRequestTimeoutException ||
+                t is IOException
+            ) {
+                val msg = t.message.orEmpty()
+                if (msg.contains("SHA-256", ignoreCase = true) || msg.contains("HTTP 4", ignoreCase = true)) {
+                    return false
+                }
+                return true
+            }
+            val msg = t.message.orEmpty()
+            return msg.contains("timeout", ignoreCase = true) ||
+                msg.contains("reset by peer", ignoreCase = true) ||
+                msg.contains("unexpected end of stream", ignoreCase = true)
+        }
+
+        fun formatUserFacingError(
+            t: Throwable,
+            fallback: String = "Download failed. Check your connection and try again.",
+        ): String {
+            val raw = t.message.orEmpty()
+            return when {
+                t is SocketTimeoutException ||
+                    t is java.net.SocketTimeoutException ||
+                    t is ConnectTimeoutException ||
+                    t is HttpRequestTimeoutException ||
+                    raw.contains("timeout", ignoreCase = true) ->
+                    "Download timed out. Check your connection and try again."
+
+                t is UnknownHostException ||
+                    t is ConnectException ||
+                    raw.contains("Unable to resolve host", ignoreCase = true) ||
+                    raw.contains("Failed to connect", ignoreCase = true) ->
+                    "Could not reach GitHub. Check your internet connection and try again."
+
+                t is SSLException ->
+                    "Secure connection to GitHub failed. Check your network and try again."
+
+                else -> sanitizeErrorText(raw, fallback)
+            }
+        }
+
+        fun sanitizeErrorText(
+            raw: String,
+            fallback: String = "Download failed. Check your connection and try again.",
+        ): String {
+            val cleaned = raw
+                .replace(KTOR_URL_BRACKET_RE, "")
+                .replace(RAW_URL_RE, "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .trimEnd('.', ':', ',', ';')
+            if (cleaned.isBlank()) return fallback
+            return if (cleaned.length > 160) {
+                cleaned.take(157).trimEnd() + "…"
+            } else {
+                cleaned
+            }
+        }
 
         private val CONVENTIONAL_PREFIX_RE = Regex(
             "^(?:feat|fix|perf|refactor|chore|docs|style|test|build|ci)(?:\\([^)]+\\))?!?:\\s*",

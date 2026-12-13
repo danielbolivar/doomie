@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -66,6 +67,7 @@ import dev.hermes.android.R
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.updater.ApkInstallStatus
 import dev.hermes.android.core.updater.ApkInstaller
+import dev.hermes.android.core.updater.GitHubReleaseUpdater
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateDownloadState
 import dev.hermes.android.ui.theme.HermesMonoStyle
@@ -582,6 +584,9 @@ fun UpdateBottomSheet(
                     }
 
                     is UpdateDownloadState.Failed -> {
+                        val safeReason = remember(downloadState.reason) {
+                            GitHubReleaseUpdater.sanitizeErrorText(downloadState.reason)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -598,9 +603,11 @@ fun UpdateBottomSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = downloadState.reason,
+                                text = safeReason,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.ink,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Column(
@@ -622,6 +629,21 @@ fun UpdateBottomSheet(
                                 ),
                             ) {
                                 Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
+                            }
+                            if (release.releaseHtmlUrl.isNotBlank()) {
+                                SecondarySheetButton(
+                                    label = stringResource(R.string.updater_download_in_browser),
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(release.releaseHtmlUrl))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("updater_download_in_browser"),
+                                )
                             }
                             SecondarySheetButton(
                                 label = stringResource(R.string.action_not_now),
