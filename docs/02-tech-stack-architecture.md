@@ -214,10 +214,9 @@ En lugar de inventar adaptadores frágiles sobre la API OpenAI (`:8642`), `:core
 
 El `ConnectionManager` soporta múltiples hosts guardados (ej. "Casa", "Oficina") y elimina toda fricción de configuración:
 
-1. **Descubrimiento y entrada (3 caminos)**:
+1. **Emparejamiento y entrada (2 caminos reales)**:
    - **Camino A — Escanear QR (5 segundos)**: CameraX + ZXing lee un JSON compacto `{ "url": "https://your-hermes-host:9120", "auth": "token", "token": "<YOUR_SESSION_TOKEN>" }` (o solo `{ "url": "..." }` para flujo OAuth/Basic).
-   - **Camino B — Autodetección LAN + Validación rápida**: `NsdManager` (mDNS/DNS-SD) busca servicios locales anunciados en Wi-Fi, y al pegar una URL de Tailscale o reverse proxy la app prueba de inmediato `GET /api/health` + `GET /api/auth/providers`.
-   - **Camino C — Manual guiado**: autocompleta `https://` y `:9120` con feedback visual instantáneo del nombre/versión de Hermes (`v1.0.2`) antes de pedir credenciales.
+   - **Camino B — Manual guiado + Validación rápida**: autocompleta `https://` y `:9120` (compatible con Tailscale, LAN o reverse proxy) y prueba de inmediato `GET /api/health` + `GET /api/auth/providers` antes de pedir credenciales. *(Nota: Hermes Agent no anuncia servicios vía mDNS/DNS-SD, por lo que no se usa `NsdManager`, evitando además el selector de red local de Android 17).*
 2. **Soporte completo de los 4 modos de autenticación de Hermes `1.0.x`**:
    - **`session_token`**: guarda el token en DataStore+Tink; añade `Authorization: Bearer <token>` a REST.
    - **`basic`**: formulario limpio nativo → `POST /auth/password-login` → persiste credenciales de sesión cifradas.

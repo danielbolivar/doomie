@@ -1130,7 +1130,6 @@ class HermesRepositoryTest {
             updater = updater,
             ioDispatcher = Dispatchers.IO,
             nowMillis = nowMillis,
-            lanDiscovery = NoopLanServerDiscovery(),
             mainDispatcher = Dispatchers.Unconfined,
             notificationHandler = notificationHandler,
         ).also { reposToClose += it }
@@ -1495,11 +1494,6 @@ private class NoopCapabilityPlatformAdapter : CapabilityPlatformAdapter {
         query: String?,
         limit: Int,
     ): List<CalendarEventRecord> = emptyList()
-}
-
-private class NoopLanServerDiscovery : LanServerDiscovery {
-    override fun start(onDiscovered: (DiscoveredServer) -> Unit) = Unit
-    override fun stop() = Unit
 }
 
 private class NoopAudioInputSource : AudioInputSource {

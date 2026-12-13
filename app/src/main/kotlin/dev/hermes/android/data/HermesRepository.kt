@@ -1,8 +1,6 @@
 package dev.hermes.android.data
 
 import android.content.Context
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
 import dev.hermes.android.BuildConfig
 import dev.hermes.android.audio.AndroidAudioInputSource
 import dev.hermes.android.audio.AndroidAudioOutputSink
@@ -91,7 +89,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.unifiedpush.android.connector.UnifiedPush
-import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -103,123 +100,6 @@ data class ConnectProgressStep(
     val isActive: Boolean = false,
     val error: String? = null,
 )
-
-data class DiscoveredServer(
-    val name: String,
-    val host: String,
-    val port: Int,
-    val url: String,
-    val kindLabel: String,
-)
-
-interface LanServerDiscovery {
-    fun start(onDiscovered: (DiscoveredServer) -> Unit)
-    fun stop()
-}
-
-class AndroidNsdLanDiscovery(
-    private val context: Context,
-) : LanServerDiscovery {
-    private val nsdManager: NsdManager? by lazy {
-        runCatching { context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
-    }
-    private val activeListeners = mutableListOf<NsdManager.DiscoveryListener>()
-    private val started = AtomicBoolean(false)
-
-    override fun start(onDiscovered: (DiscoveredServer) -> Unit) {
-        val manager = nsdManager ?: return
-        if (!started.compareAndSet(false, true)) return
-
-        listOf("_hermes._tcp.", "_http._tcp.").forEach { serviceType ->
-            val listener = object : NsdManager.DiscoveryListener {
-                override fun onDiscoveryStarted(regType: String) = Unit
-                override fun onDiscoveryStopped(serviceType: String) = Unit
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    runCatching { manager.stopServiceDiscovery(this) }
-                }
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    runCatching { manager.stopServiceDiscovery(this) }
-                }
-
-                override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
-
-                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    val isHermesType = serviceType == "_hermes._tcp."
-                    val nameLower = serviceInfo.serviceName.orEmpty().lowercase()
-                    if (!isHermesType && !nameLower.contains("hermes") && !nameLower.contains("doomie")) {
-                        return
-                    }
-                    resolveDiscoveredService(manager, serviceInfo, onDiscovered)
-                }
-            }
-            val registered = runCatching {
-                manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
-            }.isSuccess
-            if (registered) {
-                synchronized(activeListeners) { activeListeners += listener }
-            }
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun resolveDiscoveredService(
-        manager: NsdManager,
-        serviceInfo: NsdServiceInfo,
-        onDiscovered: (DiscoveredServer) -> Unit,
-    ) {
-        runCatching {
-            manager.resolveService(
-                serviceInfo,
-                object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-
-                    override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        val hostAddress = resolved.host?.hostAddress?.takeIf { it.isNotBlank() } ?: return
-                        val port = resolved.port.takeIf { it > 0 } ?: 9120
-                        val attrs = runCatching { resolved.attributes }.getOrDefault(emptyMap())
-                        val tlsAttr = attrs["tls"]?.toString(StandardCharsets.UTF_8)
-                        val schemeAttr = attrs["scheme"]?.toString(StandardCharsets.UTF_8)
-                        val isTailscale = hostAddress.startsWith("100.") || hostAddress.endsWith(".ts.net", ignoreCase = true)
-                        val scheme = when {
-                            schemeAttr == "https" || schemeAttr == "http" -> schemeAttr
-                            tlsAttr == "1" || tlsAttr.equals("true", ignoreCase = true) -> "https"
-                            isTailscale || port == 443 -> "https"
-                            else -> "http"
-                        }
-                        val formattedHost = if (hostAddress.contains(':') && !hostAddress.startsWith("[")) {
-                            "[$hostAddress]"
-                        } else {
-                            hostAddress
-                        }
-                        val url = "$scheme://$formattedHost:$port"
-                        onDiscovered(
-                            DiscoveredServer(
-                                name = resolved.serviceName.orEmpty().ifBlank { "Hermes Gateway" },
-                                host = hostAddress,
-                                port = port,
-                                url = url,
-                                kindLabel = if (isTailscale) "Tailscale" else "Wi-Fi",
-                            ),
-                        )
-                    }
-                },
-            )
-        }
-    }
-
-    override fun stop() {
-        started.set(false)
-        val manager = nsdManager ?: return
-        val copy = synchronized(activeListeners) {
-            val list = activeListeners.toList()
-            activeListeners.clear()
-            list
-        }
-        copy.forEach { listener ->
-            runCatching { manager.stopServiceDiscovery(listener) }
-        }
-    }
-}
 
 data class InAppAlertBanner(
     val id: String,
@@ -239,7 +119,6 @@ data class AppUiState(
     val connectionTestStatus: String? = null,
     val isConnectingFlow: Boolean = false,
     val connectSteps: List<ConnectProgressStep> = emptyList(),
-    val discoveredServers: List<DiscoveredServer> = emptyList(),
     val authProviders: List<AuthProviderDto> = emptyList(),
     val connectorAvailable: Boolean = false,
     val agents: List<AgentProfile> = emptyList(),
@@ -434,7 +313,6 @@ class HermesRepository(
     private val updater: GitHubReleaseUpdater = GitHubReleaseUpdater(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMillis: () -> Long = System::currentTimeMillis,
-    private val lanDiscovery: LanServerDiscovery = AndroidNsdLanDiscovery(context),
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     notificationHandler: NotificationHandler? = null,
 ) {
@@ -624,25 +502,6 @@ class HermesRepository(
                 checkForUpdatesInternal(force = false)
             }
         }
-    }
-
-    // -------------------------------------------------------------------------
-    // LAN / Tailscale Discovery
-    // -------------------------------------------------------------------------
-
-    fun startLanDiscovery() {
-        runCatching {
-            lanDiscovery.start { server ->
-                _state.update { st ->
-                    val filtered = st.discoveredServers.filterNot { it.url.equals(server.url, ignoreCase = true) }
-                    st.copy(discoveredServers = filtered + server)
-                }
-            }
-        }
-    }
-
-    fun stopLanDiscovery() {
-        runCatching { lanDiscovery.stop() }
     }
 
     // -------------------------------------------------------------------------
@@ -5494,7 +5353,6 @@ class HermesRepository(
     }
 
     fun close() {
-        stopLanDiscovery()
         stagedAttachmentBytes.clear()
         voiceEngine.release()
         parakeetStt.release()

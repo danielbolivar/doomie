@@ -1,12 +1,6 @@
 package dev.hermes.android.ui.connect
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,7 +39,6 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
@@ -58,7 +51,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,7 +70,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -112,7 +103,6 @@ import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.protocol.AuthProviderDto
 import dev.hermes.android.data.ConnectProgressStep
-import dev.hermes.android.data.DiscoveredServer
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.MidnightMintBuddy
@@ -135,7 +125,6 @@ fun ConnectScreen(
     settings: StoredSettings,
     connectionState: ConnectionState,
     connectionTestStatus: String?,
-    discoveredServers: List<DiscoveredServer>,
     authProviders: List<AuthProviderDto>,
     isConnectingFlow: Boolean,
     connectSteps: List<ConnectProgressStep>,
@@ -144,8 +133,6 @@ fun ConnectScreen(
     agents: List<AgentProfile> = emptyList(),
     initialAuthServerUrl: String? = null,
     onConsumeInitialAuthUrl: () -> Unit = {},
-    onStartDiscovery: () -> Unit,
-    onStopDiscovery: () -> Unit,
     onBack: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onInspectServer: (String) -> Unit,
@@ -194,18 +181,6 @@ fun ConnectScreen(
         !showSwitchServerFlow &&
         !showConnectingSheet
 
-    // Auto-discover Hermes servers on Wi-Fi & Tailscale when pairing or switching servers
-    LaunchedEffect(isConnectedManageMode) {
-        if (!isConnectedManageMode) {
-            onStartDiscovery()
-        } else {
-            onStopDiscovery()
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose { onStopDiscovery() }
-    }
-
     // Smart auth auto-skip: if server exposes only a single auth method, jump straight to it
     LaunchedEffect(authTargetUrl, authProviders) {
         if (authTargetUrl != null && authSheetMode == AuthSheetMode.CHOOSER && authProviders.isNotEmpty()) {
@@ -249,20 +224,8 @@ fun ConnectScreen(
     val heroMood = when {
         isConnectDone || connectionState is ConnectionState.Connected -> BuddyMood.HAPPY
         isConnectingFlow -> BuddyMood.LISTENING
-        discoveredServers.isNotEmpty() -> BuddyMood.IDLE
         else -> BuddyMood.IDLE
     }
-
-    val radarTransition = rememberInfiniteTransition(label = "onboarding-radar")
-    val radarAlpha by radarTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "radar-dot-alpha",
-    )
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = colors.surfaceElevated,
@@ -577,120 +540,6 @@ fun ConnectScreen(
             )
 
             Spacer(modifier = Modifier.height(22.dp))
-
-            // Auto-discovered servers right up top for 1-tap setup
-            if (discoveredServers.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(colors.primary.copy(alpha = radarAlpha)),
-                    )
-                    Text(
-                        text = "Found on your network",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.inkSecondary,
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    discoveredServers.forEach { server ->
-                        val isTailscale = server.kindLabel.equals("Tailscale", ignoreCase = true)
-                        val cardInteraction = remember { MutableInteractionSource() }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 64.dp)
-                                .tactilePress(cardInteraction, 0.98f)
-                                .clip(RoundedCornerShape(MintShapes.md))
-                                .background(colors.surface)
-                                .clickable(interactionSource = cardInteraction, indication = null) {
-                                    MintHaptics.tap(view)
-                                    onInspectServer(server.url)
-                                    authTargetUrl = server.url
-                                    authSheetMode = AuthSheetMode.CHOOSER
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("discovered_server_card"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.surfaceElevated),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (isTailscale) Icons.Rounded.Dns else Icons.Rounded.Wifi,
-                                    contentDescription = null,
-                                    tint = colors.ink,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${server.name} · ${server.kindLabel}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${server.host}:${server.port}",
-                                    style = HermesMonoStyle,
-                                    color = colors.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                text = "Connect",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.onPrimary,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.primary)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            } else {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(colors.inkMuted.copy(alpha = radarAlpha)),
-                    )
-                    Text(
-                        text = "Looking for Hermes on Wi-Fi & Tailscale…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.inkMuted,
-                    )
-                }
-                Spacer(modifier = Modifier.height(18.dp))
-            }
 
             Button(
                 onClick = {

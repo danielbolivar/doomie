@@ -39,9 +39,7 @@ import dev.hermes.android.core.protocol.PendingDeviceRequestDto
 import dev.hermes.android.core.protocol.TranscribeBatchResponse
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
 import dev.hermes.android.data.ConnectProgressStep
-import dev.hermes.android.data.DiscoveredServer
 import dev.hermes.android.data.HermesRepository
-import dev.hermes.android.data.LanServerDiscovery
 import dev.hermes.android.data.PreferencesStore
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.security.InMemoryTokenVault
@@ -367,7 +365,6 @@ class StartupNavigationAndDemoRemovalTest {
                     settings = StoredSettings(serverUrl = "https://hermes.example:9120"),
                     connectionState = ConnectionState.Connected("https://hermes.example:9120", "1.0.2"),
                     connectionTestStatus = "Connected to Hermes 1.0.2",
-                    discoveredServers = emptyList(),
                     authProviders = emptyList(),
                     isConnectingFlow = false,
                     connectSteps = listOf(
@@ -377,8 +374,6 @@ class StartupNavigationAndDemoRemovalTest {
                     ),
                     connectorAvailable = false,
                     canNavigateBack = true,
-                    onStartDiscovery = {},
-                    onStopDiscovery = {},
                     onBack = {},
                     onOpenQrScanner = {},
                     onInspectServer = {},
@@ -512,10 +507,6 @@ class StartupNavigationAndDemoRemovalTest {
             updater = updater,
             ioDispatcher = Dispatchers.IO,
             nowMillis = System::currentTimeMillis,
-            lanDiscovery = object : LanServerDiscovery {
-                override fun start(onDiscovered: (DiscoveredServer) -> Unit) = Unit
-                override fun stop() = Unit
-            },
             mainDispatcher = Dispatchers.Unconfined,
         ).also { reposToClose += it }
     }

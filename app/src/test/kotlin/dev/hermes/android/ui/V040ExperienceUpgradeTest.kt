@@ -22,7 +22,6 @@ import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.VoiceNoteData
 import dev.hermes.android.data.ConnectProgressStep
-import dev.hermes.android.data.DiscoveredServer
 import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.ui.chat.ChatScreen
@@ -182,32 +181,18 @@ class V040ExperienceUpgradeTest {
     }
 
     @Test
-    fun `ConnectScreen auto-starts LAN discovery and displays 3-step onboarding and discovered server`() {
-        var discoveryStarted = false
-        val discovered = listOf(
-            DiscoveredServer(
-                name = "hermes-home",
-                host = "100.64.0.12",
-                port = 9120,
-                url = "https://100.64.0.12:9120",
-                kindLabel = "Tailscale",
-            ),
-        )
-
+    fun `ConnectScreen displays 3-step onboarding with QR and manual connect without mDNS scan`() {
         composeRule.setContent {
             MidnightMintTheme {
                 ConnectScreen(
                     settings = StoredSettings(),
                     connectionState = ConnectionState.Disconnected,
                     connectionTestStatus = null,
-                    discoveredServers = discovered,
                     authProviders = emptyList(),
                     isConnectingFlow = false,
                     connectSteps = emptyList(),
                     connectorAvailable = false,
                     canNavigateBack = false,
-                    onStartDiscovery = { discoveryStarted = true },
-                    onStopDiscovery = {},
                     onBack = {},
                     onOpenQrScanner = {},
                     onInspectServer = {},
@@ -222,11 +207,12 @@ class V040ExperienceUpgradeTest {
         }
 
         composeRule.waitForIdle()
-        assertTrue(discoveryStarted)
         composeRule.onNodeWithTag("onboarding_step_bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("discovered_server_card").assertIsDisplayed()
         composeRule.onNodeWithText("Welcome to Doomie").assertIsDisplayed()
         composeRule.onNodeWithText("Connect your Hermes server").assertIsDisplayed()
+        composeRule.onNodeWithTag("scan_qr_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("enter_address_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Looking for Hermes on Wi-Fi & Tailscale…").assertDoesNotExist()
     }
 
     @Test
@@ -469,15 +455,12 @@ class V040ExperienceUpgradeTest {
                         serverVersion = "1.2.0",
                     ),
                     connectionTestStatus = null,
-                    discoveredServers = emptyList(),
                     authProviders = emptyList(),
                     isConnectingFlow = false,
                     connectSteps = emptyList(),
                     connectorAvailable = false,
                     canNavigateBack = true,
                     agents = listOf(AgentProfile(id = "doomie", displayName = "Doomie")),
-                    onStartDiscovery = {},
-                    onStopDiscovery = {},
                     onBack = {},
                     onOpenQrScanner = {},
                     onInspectServer = {},
