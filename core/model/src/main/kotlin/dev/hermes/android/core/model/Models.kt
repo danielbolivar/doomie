@@ -400,6 +400,7 @@ data class ChatMessage(
     val senderId: String = "",
     val seq: Long = 0L,
     val voiceNote: VoiceNoteData? = null,
+    val isPendingSend: Boolean = false,
 )
 
 @Serializable

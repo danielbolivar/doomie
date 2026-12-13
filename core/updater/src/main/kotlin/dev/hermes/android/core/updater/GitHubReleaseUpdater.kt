@@ -49,6 +49,9 @@ class GitHubReleaseUpdater(
             return UpdateCheckResult.NotModified(etag ?: previousEtag)
         }
         if (response.status != HttpStatusCode.OK) {
+            // Fall back to rate-limit-free GitHub Releases web endpoints (handles 403/429 on shared mobile/VPN IPs)
+            val fallback = checkLatestReleaseViaWebFallback(currentVersionName)
+            if (fallback != null) return fallback
             return UpdateCheckResult.Failed("GitHub API returned ${response.status.value}")
         }
 
@@ -150,6 +153,61 @@ class GitHubReleaseUpdater(
 
         targetFile to actualSha
     }
+
+    /**
+     * Fallback update check using GitHub's public web redirect & SHA256SUMS.txt
+     * (avoids unauthenticated api.github.com 60 req/hr rate limits on shared VPN/mobile IPs).
+     */
+    private suspend fun checkLatestReleaseViaWebFallback(
+        currentVersionName: String,
+    ): UpdateCheckResult? = runCatching {
+        val latestUrl = "https://github.com/$owner/$repo/releases/latest"
+        val latestResp = client.get(latestUrl) {
+            header(HttpHeaders.UserAgent, "doomie-android/$currentVersionName")
+        }
+        if (latestResp.status != HttpStatusCode.OK) return@runCatching null
+        val finalUrl = latestResp.call.request.url.toString()
+        val tag = finalUrl.substringAfter("/releases/tag/", "")
+            .substringBefore("?")
+            .substringBefore("#")
+            .trim()
+        if (tag.isBlank()) return@runCatching null
+
+        val remoteVer = SemVer.parse(tag) ?: return@runCatching null
+        val localVer = SemVer.parse(currentVersionName) ?: return@runCatching null
+        if (remoteVer <= localVer) {
+            return@runCatching UpdateCheckResult.UpToDate(etag = null)
+        }
+
+        val sumsUrl = "https://github.com/$owner/$repo/releases/download/$tag/SHA256SUMS.txt"
+        val sumsResp = client.get(sumsUrl) {
+            header(HttpHeaders.UserAgent, "doomie-android/$currentVersionName")
+        }
+        if (sumsResp.status != HttpStatusCode.OK) return@runCatching null
+        val sumsMap = Sha256Verifier.parseSha256Sums(sumsResp.bodyAsText())
+        val apkEntry = sumsMap.entries.firstOrNull { (name, _) ->
+            name.endsWith(".apk", ignoreCase = true)
+        } ?: return@runCatching null
+
+        val apkName = apkEntry.key
+        val expectedSha = apkEntry.value
+        val apkDownloadUrl = "https://github.com/$owner/$repo/releases/download/$tag/$apkName"
+
+        UpdateCheckResult.UpdateAvailable(
+            ReleaseInfo(
+                versionTag = tag,
+                title = tag,
+                changelogNotes = listOf("Latest Doomie release ($tag) from GitHub Releases."),
+                apkAssetName = apkName,
+                apkDownloadUrl = apkDownloadUrl,
+                apkSizeBytes = 0L,
+                checksumsUrl = sumsUrl,
+                expectedSha256FromApi = expectedSha,
+                releaseHtmlUrl = "https://github.com/$owner/$repo/releases/tag/$tag",
+                etag = null,
+            ),
+        )
+    }.getOrNull()
 
     fun close() {
         client.close()

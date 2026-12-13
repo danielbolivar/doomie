@@ -445,7 +445,16 @@ class HermesRepository(
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
+    private data class QueuedOutgoingMessage(
+        val sessionKey: String,
+        val messageId: String,
+        val text: String,
+        val mentions: List<String>,
+        val voiceTurn: Boolean,
+    )
+
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
+    private val offlineOutbox = java.util.concurrent.CopyOnWriteArrayList<QueuedOutgoingMessage>()
     private val chatScrollPositionsMap = ConcurrentHashMap<String, Pair<Int, Int>>()
     private val lastBackgroundServiceTarget = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String?>?>(null)
     private val pendingPushPairAfterUnifiedPush = AtomicBoolean(false)
@@ -503,6 +512,11 @@ class HermesRepository(
             this@HermesRepository.gateway.connectionState.collect { conn ->
                 _state.update { it.copy(connectionState = conn) }
                 syncBackgroundServiceState()
+                if (conn is ConnectionState.Connected && offlineOutbox.isNotEmpty()) {
+                    scope.launch(ioDispatcher) {
+                        flushOfflineOutbox()
+                    }
+                }
             }
         }
         scope.launch {
@@ -1710,6 +1724,10 @@ class HermesRepository(
         val eventId = "u-${nowMillis()}-${UUID.randomUUID().toString().take(6)}"
         val isGroup = session.kind == HomeItemKind.GROUP && session.groupId != null
         val nextSeq = session.lastSeq + 1L
+        val isCurrentlyOffline = _state.value.connectionState !is ConnectionState.Connected &&
+            _state.value.settings.serverUrl.isNotBlank() &&
+            attachmentsToSend.isEmpty()
+
         val userMsg = ChatMessage(
             id = eventId,
             author = MessageAuthor.USER,
@@ -1717,13 +1735,14 @@ class HermesRepository(
             timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
             attachments = attachmentsToSend,
             seq = nextSeq,
+            isPendingSend = isCurrentlyOffline,
         )
 
         val updated = session.copy(
             messages = session.messages + userMsg,
             stagedAttachments = emptyList(),
-            isStreaming = true,
-            activeMood = BuddyMood.THINKING,
+            isStreaming = !isCurrentlyOffline,
+            activeMood = if (isCurrentlyOffline) session.activeMood else BuddyMood.THINKING,
             lastSeq = if (isGroup) nextSeq else session.lastSeq,
         )
         val hadDraft = sessionKey in _state.value.settings.sessionDrafts
@@ -1745,6 +1764,20 @@ class HermesRepository(
             if (hadDraft) {
                 runCatching { prefs.saveSessionDraft(sessionKey, "") }
             }
+        }
+
+        if (isCurrentlyOffline) {
+            offlineOutbox.add(
+                QueuedOutgoingMessage(
+                    sessionKey = sessionKey,
+                    messageId = eventId,
+                    text = clean,
+                    mentions = mentions,
+                    voiceTurn = voiceTurn,
+                ),
+            )
+            ensureBackgroundConnected()
+            return
         }
 
         scope.launch(ioDispatcher) {
@@ -1849,12 +1882,99 @@ class HermesRepository(
                         }
                     }
                 }
-                appendAgentMessage(sessionKey, "Connection error: ${err.message ?: "send failed"}")
+                if (remaining.isEmpty() && attachmentsToSend.isEmpty()) {
+                    // Offline-first resilience: queue the message for automatic retry once reconnected
+                    offlineOutbox.add(
+                        QueuedOutgoingMessage(
+                            sessionKey = sessionKey,
+                            messageId = eventId,
+                            text = clean,
+                            mentions = mentions,
+                            voiceTurn = voiceTurn,
+                        ),
+                    )
+                    _state.update { st ->
+                        val cur = st.sessions[sessionKey] ?: return@update st
+                        val nextMsgs = cur.messages.map { m ->
+                            if (m.id == eventId) m.copy(isPendingSend = true) else m
+                        }
+                        st.copy(
+                            sessions = st.sessions + (
+                                sessionKey to cur.copy(
+                                    messages = nextMsgs,
+                                    isStreaming = false,
+                                    activeMood = BuddyMood.IDLE,
+                                )
+                            ),
+                        )
+                    }
+                    ensureBackgroundConnected()
+                } else {
+                    appendAgentMessage(sessionKey, "Connection error: ${err.message ?: "send failed"}")
+                }
             } finally {
                 val currentSession = _state.value.sessions[sessionKey]
                 if (currentSession == null || currentSession.id != session.id) {
                     attachmentsToSend.forEach { stagedAttachmentBytes.remove(it.id) }
                 }
+            }
+        }
+    }
+
+    private suspend fun flushOfflineOutbox() {
+        val pending = offlineOutbox.toList()
+        if (pending.isEmpty()) return
+        for (queued in pending) {
+            if (_state.value.connectionState !is ConnectionState.Connected) break
+            val session = _state.value.sessions[queued.sessionKey]
+            if (session == null) {
+                offlineOutbox.remove(queued)
+                continue
+            }
+            val result = runCatching {
+                val activeSession = if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
+                    session
+                } else {
+                    ensureSubscribedSession(queued.sessionKey, session)
+                }
+                val targetGroupId = activeSession.groupId
+                if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
+                    gateway.sendGroupMessage(
+                        roomId = targetGroupId,
+                        text = queued.text,
+                        mentions = queued.mentions,
+                        eventId = queued.messageId,
+                    )
+                } else {
+                    gateway.submitPrompt(
+                        sessionId = activeSession.id,
+                        profile = activeSession.agentProfileId,
+                        text = queued.text,
+                        voiceTurn = queued.voiceTurn,
+                        submissionId = queued.messageId,
+                    )
+                }
+            }
+            if (result.isSuccess) {
+                offlineOutbox.remove(queued)
+                _state.update { st ->
+                    val cur = st.sessions[queued.sessionKey] ?: return@update st
+                    val nextMsgs = cur.messages.map { m ->
+                        if (m.id == queued.messageId) m.copy(isPendingSend = false) else m
+                    }
+                    st.copy(
+                        sessions = st.sessions + (
+                            queued.sessionKey to cur.copy(
+                                messages = nextMsgs,
+                                isStreaming = true,
+                                activeMood = BuddyMood.THINKING,
+                            )
+                        ),
+                    )
+                }
+            } else {
+                // Connection dropped again; keep remaining items in outbox for next reconnect
+                break
             }
         }
     }
@@ -3299,7 +3419,7 @@ class HermesRepository(
         _state.update { it.copy(updateStatusMessage = "Checking GitHub Releases...") }
         val result = updater.checkLatestRelease(
             currentVersionName = BuildConfig.VERSION_NAME,
-            previousEtag = currentSettings.lastReleaseEtag,
+            previousEtag = if (force) null else currentSettings.lastReleaseEtag,
         )
         prefs.saveLastUpdateCheckAt(now)
 

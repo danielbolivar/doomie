@@ -41,18 +41,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,8 +80,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -135,12 +142,16 @@ fun ConnectScreen(
     onTogglePrivateNotifications: (Boolean) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit = {},
     onSetNotificationScope: (NotificationScope) -> Unit = {},
+    onDisconnect: () -> Unit = {},
     onSeeChats: () -> Unit,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
 
     var showManualSheet by remember { mutableStateOf(false) }
+    var showSwitchServerFlow by remember { mutableStateOf(false) }
     var manualUrl by remember(settings.serverUrl) {
         mutableStateOf(settings.serverUrl)
     }
@@ -152,10 +163,18 @@ fun ConnectScreen(
     var passwordInput by remember { mutableStateOf("") }
 
     var showConnectingSheet by remember { mutableStateOf(false) }
+    val isConnectedManageMode = settings.serverUrl.isNotBlank() &&
+        canNavigateBack &&
+        !showSwitchServerFlow &&
+        !showConnectingSheet
 
-    // Auto-discover Hermes servers on Wi-Fi & Tailscale as soon as Onboarding opens
-    LaunchedEffect(Unit) {
-        onStartDiscovery()
+    // Auto-discover Hermes servers on Wi-Fi & Tailscale when pairing or switching servers
+    LaunchedEffect(isConnectedManageMode) {
+        if (!isConnectedManageMode) {
+            onStartDiscovery()
+        } else {
+            onStopDiscovery()
+        }
     }
     DisposableEffect(Unit) {
         onDispose { onStopDiscovery() }
@@ -251,7 +270,11 @@ fun ConnectScreen(
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
-                            onBack()
+                            if (showSwitchServerFlow && connectionState is ConnectionState.Connected) {
+                                showSwitchServerFlow = false
+                            } else {
+                                onBack()
+                            }
                         },
                         modifier = Modifier.size(MintTouch.icon),
                     ) {
@@ -261,12 +284,196 @@ fun ConnectScreen(
                             tint = colors.ink,
                         )
                     }
+                    if (isConnectedManageMode) {
+                        Text(
+                            text = "Server",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.ink,
+                        )
+                    }
                 } else {
                     Spacer(modifier = Modifier.size(12.dp))
                 }
             }
         },
     ) { innerPadding ->
+        if (isConnectedManageMode) {
+            val activeUrl = (connectionState as? ConnectionState.Connected)?.serverUrl
+                ?.takeIf { it.isNotBlank() }
+                ?: settings.serverUrl
+            val isOnline = connectionState is ConnectionState.Connected
+            val connectedAccent = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+            val statusDotColor = when (connectionState) {
+                is ConnectionState.Connected -> connectedAccent
+                ConnectionState.Connecting -> colors.inkSecondary
+                is ConnectionState.Error -> colors.amber
+                ConnectionState.Disconnected -> colors.inkMuted
+            }
+            val statusLabel = when (connectionState) {
+                is ConnectionState.Connected -> "Connected"
+                ConnectionState.Connecting -> "Connecting…"
+                is ConnectionState.Error -> "Can't reach server"
+                ConnectionState.Disconnected -> "Offline"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 12.dp, bottom = 28.dp)
+                    .testTag("connected_server_manage_view"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                MidnightMintBuddy(
+                    mood = if (isOnline) BuddyMood.HAPPY else BuddyMood.IDLE,
+                    size = 86.dp,
+                    showDisc = false,
+                    contentDescription = "Hermes server status",
+                )
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor),
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                MintHaptics.confirm(view)
+                                clipboardManager.setText(AnnotatedString(activeUrl))
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = activeUrl,
+                            style = HermesMonoStyle.copy(fontSize = 12.5.sp),
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy server URL",
+                            tint = colors.inkMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+
+                    val metaParts = buildList {
+                        (connectionState as? ConnectionState.Connected)?.serverVersion
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { add("Hermes $it") }
+                        if (agents.isNotEmpty()) add("${agents.size} agents synced")
+                    }
+                    if (metaParts.isNotEmpty()) {
+                        Text(
+                            text = metaParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    }
+
+                    if (!connectionTestStatus.isNullOrBlank()) {
+                        Text(
+                            text = connectionTestStatus,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = connectedAccent,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+
+                // Clean flat server actions card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(MintShapes.md))
+                        .background(colors.surface),
+                ) {
+                    ConnectedServerActionRow(
+                        icon = Icons.Rounded.Refresh,
+                        title = "Test connection",
+                        subtitle = "Verify gateway health & latency",
+                        tint = colors.ink,
+                        testTag = "manage_test_connection_row",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onInspectServer(activeUrl)
+                        },
+                    )
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = colors.hairline,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    ConnectedServerActionRow(
+                        icon = Icons.Rounded.SwapHoriz,
+                        title = "Switch server",
+                        subtitle = "Discover on Wi-Fi / Tailscale or enter address",
+                        tint = colors.ink,
+                        testTag = "manage_switch_server_row",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            showSwitchServerFlow = true
+                        },
+                    )
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = colors.hairline,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    ConnectedServerActionRow(
+                        icon = Icons.Rounded.QrCodeScanner,
+                        title = "Scan new QR code",
+                        subtitle = "Re-pair with Hermes Desktop or CLI",
+                        tint = colors.ink,
+                        testTag = "manage_scan_qr_row",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onOpenQrScanner()
+                        },
+                    )
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = colors.hairline,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    ConnectedServerActionRow(
+                        icon = Icons.Rounded.LinkOff,
+                        title = "Disconnect",
+                        subtitle = "Sign out and unlink this server",
+                        tint = Color(0xFFE56B6F),
+                        testTag = "manage_disconnect_row",
+                        onClick = {
+                            MintHaptics.reject(view)
+                            onDisconnect()
+                        },
+                    )
+                }
+            }
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -567,6 +774,7 @@ fun ConnectScreen(
                     )
                 }
             }
+        }
         }
     }
 
@@ -1193,5 +1401,56 @@ private fun AuthMethodButton(
                 color = colors.ink,
             )
         }
+    }
+}
+
+@Composable
+private fun ConnectedServerActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tactilePress(interaction, 0.98f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = tint,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkMuted,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.inkMuted,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }

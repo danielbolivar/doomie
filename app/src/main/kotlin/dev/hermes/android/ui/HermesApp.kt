@@ -3,6 +3,8 @@ package dev.hermes.android.ui
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -79,6 +82,8 @@ import dev.hermes.android.ui.project.ProjectScreen
 import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.theme.LocalReducedMotion
+import dev.hermes.android.ui.theme.LocalAnimatedVisibilityScope
+import dev.hermes.android.ui.theme.LocalSharedTransitionScope
 import dev.hermes.android.ui.theme.MidnightMintTheme
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintMotion
@@ -97,6 +102,7 @@ sealed interface ScreenRoute {
     data object QrScanner : ScreenRoute
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun HermesApp(
     repository: HermesRepository,
@@ -262,6 +268,7 @@ fun HermesApp(
                 .fillMaxSize()
                 .background(colors.bg),
         ) {
+            SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = currentRoute,
                 modifier = Modifier
@@ -299,6 +306,10 @@ fun HermesApp(
                 },
                 label = "hermesRouteTransition",
             ) { route ->
+                CompositionLocalProvider(
+                    LocalSharedTransitionScope provides this@SharedTransitionLayout,
+                    LocalAnimatedVisibilityScope provides this@AnimatedContent,
+                ) {
                 when (route) {
                     ScreenRoute.Connect -> {
                         ConnectScreen(
@@ -330,6 +341,11 @@ fun HermesApp(
                             },
                             onSetThemeMode = repository::setThemeMode,
                             onSetNotificationScope = repository::setNotificationScope,
+                            onDisconnect = {
+                                repository.disconnectServer()
+                                backStack.clear()
+                                backStack.add(ScreenRoute.Connect)
+                            },
                             onSeeChats = {
                                 repository.clearConnectProgress()
                                 backStack.clear()
@@ -564,6 +580,8 @@ fun HermesApp(
                         )
                     }
                 }
+                }
+            }
             }
 
             // Floating In-App Incoming Alert Banner (when another agent replies while viewing a chat)

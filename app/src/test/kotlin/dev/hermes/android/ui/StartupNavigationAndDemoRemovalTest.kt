@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import dev.hermes.android.DeepLinkTarget
 import dev.hermes.android.TestFixtures
@@ -260,17 +261,17 @@ class StartupNavigationAndDemoRemovalTest {
 
         composeRule.onNodeWithTag("settings_manage_connection_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Connect your Hermes server").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("connected_server_manage_view").fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.onNodeWithTag("scan_qr_button").performClick()
+        composeRule.onNodeWithTag("manage_scan_qr_row").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("qr_scanner_screen").fetchSemanticsNodes().isNotEmpty()
         }
 
         pressBack()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Connect your Hermes server").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("connected_server_manage_view").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("qr_scanner_screen").assertDoesNotExist()
 
@@ -392,7 +393,7 @@ class StartupNavigationAndDemoRemovalTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Connect your Hermes server").assertExists()
+        composeRule.onNodeWithTag("connected_server_manage_view").assertExists()
         composeRule.onNodeWithTag("see_my_chats_button").assertDoesNotExist()
     }
 

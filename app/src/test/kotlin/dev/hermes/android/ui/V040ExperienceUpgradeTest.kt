@@ -456,4 +456,91 @@ class V040ExperienceUpgradeTest {
         assertEquals("vn-200", merged[1].id)
         assertTrue(merged[1].voiceNote?.isTranscribing == true)
     }
+
+    @Test
+    fun `ConnectScreen shows Connected Server Management when already connected and only shows pairing on Switch server`() {
+        var disconnectCalled = false
+        composeRule.setContent {
+            MidnightMintTheme {
+                ConnectScreen(
+                    settings = StoredSettings(serverUrl = "https://hermes.example.ts.net:9120"),
+                    connectionState = ConnectionState.Connected(
+                        serverUrl = "https://hermes.example.ts.net:9120",
+                        serverVersion = "1.2.0",
+                    ),
+                    connectionTestStatus = null,
+                    discoveredServers = emptyList(),
+                    authProviders = emptyList(),
+                    isConnectingFlow = false,
+                    connectSteps = emptyList(),
+                    connectorAvailable = false,
+                    canNavigateBack = true,
+                    agents = listOf(AgentProfile(id = "doomie", displayName = "Doomie")),
+                    onStartDiscovery = {},
+                    onStopDiscovery = {},
+                    onBack = {},
+                    onOpenQrScanner = {},
+                    onInspectServer = {},
+                    onConnectWithToken = { _, _ -> },
+                    onConnectWithPassword = { _, _, _ -> },
+                    onStartPkceSignIn = { _, _ -> },
+                    onCancelConnect = {},
+                    onTogglePrivateNotifications = {},
+                    onDisconnect = { disconnectCalled = true },
+                    onSeeChats = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("connected_server_manage_view").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_step_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("manage_switch_server_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("onboarding_step_bar").assertIsDisplayed()
+        assertFalse(disconnectCalled)
+    }
+
+    @Test
+    fun `HomeScreen long-press opens Option 2 spotlight flat popover with Mark as read and Pin`() {
+        var pinnedKey: String? = null
+        var readKey: String? = null
+        val items = listOf(
+            HomeListItem(
+                key = "agent:doomie",
+                kind = HomeItemKind.AGENT,
+                targetId = "doomie",
+                title = "Doomie",
+                preview = "Daily brief ready",
+                timestampLabel = "09:12",
+                unreadCount = 2,
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                HomeScreen(
+                    items = items,
+                    agents = emptyList(),
+                    availableUpdate = null,
+                    onOpenItem = {},
+                    onTogglePin = { pinnedKey = it },
+                    onMarkAsRead = { readKey = it },
+                    onOpenSettings = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("home_row_agent:doomie").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_context_popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_popover_mark_read").assertIsDisplayed().performClick()
+        assertEquals("agent:doomie", readKey)
+
+        composeRule.onNodeWithTag("home_row_agent:doomie").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_popover_pin").assertIsDisplayed().performClick()
+        assertEquals("agent:doomie", pinnedKey)
+    }
 }
