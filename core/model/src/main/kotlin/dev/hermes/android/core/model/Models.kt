@@ -70,6 +70,7 @@ enum class HomeFilter {
     AGENTS,
     GROUPS,
     PROJECTS,
+    ROUTINES,
 }
 
 @Serializable
@@ -291,7 +292,146 @@ data class HermesProject(
     val isNoProject: Boolean = false,
     val totalTokens: Long = 0L,
     val totalCostUsd: Double = 0.0,
+    val boardSlug: String? = null,
 )
+
+@Serializable
+enum class RoutineStatus {
+    ACTIVE,
+    RUNNING,
+    WARNING,
+    ERROR,
+    PAUSED,
+    ;
+
+    companion object {
+        fun fromWire(
+            status: String?,
+            enabled: Boolean = true,
+            isRunning: Boolean = false,
+            hasError: Boolean = false,
+        ): RoutineStatus {
+            if (!enabled) return PAUSED
+            if (isRunning) return RUNNING
+            val norm = status?.trim()?.lowercase().orEmpty()
+            return when {
+                norm in setOf("running", "in_progress", "executing", "active_run") -> RUNNING
+                norm in setOf("paused", "disabled", "stopped") -> PAUSED
+                norm in setOf("error", "failed", "failure", "crashed") -> ERROR
+                norm in setOf("warn", "warning", "degraded", "partial") -> WARNING
+                hasError -> WARNING
+                else -> ACTIVE
+            }
+        }
+    }
+}
+
+@Serializable
+data class RoutineRunRecord(
+    val id: String,
+    val startedAtLabel: String,
+    val durationLabel: String = "",
+    val status: RoutineStatus = RoutineStatus.ACTIVE,
+    val summary: String = "",
+    val sessionId: String? = null,
+)
+
+@Serializable
+data class HermesRoutine(
+    val id: String,
+    val name: String,
+    val schedule: String = "",
+    val scheduleDisplay: String = "",
+    val prompt: String = "",
+    val agentProfileId: String = "default",
+    val deliver: String = "",
+    val isScriptOnly: Boolean = false,
+    val enabled: Boolean = true,
+    val status: RoutineStatus = RoutineStatus.ACTIVE,
+    val nextRunLabel: String = "",
+    val lastRunLabel: String = "",
+    val lastSummary: String = "",
+    val lastSessionId: String? = null,
+    val projectId: String? = null,
+    val recentRuns: List<RoutineRunRecord> = emptyList(),
+)
+
+@Serializable
+enum class KanbanStage(
+    val wireValue: String,
+    val label: String,
+) {
+    RUNNING("running", "Running"),
+    BLOCKED("blocked", "Blocked"),
+    READY("ready", "Ready"),
+    TODO("todo", "Todo"),
+    REVIEW("review", "Review"),
+    TRIAGE("triage", "Triage"),
+    DONE("done", "Done"),
+    ;
+
+    companion object {
+        val coreOrder: List<KanbanStage> = listOf(RUNNING, BLOCKED, READY, TODO, DONE)
+
+        fun visibleStagesFor(tasks: List<KanbanTask>): List<KanbanStage> {
+            val present = tasks.map { it.stage }.toSet()
+            return buildList {
+                add(RUNNING)
+                add(BLOCKED)
+                add(READY)
+                add(TODO)
+                if (REVIEW in present) add(REVIEW)
+                if (TRIAGE in present) add(TRIAGE)
+                add(DONE)
+            }
+        }
+
+        fun fromWire(raw: String?): KanbanStage =
+            when (raw?.trim()?.lowercase()) {
+                "running", "in_progress", "in-progress", "active", "working", "executing" -> RUNNING
+                "blocked", "stuck", "needs_input", "waiting" -> BLOCKED
+                "ready", "queued", "scheduled" -> READY
+                "review", "in_review", "in-review", "pr" -> REVIEW
+                "triage", "inbox", "new" -> TRIAGE
+                "done", "completed", "complete", "closed", "archived" -> DONE
+                else -> TODO
+            }
+    }
+}
+
+@Serializable
+data class KanbanTask(
+    val id: String,
+    val boardSlug: String = "",
+    val title: String,
+    val description: String = "",
+    val stage: KanbanStage = KanbanStage.TODO,
+    val agentProfileId: String = "default",
+    val branch: String = "",
+    val priority: String = "",
+    val statusNote: String = "",
+    val sessionId: String? = null,
+    val updatedAtLabel: String = "",
+)
+
+@Serializable
+data class KanbanBoardSummary(
+    val slug: String,
+    val name: String = slug,
+    val taskCount: Int = 0,
+)
+
+@Serializable
+data class ProjectKanbanState(
+    val boardSlug: String = "",
+    val tasks: List<KanbanTask> = emptyList(),
+    val isLoading: Boolean = false,
+    val isAvailable: Boolean = true,
+    val errorMessage: String? = null,
+) {
+    val runningCount: Int get() = tasks.count { it.stage == KanbanStage.RUNNING }
+    val blockedCount: Int get() = tasks.count { it.stage == KanbanStage.BLOCKED }
+}
 
 @Serializable
 data class ProjectSessionSummary(
@@ -532,6 +672,7 @@ fun sortHomeItems(
                 HomeFilter.AGENTS -> item.kind == HomeItemKind.AGENT
                 HomeFilter.GROUPS -> item.kind == HomeItemKind.GROUP
                 HomeFilter.PROJECTS -> item.kind == HomeItemKind.PROJECT
+                HomeFilter.ROUTINES -> false
             }
         }
         .filter { item ->

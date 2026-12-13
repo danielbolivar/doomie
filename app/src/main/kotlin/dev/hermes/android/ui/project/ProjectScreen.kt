@@ -1,10 +1,18 @@
 package dev.hermes.android.ui.project
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
@@ -49,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +74,9 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.HermesProject
+import dev.hermes.android.core.model.KanbanStage
+import dev.hermes.android.core.model.KanbanTask
+import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.ProjectBuddyBadge
@@ -74,26 +87,44 @@ import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.tactilePress
 
+private enum class ProjectSection {
+    CHATS,
+    BOARD,
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectScreen(
     project: HermesProject,
     sessions: List<ProjectSessionSummary>,
     agents: List<AgentProfile>,
+    kanbanState: ProjectKanbanState = ProjectKanbanState(),
     onBack: () -> Unit,
     onOpenSession: (ProjectSessionSummary) -> Unit,
+    onRefreshKanban: () -> Unit = {},
+    onOpenTask: (KanbanTask) -> Unit = {},
+    onCreateTask: (title: String, description: String, stage: KanbanStage, assignee: String, branch: String, priority: String) -> Unit = { _, _, _, _, _, _ -> },
+    onDispatchKanban: () -> Unit = {},
     onUpdateProject: (name: String?, description: String?) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
     var showEditSheet by remember { mutableStateOf(false) }
+    var showCreateTaskScreen by remember { mutableStateOf(false) }
+    var activeSection by rememberSaveable(project.id) { mutableStateOf(ProjectSection.CHATS) }
+    val subtitleText = if (kanbanState.tasks.isNotEmpty()) {
+        "${sessions.size} chats · ${kanbanState.tasks.size} tasks"
+    } else {
+        "${sessions.size} chats · Project"
+    }
 
+    Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
     Scaffold(
         containerColor = colors.bg,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.bg)
@@ -101,7 +132,11 @@ fun ProjectScreen(
                         WindowInsets.statusBars.union(
                             WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                         ),
-                    )
+                    ),
+            ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .testTag("top_app_bar")
                     .defaultMinSize(minHeight = 56.dp)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -134,12 +169,31 @@ fun ProjectScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${sessions.size} chats · Project",
+                        text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+
+                if (activeSection == ProjectSection.BOARD) {
+                    IconButton(
+                        onClick = {
+                            MintHaptics.tap(view)
+                            showCreateTaskScreen = true
+                        },
+                        modifier = Modifier
+                            .size(MintTouch.icon)
+                            .testTag("project_add_task_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New task",
+                            tint = colors.ink,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
 
                 IconButton(
@@ -174,8 +228,89 @@ fun ProjectScreen(
                     )
                 }
             }
+
+            // Flat borderless Tinta segmented switcher: Chats | Board
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 2.dp, bottom = 8.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                listOf(
+                    Triple(ProjectSection.CHATS, "Chats", sessions.size),
+                    Triple(ProjectSection.BOARD, "Board", kanbanState.tasks.size),
+                ).forEach { (section, label, count) ->
+                    val selected = activeSection == section
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
+                        animationSpec = tween(160),
+                        label = "proj-seg-bg",
+                    )
+                    val pillFg by animateColorAsState(
+                        targetValue = if (selected) colors.ink else colors.inkSecondary,
+                        animationSpec = tween(160),
+                        label = "proj-seg-fg",
+                    )
+                    val interaction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .tactilePress(interaction, 0.96f)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                            ) {
+                                if (activeSection != section) {
+                                    MintHaptics.tap(view)
+                                    activeSection = section
+                                    if (section == ProjectSection.BOARD) {
+                                        onRefreshKanban()
+                                    }
+                                }
+                            }
+                            .testTag("project_tab_${section.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = pillFg,
+                        )
+                        if (count > 0) {
+                            Text(
+                                text = count.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = pillFg.copy(alpha = 0.65f),
+                            )
+                        }
+                    }
+                }
+            }
+            }
         },
     ) { innerPadding ->
+        if (activeSection == ProjectSection.BOARD) {
+            ProjectKanbanBoard(
+                kanbanState = kanbanState,
+                agents = agents,
+                projectAccentHex = project.accentHex,
+                onRefresh = onRefreshKanban,
+                onOpenTask = onOpenTask,
+                onDispatchBoard = onDispatchKanban,
+                modifier = Modifier.padding(innerPadding),
+            )
+            return@Scaffold
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -394,5 +529,24 @@ fun ProjectScreen(
                 }
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = showCreateTaskScreen,
+        enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
+        exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
+    ) {
+        CreateKanbanTaskScreen(
+            projectLabel = project.label,
+            agents = agents,
+            defaultAgentId = project.agentProfileId,
+            defaultBranch = project.branch,
+            onCancel = { showCreateTaskScreen = false },
+            onConfirm = { title, desc, stage, assignee, branch, priority ->
+                onCreateTask(title, desc, stage, assignee, branch, priority)
+                showCreateTaskScreen = false
+            },
+        )
+    }
     }
 }

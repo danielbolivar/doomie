@@ -97,3 +97,33 @@ interface WatermarkDao {
     @Query("DELETE FROM sync_watermarks")
     suspend fun clearAll()
 }
+
+@Dao
+interface RoutineDao {
+    @Query("SELECT * FROM cached_routines ORDER BY sortOrder ASC")
+    suspend fun getAll(): List<CachedRoutineEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<CachedRoutineEntity>)
+
+    @Query("DELETE FROM cached_routines")
+    suspend fun clearAll()
+}
+
+@Dao
+interface KanbanTaskDao {
+    @Query("SELECT * FROM cached_kanban_tasks ORDER BY sortOrder ASC")
+    suspend fun getAll(): List<CachedKanbanTaskEntity>
+
+    @Query("SELECT * FROM cached_kanban_tasks WHERE projectId = :projectId ORDER BY sortOrder ASC")
+    suspend fun getForProject(projectId: String): List<CachedKanbanTaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<CachedKanbanTaskEntity>)
+
+    @Query("DELETE FROM cached_kanban_tasks WHERE projectId = :projectId")
+    suspend fun deleteForProject(projectId: String)
+
+    @Query("DELETE FROM cached_kanban_tasks")
+    suspend fun clearAll()
+}

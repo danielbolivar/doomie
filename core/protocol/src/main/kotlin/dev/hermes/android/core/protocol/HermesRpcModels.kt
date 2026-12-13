@@ -675,6 +675,8 @@ data class ProjectTreeNodeDto(
     val totalTokens: Long = 0L,
     @JsonNames("total_cost_usd", "totalCostUsd")
     val totalCostUsd: Double = 0.0,
+    @JsonNames("board_slug", "boardSlug")
+    val boardSlug: String? = null,
 ) {
     fun toDomain(index: Int): HermesProject {
         val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A)
@@ -697,6 +699,7 @@ data class ProjectTreeNodeDto(
             isNoProject = isNoProject || id == "__no_project__",
             totalTokens = totalTokens,
             totalCostUsd = totalCostUsd,
+            boardSlug = boardSlug?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 }

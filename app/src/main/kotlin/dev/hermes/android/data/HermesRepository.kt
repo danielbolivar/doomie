@@ -31,14 +31,21 @@ import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.GroupMemberStatus
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
+import dev.hermes.android.core.model.HermesRoutine
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
+import dev.hermes.android.core.model.KanbanBoardSummary
+import dev.hermes.android.core.model.KanbanStage
+import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.PinnedEntry
+import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.core.model.RiskLevel
+import dev.hermes.android.core.model.RoutineRunRecord
+import dev.hermes.android.core.model.RoutineStatus
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.model.VoiceNoteData
@@ -46,6 +53,7 @@ import dev.hermes.android.core.protocol.AuthProviderDto
 import dev.hermes.android.core.protocol.HermesGatewayClient
 import dev.hermes.android.core.protocol.HermesGatewayEvent
 import dev.hermes.android.core.protocol.HermesHttpClient
+import dev.hermes.android.core.protocol.HermesRoutinesKanbanParser
 import dev.hermes.android.core.protocol.ResumedMessageDto
 import dev.hermes.android.core.protocol.TokenProvider
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
@@ -241,6 +249,10 @@ data class AppUiState(
     val groups: List<GroupRoom> = emptyList(),
     val projects: List<HermesProject> = emptyList(),
     val projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
+    val routines: List<HermesRoutine> = emptyList(),
+    val isLoadingRoutines: Boolean = false,
+    val projectKanban: Map<String, ProjectKanbanState> = emptyMap(),
+    val kanbanBoards: List<KanbanBoardSummary> = emptyList(),
     val sessions: Map<String, ChatSession> = emptyMap(),
     val voiceState: VoiceEngineState = VoiceEngineState(),
     val parakeetModelState: ParakeetModelState = ParakeetModelState.NotDownloaded,
@@ -356,11 +368,26 @@ data class AppUiState(
         val projectItems = projects.map { p ->
             val key = PinnedEntry.keyFor(HomeItemKind.PROJECT, p.id)
             val projAgent = agents.firstOrNull { it.id == p.agentProfileId }
-            val preview = if (p.sessionCount > 0) {
-                val suffix = p.lastPreview.takeIf { it.isNotBlank() } ?: "Workspace"
-                "${p.sessionCount} chats · $suffix"
-            } else {
-                p.lastPreview
+            val kanban = projectKanban[p.id]
+            val running = kanban?.runningCount ?: 0
+            val blocked = kanban?.blockedCount ?: 0
+            val preview = buildString {
+                if (p.sessionCount > 0) {
+                    append("${p.sessionCount} chats")
+                }
+                if (running > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("$running running")
+                }
+                if (blocked > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("$blocked blocked")
+                }
+                if (isEmpty()) {
+                    append(p.lastPreview.ifBlank { "Workspace" })
+                } else if (running == 0 && blocked == 0 && p.lastPreview.isNotBlank()) {
+                    append(" · ${p.lastPreview}")
+                }
             }
             HomeListItem(
                 key = key,
@@ -558,12 +585,18 @@ class HermesRepository(
                     val savedShape = currentSettings.agentBuddyShapes[agent.id]
                     if (savedShape != null) agent.copy(buddyShape = savedShape) else agent
                 }
+                val hydratedKanban = snapshot?.projectKanbanTasks.orEmpty().mapValues { (projId, tasks) ->
+                    val slug = snapshot?.projects?.firstOrNull { it.id == projId }?.boardSlug.orEmpty()
+                    ProjectKanbanState(boardSlug = slug, tasks = tasks)
+                }
                 st.copy(
                     isHydrated = true,
                     settings = currentSettings.copy(pinnedKeys = mergedPins),
                     agents = if (st.agents.isNotEmpty()) st.agents else hydratedAgents,
                     groups = if (st.groups.isNotEmpty()) st.groups else snapshot?.groups.orEmpty(),
                     projects = if (st.projects.isNotEmpty()) st.projects else snapshot?.projects.orEmpty(),
+                    routines = if (st.routines.isNotEmpty()) st.routines else snapshot?.routines.orEmpty(),
+                    projectKanban = if (st.projectKanban.isNotEmpty()) st.projectKanban else hydratedKanban,
                     sessions = if (st.sessions.isNotEmpty()) st.sessions else hydratedSessions,
                 )
             }
@@ -809,6 +842,9 @@ class HermesRepository(
                     groups = emptyList(),
                     projects = emptyList(),
                     projectSessions = emptyMap(),
+                    routines = emptyList(),
+                    projectKanban = emptyMap(),
+                    kanbanBoards = emptyList(),
                     sessions = emptyMap(),
                 )
             }
@@ -848,6 +884,9 @@ class HermesRepository(
                     groups = emptyList(),
                     projects = emptyList(),
                     projectSessions = emptyMap(),
+                    routines = emptyList(),
+                    projectKanban = emptyMap(),
+                    kanbanBoards = emptyList(),
                     sessions = emptyMap(),
                 )
             }
@@ -1114,6 +1153,12 @@ class HermesRepository(
                 }
             }
         }
+
+        // Refresh Routines & available Kanban boards in background without blocking chat catalog
+        scope.launch(ioDispatcher) {
+            refreshRoutinesInternal()
+            refreshKanbanBoardsInternal()
+        }
     }
 
     private suspend fun syncCanonicalAgentSessions(
@@ -1142,16 +1187,21 @@ class HermesRepository(
         scope.launch(ioDispatcher) {
             val project = _state.value.projects.firstOrNull { it.id == projectId }
             val pinnedIds = _state.value.settings.pinnedKeys.toList()
-            val list = runCatching {
-                gateway.getProjectSessionsList(
-                    projectId = projectId,
-                    profile = project?.agentProfileId,
-                    pinnedIds = pinnedIds,
-                )
-            }.getOrNull() ?: return@launch
+            launch {
+                val list = runCatching {
+                    gateway.getProjectSessionsList(
+                        projectId = projectId,
+                        profile = project?.agentProfileId,
+                        pinnedIds = pinnedIds,
+                    )
+                }.getOrNull() ?: return@launch
 
-            _state.update { st ->
-                st.copy(projectSessions = st.projectSessions + (projectId to list))
+                _state.update { st ->
+                    st.copy(projectSessions = st.projectSessions + (projectId to list))
+                }
+            }
+            launch {
+                refreshProjectKanbanInternal(projectId)
             }
         }
     }
@@ -2548,6 +2598,501 @@ class HermesRepository(
                 showToast(err.message ?: "Failed to update project")
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Routines (Hermes Cron /api/cron/*)
+    // -------------------------------------------------------------------------
+
+    fun refreshRoutines() {
+        scope.launch(ioDispatcher) {
+            refreshRoutinesInternal()
+        }
+    }
+
+    private suspend fun refreshRoutinesInternal() {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        _state.update { it.copy(isLoadingRoutines = true) }
+        val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+        val fetched = runCatching {
+            httpClient.fetchRoutines(baseUrl = serverUrl, bearerToken = token)
+        }.getOrNull()
+
+        if (fetched != null) {
+            val existingRuns = _state.value.routines.associate { it.id to it.recentRuns }
+            val merged = fetched.map { r ->
+                if (r.recentRuns.isEmpty() && existingRuns[r.id]?.isNotEmpty() == true) {
+                    r.copy(recentRuns = existingRuns[r.id].orEmpty())
+                } else {
+                    r
+                }
+            }
+            runCatching { localCache.replaceRoutines(merged) }
+            _state.update { it.copy(routines = merged, isLoadingRoutines = false) }
+        } else {
+            _state.update { it.copy(isLoadingRoutines = false) }
+        }
+    }
+
+    fun loadRoutineRuns(routineId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            val runs = runCatching {
+                httpClient.fetchRoutineRuns(baseUrl = serverUrl, jobId = routineId, bearerToken = token)
+            }.getOrNull() ?: return@launch
+            _state.update { st ->
+                val updated = st.routines.map { r ->
+                    if (r.id == routineId) r.copy(recentRuns = runs) else r
+                }
+                st.copy(routines = updated)
+            }
+            runCatching { localCache.replaceRoutines(_state.value.routines) }
+        }
+    }
+
+    fun runRoutineNow(routineId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) {
+            showToast("Connect to a server first")
+            return
+        }
+        val prev = _state.value.routines
+        _state.update { st ->
+            st.copy(
+                routines = st.routines.map { r ->
+                    if (r.id == routineId) {
+                        r.copy(
+                            enabled = true,
+                            status = RoutineStatus.RUNNING,
+                            nextRunLabel = "now",
+                        )
+                    } else {
+                        r
+                    }
+                },
+            )
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.runRoutineNow(baseUrl = serverUrl, jobId = routineId, bearerToken = token)
+                showToast("Routine triggered")
+                refreshRoutinesInternal()
+                loadRoutineRuns(routineId)
+            }.onFailure { err ->
+                _state.update { it.copy(routines = prev) }
+                showToast(err.message ?: "Failed to run routine")
+            }
+        }
+    }
+
+    fun toggleRoutinePaused(routineId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        val target = _state.value.routines.firstOrNull { it.id == routineId } ?: return
+        if (serverUrl.isBlank()) {
+            showToast("Connect to a server first")
+            return
+        }
+        val nextEnabled = !target.enabled
+        val prev = _state.value.routines
+        _state.update { st ->
+            st.copy(
+                routines = st.routines.map { r ->
+                    if (r.id == routineId) {
+                        r.copy(
+                            enabled = nextEnabled,
+                            status = if (nextEnabled) RoutineStatus.ACTIVE else RoutineStatus.PAUSED,
+                            nextRunLabel = if (nextEnabled) r.nextRunLabel.takeIf { it != "Paused" }.orEmpty() else "Paused",
+                        )
+                    } else {
+                        r
+                    }
+                },
+            )
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                if (nextEnabled) {
+                    httpClient.resumeRoutine(baseUrl = serverUrl, jobId = routineId, bearerToken = token)
+                    showToast("Resumed ${target.name}")
+                } else {
+                    httpClient.pauseRoutine(baseUrl = serverUrl, jobId = routineId, bearerToken = token)
+                    showToast("Paused ${target.name}")
+                }
+                refreshRoutinesInternal()
+            }.onFailure { err ->
+                _state.update { it.copy(routines = prev) }
+                showToast(err.message ?: "Failed to update routine")
+            }
+        }
+    }
+
+    fun createRoutine(
+        name: String,
+        schedule: String,
+        prompt: String,
+        agentProfileId: String,
+        deliver: String?,
+        isScriptOnly: Boolean,
+    ) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) {
+            showToast("Connect to a server first")
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                val created = httpClient.createRoutine(
+                    baseUrl = serverUrl,
+                    name = name.trim(),
+                    schedule = schedule.trim(),
+                    prompt = prompt.trim(),
+                    profile = agentProfileId.ifBlank { "default" },
+                    deliver = deliver?.trim()?.takeIf { it.isNotEmpty() },
+                    isScriptOnly = isScriptOnly,
+                    bearerToken = token,
+                )
+                if (created != null) {
+                    _state.update { st ->
+                        val next = listOf(created) + st.routines.filterNot { it.id == created.id }
+                        st.copy(routines = next)
+                    }
+                    runCatching { localCache.replaceRoutines(_state.value.routines) }
+                }
+                showToast("Created ${name.trim()}")
+                refreshRoutinesInternal()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to create routine")
+            }
+        }
+    }
+
+    fun updateRoutine(
+        routineId: String,
+        name: String,
+        schedule: String,
+        prompt: String,
+        deliver: String?,
+    ) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val prev = _state.value.routines
+        _state.update { st ->
+            st.copy(
+                routines = st.routines.map { r ->
+                    if (r.id == routineId) {
+                        r.copy(
+                            name = name.trim(),
+                            schedule = schedule.trim(),
+                            scheduleDisplay = HermesRoutinesKanbanParser.formatScheduleDisplay(schedule.trim()),
+                            prompt = prompt.trim(),
+                            deliver = deliver?.trim().orEmpty(),
+                        )
+                    } else {
+                        r
+                    }
+                },
+            )
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.updateRoutine(
+                    baseUrl = serverUrl,
+                    jobId = routineId,
+                    name = name.trim(),
+                    schedule = schedule.trim(),
+                    prompt = prompt.trim(),
+                    deliver = deliver?.trim(),
+                    bearerToken = token,
+                )
+                runCatching { localCache.replaceRoutines(_state.value.routines) }
+                showToast("Saved routine")
+                refreshRoutinesInternal()
+            }.onFailure { err ->
+                _state.update { it.copy(routines = prev) }
+                showToast(err.message ?: "Failed to update routine")
+            }
+        }
+    }
+
+    fun deleteRoutine(routineId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val prev = _state.value.routines
+        _state.update { st -> st.copy(routines = st.routines.filterNot { it.id == routineId }) }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.deleteRoutine(baseUrl = serverUrl, jobId = routineId, bearerToken = token)
+                runCatching { localCache.replaceRoutines(_state.value.routines) }
+                showToast("Deleted routine")
+            }.onFailure { err ->
+                _state.update { it.copy(routines = prev) }
+                showToast(err.message ?: "Failed to delete routine")
+            }
+        }
+    }
+
+    fun openRoutineRunSession(routine: HermesRoutine, sessionId: String): String {
+        val profile = routine.agentProfileId.ifBlank { "default" }
+        val key = "routine:${routine.id}:$sessionId"
+        val existing = _state.value.sessions[key]
+        if (existing == null) {
+            val created = ChatSession(
+                id = sessionId,
+                kind = HomeItemKind.AGENT,
+                targetId = profile,
+                title = routine.name,
+                subtitle = routine.scheduleDisplay.ifBlank { "Routine run" },
+                agentProfileId = profile,
+            )
+            _state.update { it.copy(sessions = it.sessions + (key to created)) }
+        }
+        if (_state.value.connectionState is ConnectionState.Connected) {
+            scope.launch(ioDispatcher) {
+                resumeSessionInternal(key, sessionId, profile)
+            }
+        }
+        return key
+    }
+
+    // -------------------------------------------------------------------------
+    // Project Kanban (/api/plugins/kanban/*)
+    // -------------------------------------------------------------------------
+
+    private suspend fun refreshKanbanBoardsInternal() {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+        val boards = runCatching {
+            httpClient.fetchKanbanBoards(baseUrl = serverUrl, bearerToken = token)
+        }.getOrNull() ?: return
+        _state.update { it.copy(kanbanBoards = boards) }
+    }
+
+    private fun resolveBoardSlugForProject(project: HermesProject?): String? {
+        if (project == null) return null
+        project.boardSlug?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val knownBoards = _state.value.kanbanBoards
+        if (knownBoards.isNotEmpty()) {
+            val labelNorm = project.label.trim().lowercase()
+            val idNorm = project.id.trim().lowercase()
+            val matched = knownBoards.firstOrNull { b ->
+                b.slug.equals(labelNorm, ignoreCase = true) ||
+                    b.name.equals(labelNorm, ignoreCase = true) ||
+                    b.slug.equals(idNorm, ignoreCase = true)
+            }
+            if (matched != null) return matched.slug
+        }
+        return null
+    }
+
+    fun refreshProjectKanban(projectId: String) {
+        scope.launch(ioDispatcher) {
+            refreshProjectKanbanInternal(projectId)
+        }
+    }
+
+    private suspend fun refreshProjectKanbanInternal(projectId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val project = _state.value.projects.firstOrNull { it.id == projectId }
+        val slug = resolveBoardSlugForProject(project)
+        _state.update { st ->
+            val current = st.projectKanban[projectId] ?: ProjectKanbanState(boardSlug = slug.orEmpty())
+            st.copy(projectKanban = st.projectKanban + (projectId to current.copy(isLoading = true, errorMessage = null)))
+        }
+        val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+        val result = runCatching {
+            httpClient.fetchKanbanBoard(baseUrl = serverUrl, boardSlug = slug, bearerToken = token)
+        }
+        result.onSuccess { tasks ->
+            val resolvedSlug = tasks.firstOrNull()?.boardSlug?.takeIf { it.isNotBlank() } ?: slug.orEmpty()
+            runCatching { localCache.replaceProjectKanbanTasks(projectId, tasks) }
+            _state.update { st ->
+                st.copy(
+                    projectKanban = st.projectKanban + (
+                        projectId to ProjectKanbanState(
+                            boardSlug = resolvedSlug,
+                            tasks = tasks,
+                            isLoading = false,
+                            isAvailable = true,
+                            errorMessage = null,
+                        )
+                    ),
+                )
+            }
+        }.onFailure { err ->
+            val isNotFound = err.message.orEmpty().contains("HTTP 404")
+            _state.update { st ->
+                val current = st.projectKanban[projectId] ?: ProjectKanbanState(boardSlug = slug.orEmpty())
+                st.copy(
+                    projectKanban = st.projectKanban + (
+                        projectId to current.copy(
+                            isLoading = false,
+                            isAvailable = !isNotFound,
+                            errorMessage = if (isNotFound) null else err.message,
+                        )
+                    ),
+                )
+            }
+        }
+    }
+
+    fun createKanbanTask(
+        projectId: String,
+        title: String,
+        description: String,
+        stage: KanbanStage,
+        assignee: String,
+        branch: String,
+        priority: String,
+    ) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) {
+            showToast("Connect to a server first")
+            return
+        }
+        val project = _state.value.projects.firstOrNull { it.id == projectId }
+        val slug = _state.value.projectKanban[projectId]?.boardSlug?.takeIf { it.isNotBlank() }
+            ?: resolveBoardSlugForProject(project)
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                val created = httpClient.createKanbanTask(
+                    baseUrl = serverUrl,
+                    boardSlug = slug,
+                    title = title.trim(),
+                    description = description.trim(),
+                    stage = stage,
+                    assignee = assignee.trim().ifBlank { null },
+                    branch = branch.trim().ifBlank { null },
+                    priority = priority.trim().ifBlank { null },
+                    bearerToken = token,
+                )
+                if (created != null) {
+                    _state.update { st ->
+                        val cur = st.projectKanban[projectId] ?: ProjectKanbanState(boardSlug = slug.orEmpty())
+                        val nextTasks = listOf(created) + cur.tasks.filterNot { it.id == created.id }
+                        st.copy(projectKanban = st.projectKanban + (projectId to cur.copy(tasks = nextTasks)))
+                    }
+                    runCatching {
+                        localCache.replaceProjectKanbanTasks(projectId, _state.value.projectKanban[projectId]?.tasks.orEmpty())
+                    }
+                }
+                showToast("Added task")
+                refreshProjectKanbanInternal(projectId)
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to create task")
+            }
+        }
+    }
+
+    fun moveKanbanTask(
+        projectId: String,
+        taskId: String,
+        targetStage: KanbanStage,
+    ) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val prevState = _state.value.projectKanban[projectId] ?: return
+        val slug = prevState.boardSlug.takeIf { it.isNotBlank() }
+            ?: resolveBoardSlugForProject(_state.value.projects.firstOrNull { it.id == projectId })
+        val optimisticTasks = prevState.tasks.map { t ->
+            if (t.id == taskId) t.copy(stage = targetStage) else t
+        }
+        _state.update { st ->
+            st.copy(projectKanban = st.projectKanban + (projectId to prevState.copy(tasks = optimisticTasks)))
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.updateKanbanTask(
+                    baseUrl = serverUrl,
+                    taskId = taskId,
+                    boardSlug = slug,
+                    stage = targetStage,
+                    bearerToken = token,
+                )
+                runCatching { localCache.replaceProjectKanbanTasks(projectId, optimisticTasks) }
+                showToast("Moved to ${targetStage.label}")
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(projectKanban = st.projectKanban + (projectId to prevState))
+                }
+                showToast(err.message ?: "Failed to move task")
+            }
+        }
+    }
+
+    fun deleteKanbanTask(
+        projectId: String,
+        taskId: String,
+    ) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val prevState = _state.value.projectKanban[projectId] ?: return
+        val slug = prevState.boardSlug.takeIf { it.isNotBlank() }
+            ?: resolveBoardSlugForProject(_state.value.projects.firstOrNull { it.id == projectId })
+        val nextTasks = prevState.tasks.filterNot { it.id == taskId }
+        _state.update { st ->
+            st.copy(projectKanban = st.projectKanban + (projectId to prevState.copy(tasks = nextTasks)))
+        }
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.deleteKanbanTask(
+                    baseUrl = serverUrl,
+                    taskId = taskId,
+                    boardSlug = slug,
+                    bearerToken = token,
+                )
+                runCatching { localCache.replaceProjectKanbanTasks(projectId, nextTasks) }
+                showToast("Deleted task")
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(projectKanban = st.projectKanban + (projectId to prevState))
+                }
+                showToast(err.message ?: "Failed to delete task")
+            }
+        }
+    }
+
+    fun dispatchProjectKanban(projectId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return
+        val project = _state.value.projects.firstOrNull { it.id == projectId }
+        val slug = _state.value.projectKanban[projectId]?.boardSlug?.takeIf { it.isNotBlank() }
+            ?: resolveBoardSlugForProject(project)
+        scope.launch(ioDispatcher) {
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.dispatchKanbanBoard(baseUrl = serverUrl, boardSlug = slug, bearerToken = token)
+                showToast("Dispatcher triggered")
+                refreshProjectKanbanInternal(projectId)
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to trigger dispatcher")
+            }
+        }
+    }
+
+    fun openKanbanTaskSession(projectId: String, task: KanbanTask): String? {
+        val sessionId = task.sessionId?.takeIf { it.isNotBlank() } ?: return null
+        val summary = ProjectSessionSummary(
+            id = sessionId,
+            title = task.title,
+            preview = task.statusNote,
+            agentProfileId = task.agentProfileId.ifBlank { "default" },
+            branch = task.branch.ifBlank { "main" },
+        )
+        openProjectSession(projectId, summary)
+        return projectSessionKey(projectId, sessionId)
     }
 
     // -------------------------------------------------------------------------

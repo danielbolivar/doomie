@@ -1,15 +1,22 @@
 package dev.hermes.android.core.protocol
 
+import dev.hermes.android.core.model.HermesRoutine
+import dev.hermes.android.core.model.KanbanBoardSummary
+import dev.hermes.android.core.model.KanbanStage
+import dev.hermes.android.core.model.KanbanTask
+import dev.hermes.android.core.model.RoutineRunRecord
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.request.delete
 import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.client.request.forms.formData
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -545,6 +552,346 @@ class HermesHttpClient(
                         if (!error.isNullOrBlank()) put("error", error)
                     },
                 )
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Hermes Cron / Routines REST API (/api/cron/*)
+    // -------------------------------------------------------------------------
+
+    suspend fun fetchRoutines(
+        baseUrl: String,
+        bearerToken: String? = null,
+    ): List<HermesRoutine> {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val payload: JsonElement = try {
+            executeAuthenticated(bearerToken) { token ->
+                httpClient.get("$cleanBase/api/cron/jobs?profile=all") {
+                    if (!token.isNullOrBlank()) {
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            executeAuthenticated(bearerToken) { token ->
+                httpClient.get("$cleanBase/api/cron/jobs") {
+                    if (!token.isNullOrBlank()) {
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }
+                }
+            }
+        }
+        return HermesRoutinesKanbanParser.parseRoutines(payload)
+    }
+
+    suspend fun fetchRoutineRuns(
+        baseUrl: String,
+        jobId: String,
+        bearerToken: String? = null,
+    ): List<RoutineRunRecord> {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(jobId)
+        val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
+            httpClient.get("$cleanBase/api/cron/jobs/$encoded/runs") {
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+        }
+        return HermesRoutinesKanbanParser.parseRoutineRuns(payload)
+    }
+
+    suspend fun createRoutine(
+        baseUrl: String,
+        name: String,
+        schedule: String,
+        prompt: String,
+        profile: String = "default",
+        deliver: String? = null,
+        isScriptOnly: Boolean = false,
+        bearerToken: String? = null,
+    ): HermesRoutine? {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
+            httpClient.post("$cleanBase/api/cron/jobs") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(
+                    buildJsonObject {
+                        put("name", name)
+                        put("schedule", schedule)
+                        if (isScriptOnly) {
+                            put("script", prompt)
+                            put("no_agent", true)
+                        } else {
+                            put("prompt", prompt)
+                            put("profile", profile)
+                        }
+                        if (!deliver.isNullOrBlank()) put("deliver", deliver)
+                        put("enabled", true)
+                    },
+                )
+            }
+        }
+        return HermesRoutinesKanbanParser.parseSingleRoutine(payload)
+    }
+
+    suspend fun updateRoutine(
+        baseUrl: String,
+        jobId: String,
+        name: String? = null,
+        schedule: String? = null,
+        prompt: String? = null,
+        deliver: String? = null,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(jobId)
+        val bodyObj = buildJsonObject {
+            if (!name.isNullOrBlank()) put("name", name)
+            if (!schedule.isNullOrBlank()) put("schedule", schedule)
+            if (prompt != null) put("prompt", prompt)
+            if (deliver != null) put("deliver", deliver)
+        }
+        return try {
+            executeAuthenticated(bearerToken) { token ->
+                httpClient.put("$cleanBase/api/cron/jobs/$encoded") {
+                    contentType(ContentType.Application.Json)
+                    if (!token.isNullOrBlank()) {
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }
+                    setBody(bodyObj)
+                }
+            }
+        } catch (_: Throwable) {
+            executeAuthenticated(bearerToken) { token ->
+                httpClient.patch("$cleanBase/api/cron/jobs/$encoded") {
+                    contentType(ContentType.Application.Json)
+                    if (!token.isNullOrBlank()) {
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }
+                    setBody(bodyObj)
+                }
+            }
+        }
+    }
+
+    suspend fun pauseRoutine(
+        baseUrl: String,
+        jobId: String,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(jobId)
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.post("$cleanBase/api/cron/jobs/$encoded/pause") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(buildJsonObject { })
+            }
+        }
+    }
+
+    suspend fun resumeRoutine(
+        baseUrl: String,
+        jobId: String,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(jobId)
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.post("$cleanBase/api/cron/jobs/$encoded/resume") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(buildJsonObject { })
+            }
+        }
+    }
+
+    suspend fun runRoutineNow(
+        baseUrl: String,
+        jobId: String,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(jobId)
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.post("$cleanBase/api/cron/jobs/$encoded/run") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(buildJsonObject { })
+            }
+        }
+    }
+
+    suspend fun deleteRoutine(
+        baseUrl: String,
+        jobId: String,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(jobId)
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.delete("$cleanBase/api/cron/jobs/$encoded") {
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Hermes Kanban Plugin REST API (/api/plugins/kanban/*)
+    // -------------------------------------------------------------------------
+
+    suspend fun fetchKanbanBoards(
+        baseUrl: String,
+        bearerToken: String? = null,
+    ): List<KanbanBoardSummary> {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
+            httpClient.get("$cleanBase/api/plugins/kanban/boards") {
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+        }
+        return HermesRoutinesKanbanParser.parseKanbanBoards(payload)
+    }
+
+    suspend fun fetchKanbanBoard(
+        baseUrl: String,
+        boardSlug: String? = null,
+        bearerToken: String? = null,
+    ): List<KanbanTask> {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val query = if (!boardSlug.isNullOrBlank()) "?board=${PkceHelper.encodeQueryParam(boardSlug)}" else ""
+        val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
+            httpClient.get("$cleanBase/api/plugins/kanban/board$query") {
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+        }
+        return HermesRoutinesKanbanParser.parseKanbanTasks(payload, fallbackBoardSlug = boardSlug.orEmpty())
+    }
+
+    suspend fun createKanbanTask(
+        baseUrl: String,
+        boardSlug: String? = null,
+        title: String,
+        description: String = "",
+        stage: KanbanStage = KanbanStage.TODO,
+        assignee: String? = null,
+        branch: String? = null,
+        priority: String? = null,
+        bearerToken: String? = null,
+    ): KanbanTask? {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val query = if (!boardSlug.isNullOrBlank()) "?board=${PkceHelper.encodeQueryParam(boardSlug)}" else ""
+        val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
+            httpClient.post("$cleanBase/api/plugins/kanban/tasks$query") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(
+                    buildJsonObject {
+                        put("title", title)
+                        if (description.isNotBlank()) {
+                            put("body", description)
+                            put("description", description)
+                        }
+                        put("status", stage.wireValue)
+                        if (!assignee.isNullOrBlank()) put("assignee", assignee)
+                        if (!branch.isNullOrBlank()) put("branch", branch)
+                        if (!priority.isNullOrBlank()) put("priority", priority)
+                    },
+                )
+            }
+        }
+        return HermesRoutinesKanbanParser.parseSingleKanbanTask(payload, fallbackBoardSlug = boardSlug.orEmpty())
+    }
+
+    suspend fun updateKanbanTask(
+        baseUrl: String,
+        taskId: String,
+        boardSlug: String? = null,
+        stage: KanbanStage? = null,
+        title: String? = null,
+        description: String? = null,
+        assignee: String? = null,
+        branch: String? = null,
+        priority: String? = null,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(taskId)
+        val query = if (!boardSlug.isNullOrBlank()) "?board=${PkceHelper.encodeQueryParam(boardSlug)}" else ""
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.patch("$cleanBase/api/plugins/kanban/tasks/$encoded$query") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(
+                    buildJsonObject {
+                        if (stage != null) put("status", stage.wireValue)
+                        if (!title.isNullOrBlank()) put("title", title)
+                        if (description != null) {
+                            put("body", description)
+                            put("description", description)
+                        }
+                        if (assignee != null) put("assignee", assignee)
+                        if (branch != null) put("branch", branch)
+                        if (priority != null) put("priority", priority)
+                    },
+                )
+            }
+        }
+    }
+
+    suspend fun deleteKanbanTask(
+        baseUrl: String,
+        taskId: String,
+        boardSlug: String? = null,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val encoded = PkceHelper.encodeQueryParam(taskId)
+        val query = if (!boardSlug.isNullOrBlank()) "?board=${PkceHelper.encodeQueryParam(boardSlug)}" else ""
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.delete("$cleanBase/api/plugins/kanban/tasks/$encoded$query") {
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+        }
+    }
+
+    suspend fun dispatchKanbanBoard(
+        baseUrl: String,
+        boardSlug: String? = null,
+        bearerToken: String? = null,
+    ): JsonElement {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val query = if (!boardSlug.isNullOrBlank()) "?board=${PkceHelper.encodeQueryParam(boardSlug)}" else ""
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.post("$cleanBase/api/plugins/kanban/dispatch$query") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(buildJsonObject { })
             }
         }
     }

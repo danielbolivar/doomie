@@ -76,6 +76,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
@@ -138,6 +139,7 @@ import androidx.compose.ui.unit.sp
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.HermesRoutine
 import dev.hermes.android.core.model.HomeFilter
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
@@ -151,6 +153,8 @@ import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RollingCounterText
+import dev.hermes.android.ui.routines.CreateOrEditRoutineScreen
+import dev.hermes.android.ui.routines.RoutinesListContent
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintMotion
@@ -169,10 +173,17 @@ import kotlin.math.roundToInt
 fun HomeScreen(
     items: List<HomeListItem>,
     agents: List<AgentProfile>,
+    routines: List<HermesRoutine> = emptyList(),
+    isLoadingRoutines: Boolean = false,
     availableUpdate: ReleaseInfo?,
     isOfflineBannerVisible: Boolean = false,
     canPinShortcuts: Boolean = false,
     onOpenItem: (HomeListItem) -> Unit,
+    onOpenRoutine: (HermesRoutine) -> Unit = {},
+    onRefreshRoutines: () -> Unit = {},
+    onRunRoutine: (String) -> Unit = {},
+    onTogglePauseRoutine: (String) -> Unit = {},
+    onCreateRoutine: (name: String, schedule: String, prompt: String, agentProfileId: String, deliver: String?, isScriptOnly: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onTogglePin: (String) -> Unit,
     onMarkAsRead: (String) -> Unit = {},
     onToggleAgentMute: (String) -> Unit = {},
@@ -188,7 +199,7 @@ fun HomeScreen(
     val colors = Tinta.colors
     val coroutineScope = rememberCoroutineScope()
     val filters = remember {
-        listOf(HomeFilter.ALL, HomeFilter.AGENTS, HomeFilter.GROUPS, HomeFilter.PROJECTS)
+        listOf(HomeFilter.ALL, HomeFilter.AGENTS, HomeFilter.GROUPS, HomeFilter.PROJECTS, HomeFilter.ROUTINES)
     }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { filters.size })
     val activeFilter = filters[pagerState.currentPage]
@@ -203,18 +214,23 @@ fun HomeScreen(
     var showCreateAgentSheet by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showCreateProjectSheet by remember { mutableStateOf(false) }
+    var showCreateRoutineSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage != lastHapticPage) {
             lastHapticPage = pagerState.currentPage
             MintHaptics.tick(view)
         }
+        if (filters[pagerState.currentPage] == HomeFilter.ROUTINES) {
+            onRefreshRoutines()
+        }
     }
 
     BackHandler(
-        enabled = searchOpen || showAddSheet || showCreateAgentSheet || showCreateGroupSheet || showCreateProjectSheet,
+        enabled = searchOpen || showAddSheet || showCreateAgentSheet || showCreateGroupSheet || showCreateProjectSheet || showCreateRoutineSheet,
     ) {
         when {
+            showCreateRoutineSheet -> showCreateRoutineSheet = false
             showCreateAgentSheet -> showCreateAgentSheet = false
             showCreateGroupSheet -> showCreateGroupSheet = false
             showCreateProjectSheet -> showCreateProjectSheet = false
@@ -256,7 +272,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Doomie",
+                            text = if (activeFilter == HomeFilter.ROUTINES) "Routines" else "Doomie",
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.ink,
                         )
@@ -265,7 +281,7 @@ fun HomeScreen(
                             IconButton(
                                 onClick = {
                                     MintHaptics.tap(view)
-                                    searchScope = activeFilter
+                                    searchScope = if (activeFilter == HomeFilter.ROUTINES) HomeFilter.ALL else activeFilter
                                     searchOpen = true
                                 },
                                 interactionSource = searchInteraction,
@@ -314,6 +330,18 @@ fun HomeScreen(
                 beyondViewportPageCount = 0,
             ) { pageIndex ->
                 val pageFilter = filters[pageIndex]
+                if (pageFilter == HomeFilter.ROUTINES) {
+                    RoutinesListContent(
+                        routines = routines,
+                        agents = agents,
+                        isRefreshing = isLoadingRoutines,
+                        onRefresh = onRefreshRoutines,
+                        onOpenRoutine = onOpenRoutine,
+                        onRunRoutine = onRunRoutine,
+                        onTogglePauseRoutine = onTogglePauseRoutine,
+                    )
+                    return@HorizontalPager
+                }
                 val pageItems = remember(items, pageFilter) {
                     sortHomeItems(items = items, filter = pageFilter, query = "")
                 }
@@ -558,6 +586,18 @@ fun HomeScreen(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                SpeedDialPill(
+                    label = "New routine",
+                    icon = Icons.Rounded.Repeat,
+                    tint = colors.ink,
+                    borderColor = colors.hairline,
+                    testTag = "create_routine_button",
+                    onClick = {
+                        MintHaptics.tap(view)
+                        showAddSheet = false
+                        showCreateRoutineSheet = true
+                    },
+                )
                 SpeedDialPill(
                     label = "New project",
                     icon = Icons.Rounded.Folder,
@@ -1014,6 +1054,24 @@ fun HomeScreen(
                 }
             }
         }
+
+        // Full-Screen Create Routine View
+        AnimatedVisibility(
+            visible = showCreateRoutineSheet,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 12 },
+            exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 12 },
+        ) {
+            CreateOrEditRoutineScreen(
+                title = "New routine",
+                confirmLabel = "Create",
+                agents = agents,
+                onCancel = { showCreateRoutineSheet = false },
+                onConfirm = { name, schedule, prompt, agentId, deliver, isScriptOnly ->
+                    onCreateRoutine(name, schedule, prompt, agentId, deliver, isScriptOnly)
+                    showCreateRoutineSheet = false
+                },
+            )
+        }
     }
 }
 
@@ -1037,6 +1095,7 @@ private fun TintaMorphDock(
             Triple(HomeFilter.AGENTS, "Agents", Icons.Rounded.SmartToy),
             Triple(HomeFilter.GROUPS, "Groups", Icons.Rounded.Groups),
             Triple(HomeFilter.PROJECTS, "Projects", Icons.Rounded.FolderOpen),
+            Triple(HomeFilter.ROUTINES, "Routines", Icons.Rounded.Repeat),
         )
     }
     var tabsRowWidthPx by remember { mutableIntStateOf(1) }

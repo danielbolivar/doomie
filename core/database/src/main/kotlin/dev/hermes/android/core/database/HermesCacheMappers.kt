@@ -10,9 +10,14 @@ import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.GroupMemberStatus
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
+import dev.hermes.android.core.model.HermesRoutine
 import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.KanbanStage
+import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.PinnedEntry
+import dev.hermes.android.core.model.RoutineRunRecord
+import dev.hermes.android.core.model.RoutineStatus
 import dev.hermes.android.core.model.SyncWatermark
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.model.VoiceNoteData
@@ -120,6 +125,7 @@ object HermesCacheMappers {
             isNoProject = isNoProject,
             totalTokens = totalTokens,
             totalCostUsd = totalCostUsd,
+            boardSlug = boardSlug,
         )
 
     fun CachedProjectEntity.toDomain(): HermesProject =
@@ -139,6 +145,7 @@ object HermesCacheMappers {
             isNoProject = isNoProject,
             totalTokens = totalTokens,
             totalCostUsd = totalCostUsd,
+            boardSlug = boardSlug,
         )
 
     fun ChatSession.toEntity(sessionKey: String): CachedSessionEntity =
@@ -259,4 +266,82 @@ object HermesCacheMappers {
         val kind = runCatching { HomeItemKind.valueOf(prefix) }.getOrDefault(HomeItemKind.AGENT)
         return PinnedEntry(key = key, kind = kind, targetId = targetId)
     }
+
+    fun HermesRoutine.toEntity(sortOrder: Int): CachedRoutineEntity =
+        CachedRoutineEntity(
+            id = id,
+            name = name,
+            schedule = schedule,
+            scheduleDisplay = scheduleDisplay,
+            prompt = prompt,
+            agentProfileId = agentProfileId,
+            deliver = deliver,
+            isScriptOnly = isScriptOnly,
+            enabled = enabled,
+            statusName = status.name,
+            nextRunLabel = nextRunLabel,
+            lastRunLabel = lastRunLabel,
+            lastSummary = lastSummary,
+            lastSessionId = lastSessionId,
+            projectId = projectId,
+            recentRunsJson = json.encodeToString(recentRuns),
+            sortOrder = sortOrder,
+        )
+
+    fun CachedRoutineEntity.toDomain(): HermesRoutine =
+        HermesRoutine(
+            id = id,
+            name = name,
+            schedule = schedule,
+            scheduleDisplay = scheduleDisplay,
+            prompt = prompt,
+            agentProfileId = agentProfileId,
+            deliver = deliver,
+            isScriptOnly = isScriptOnly,
+            enabled = enabled,
+            status = runCatching { RoutineStatus.valueOf(statusName) }.getOrDefault(
+                if (enabled) RoutineStatus.ACTIVE else RoutineStatus.PAUSED,
+            ),
+            nextRunLabel = nextRunLabel,
+            lastRunLabel = lastRunLabel,
+            lastSummary = lastSummary,
+            lastSessionId = lastSessionId,
+            projectId = projectId,
+            recentRuns = runCatching {
+                json.decodeFromString<List<RoutineRunRecord>>(recentRunsJson)
+            }.getOrDefault(emptyList()),
+        )
+
+    fun KanbanTask.toEntity(projectId: String, sortOrder: Int): CachedKanbanTaskEntity =
+        CachedKanbanTaskEntity(
+            compositeKey = "$projectId::$id",
+            taskId = id,
+            projectId = projectId,
+            boardSlug = boardSlug,
+            title = title,
+            description = description,
+            stageName = stage.name,
+            agentProfileId = agentProfileId,
+            branch = branch,
+            priority = priority,
+            statusNote = statusNote,
+            sessionId = sessionId,
+            updatedAtLabel = updatedAtLabel,
+            sortOrder = sortOrder,
+        )
+
+    fun CachedKanbanTaskEntity.toDomain(): KanbanTask =
+        KanbanTask(
+            id = taskId,
+            boardSlug = boardSlug,
+            title = title,
+            description = description,
+            stage = runCatching { KanbanStage.valueOf(stageName) }.getOrDefault(KanbanStage.TODO),
+            agentProfileId = agentProfileId,
+            branch = branch,
+            priority = priority,
+            statusNote = statusNote,
+            sessionId = sessionId,
+            updatedAtLabel = updatedAtLabel,
+        )
 }

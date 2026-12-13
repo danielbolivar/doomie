@@ -8,6 +8,8 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.ChatSession
 import dev.hermes.android.core.model.GroupRoom
 import dev.hermes.android.core.model.HermesProject
+import dev.hermes.android.core.model.HermesRoutine
+import dev.hermes.android.core.model.KanbanTask
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -17,9 +19,11 @@ data class CachedWorkspaceSnapshot(
     val projects: List<HermesProject>,
     val sessions: Map<String, ChatSession>,
     val pinnedKeys: Set<String>,
+    val routines: List<HermesRoutine> = emptyList(),
+    val projectKanbanTasks: Map<String, List<KanbanTask>> = emptyMap(),
 ) {
     val isEmpty: Boolean
-        get() = agents.isEmpty() && groups.isEmpty() && projects.isEmpty() && sessions.isEmpty()
+        get() = agents.isEmpty() && groups.isEmpty() && projects.isEmpty() && sessions.isEmpty() && routines.isEmpty()
 }
 
 class HermesLocalCache(
@@ -39,12 +43,18 @@ class HermesLocalCache(
             entity.sessionKey to entity.toDomain(messagesByKey[entity.sessionKey].orEmpty())
         }
         val pinnedKeys = db.pinnedEntryDao().getAll().map { it.key }.toSet()
+        val routines = db.routineDao().getAll().map { it.toDomain() }
+        val kanbanByProject = db.kanbanTaskDao().getAll()
+            .groupBy { it.projectId }
+            .mapValues { (_, list) -> list.map { it.toDomain() } }
         return CachedWorkspaceSnapshot(
             agents = agents,
             groups = groups,
             projects = projects,
             sessions = sessions,
             pinnedKeys = pinnedKeys,
+            routines = routines,
+            projectKanbanTasks = kanbanByProject,
         )
     }
 
@@ -149,6 +159,20 @@ class HermesLocalCache(
         }
     }
 
+    suspend fun replaceRoutines(routines: List<HermesRoutine>) {
+        db.withTransaction {
+            db.routineDao().clearAll()
+            db.routineDao().insertAll(routines.mapIndexed { idx, r -> r.toEntity(idx) })
+        }
+    }
+
+    suspend fun replaceProjectKanbanTasks(projectId: String, tasks: List<KanbanTask>) {
+        db.withTransaction {
+            db.kanbanTaskDao().deleteForProject(projectId)
+            db.kanbanTaskDao().insertAll(tasks.mapIndexed { idx, t -> t.toEntity(projectId, idx) })
+        }
+    }
+
     suspend fun clearForServerSwitch() {
         watermarkMutex.withLock {
             db.withTransaction {
@@ -158,6 +182,8 @@ class HermesLocalCache(
                 db.sessionDao().clearAllMessages()
                 db.sessionDao().clearAllSessions()
                 db.watermarkDao().clearAll()
+                db.routineDao().clearAll()
+                db.kanbanTaskDao().clearAll()
             }
         }
     }

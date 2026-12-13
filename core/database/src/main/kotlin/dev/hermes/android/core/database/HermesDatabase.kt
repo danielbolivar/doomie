@@ -14,8 +14,10 @@ import androidx.room.RoomDatabase
         CachedMessageEntity::class,
         PinnedEntryEntity::class,
         SyncWatermarkEntity::class,
+        CachedRoutineEntity::class,
+        CachedKanbanTaskEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class HermesDatabase : RoomDatabase() {
@@ -25,6 +27,8 @@ abstract class HermesDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao
     abstract fun pinnedEntryDao(): PinnedEntryDao
     abstract fun watermarkDao(): WatermarkDao
+    abstract fun routineDao(): RoutineDao
+    abstract fun kanbanTaskDao(): KanbanTaskDao
 
     companion object {
         @Volatile

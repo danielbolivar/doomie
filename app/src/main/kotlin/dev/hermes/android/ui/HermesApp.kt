@@ -78,7 +78,9 @@ import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.UpdateBottomSheet
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.home.HomeScreen
+import dev.hermes.android.ui.project.KanbanTaskDetailScreen
 import dev.hermes.android.ui.project.ProjectScreen
+import dev.hermes.android.ui.routines.RoutineDetailScreen
 import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.theme.LocalReducedMotion
@@ -97,6 +99,8 @@ sealed interface ScreenRoute {
     data object Connect : ScreenRoute
     data object Home : ScreenRoute
     data class Project(val projectId: String) : ScreenRoute
+    data class RoutineDetail(val routineId: String) : ScreenRoute
+    data class KanbanTaskDetail(val projectId: String, val taskId: String) : ScreenRoute
     data class Chat(val sessionKey: String) : ScreenRoute
     data object Settings : ScreenRoute
     data object QrScanner : ScreenRoute
@@ -359,6 +363,7 @@ fun HermesApp(
                             state.agents,
                             state.groups,
                             state.projects,
+                            state.projectKanban,
                             state.sessions,
                             state.settings.pinnedKeys,
                             state.settings.notificationScope,
@@ -373,6 +378,8 @@ fun HermesApp(
                         HomeScreen(
                             items = homeItems,
                             agents = state.agents,
+                            routines = state.routines,
+                            isLoadingRoutines = state.isLoadingRoutines,
                             availableUpdate = state.availableUpdate,
                             isOfflineBannerVisible = state.isOfflineBannerVisible,
                             canPinShortcuts = canPinShortcuts,
@@ -385,6 +392,13 @@ fun HermesApp(
                                     pushRoute(ScreenRoute.Chat(item.key))
                                 }
                             },
+                            onOpenRoutine = { routine ->
+                                pushRoute(ScreenRoute.RoutineDetail(routine.id))
+                            },
+                            onRefreshRoutines = repository::refreshRoutines,
+                            onRunRoutine = repository::runRoutineNow,
+                            onTogglePauseRoutine = repository::toggleRoutinePaused,
+                            onCreateRoutine = repository::createRoutine,
                             onTogglePin = repository::togglePin,
                             onMarkAsRead = repository::markAsRead,
                             onToggleAgentMute = repository::toggleAgentNotification,
@@ -411,16 +425,92 @@ fun HermesApp(
                                 project = project,
                                 sessions = state.projectSessions[project.id].orEmpty(),
                                 agents = state.agents,
+                                kanbanState = state.projectKanban[project.id]
+                                    ?: dev.hermes.android.core.model.ProjectKanbanState(boardSlug = project.boardSlug.orEmpty()),
                                 onBack = ::popRoute,
                                 onOpenSession = { summary ->
                                     repository.openProjectSession(project.id, summary)
                                     val key = HermesRepository.projectSessionKey(project.id, summary.id)
                                     pushRoute(ScreenRoute.Chat(key))
                                 },
+                                onRefreshKanban = { repository.refreshProjectKanban(project.id) },
+                                onOpenTask = { task ->
+                                    pushRoute(ScreenRoute.KanbanTaskDetail(project.id, task.id))
+                                },
+                                onCreateTask = { title, desc, stage, assignee, branch, priority ->
+                                    repository.createKanbanTask(
+                                        projectId = project.id,
+                                        title = title,
+                                        description = desc,
+                                        stage = stage,
+                                        assignee = assignee,
+                                        branch = branch,
+                                        priority = priority,
+                                    )
+                                },
+                                onDispatchKanban = { repository.dispatchProjectKanban(project.id) },
                                 onUpdateProject = { name, desc ->
                                     repository.updateProject(project.id, name, desc)
                                 },
                                 onOpenSettings = { pushRoute(ScreenRoute.Settings) },
+                            )
+                        }
+                    }
+
+                    is ScreenRoute.RoutineDetail -> {
+                        val routine = state.routines.firstOrNull { it.id == route.routineId }
+                        if (routine == null) {
+                            LaunchedEffect(route.routineId) {
+                                popRoute()
+                            }
+                        } else {
+                            RoutineDetailScreen(
+                                routine = routine,
+                                agents = state.agents,
+                                onBack = ::popRoute,
+                                onLoadRuns = { repository.loadRoutineRuns(routine.id) },
+                                onRunNow = { repository.runRoutineNow(routine.id) },
+                                onTogglePause = { repository.toggleRoutinePaused(routine.id) },
+                                onUpdateRoutine = { name, schedule, prompt, deliver ->
+                                    repository.updateRoutine(routine.id, name, schedule, prompt, deliver)
+                                },
+                                onDeleteRoutine = { repository.deleteRoutine(routine.id) },
+                                onOpenRunSession = { sid ->
+                                    val key = repository.openRoutineRunSession(routine, sid)
+                                    pushRoute(ScreenRoute.Chat(key))
+                                },
+                            )
+                        }
+                    }
+
+                    is ScreenRoute.KanbanTaskDetail -> {
+                        val project = state.projects.firstOrNull { it.id == route.projectId }
+                        val task = state.projectKanban[route.projectId]?.tasks?.firstOrNull { it.id == route.taskId }
+                        if (project == null || task == null) {
+                            LaunchedEffect(route.projectId, route.taskId) {
+                                popRoute()
+                            }
+                        } else {
+                            KanbanTaskDetailScreen(
+                                projectLabel = project.label,
+                                task = task,
+                                agents = state.agents,
+                                fallbackAccentHex = project.accentHex,
+                                onBack = ::popRoute,
+                                onMoveStage = { targetStage ->
+                                    repository.moveKanbanTask(project.id, task.id, targetStage)
+                                },
+                                onOpenWorkerSession = task.sessionId?.takeIf { it.isNotBlank() }?.let {
+                                    {
+                                        val key = repository.openKanbanTaskSession(project.id, task)
+                                        if (key != null) {
+                                            pushRoute(ScreenRoute.Chat(key))
+                                        }
+                                    }
+                                },
+                                onDeleteTask = {
+                                    repository.deleteKanbanTask(project.id, task.id)
+                                },
                             )
                         }
                     }

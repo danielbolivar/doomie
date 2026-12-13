@@ -60,6 +60,7 @@ data class CachedProjectEntity(
     val isNoProject: Boolean = false,
     val totalTokens: Long = 0L,
     val totalCostUsd: Double = 0.0,
+    val boardSlug: String? = null,
 )
 
 @Entity(tableName = "cached_sessions")
@@ -116,4 +117,46 @@ data class SyncWatermarkEntity(
     val lastSeq: Long,
     val replayEpoch: String?,
     val updatedAtMillis: Long,
+)
+
+@Entity(tableName = "cached_routines")
+data class CachedRoutineEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val schedule: String,
+    val scheduleDisplay: String,
+    val prompt: String,
+    val agentProfileId: String,
+    val deliver: String,
+    val isScriptOnly: Boolean,
+    val enabled: Boolean,
+    val statusName: String,
+    val nextRunLabel: String,
+    val lastRunLabel: String,
+    val lastSummary: String,
+    val lastSessionId: String?,
+    val projectId: String?,
+    val recentRunsJson: String,
+    val sortOrder: Int,
+)
+
+@Entity(
+    tableName = "cached_kanban_tasks",
+    indices = [Index(value = ["projectId"])],
+)
+data class CachedKanbanTaskEntity(
+    @PrimaryKey val compositeKey: String,
+    val taskId: String,
+    val projectId: String,
+    val boardSlug: String,
+    val title: String,
+    val description: String,
+    val stageName: String,
+    val agentProfileId: String,
+    val branch: String,
+    val priority: String,
+    val statusNote: String,
+    val sessionId: String?,
+    val updatedAtLabel: String,
+    val sortOrder: Int,
 )
