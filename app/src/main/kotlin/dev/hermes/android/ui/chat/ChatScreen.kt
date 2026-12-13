@@ -39,6 +39,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +77,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuDropdownProvider
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -134,6 +139,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -151,6 +158,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -177,8 +185,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import dev.hermes.android.audio.VoiceEngineState
@@ -223,9 +237,11 @@ import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.sharedBuddyElement
 import dev.hermes.android.ui.theme.tactilePress
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
@@ -342,6 +358,7 @@ fun ChatScreen(
     var fullscreenImageModel by remember { mutableStateOf<String?>(null) }
     var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
     var forceScrollNextUpdate by remember(session.id) { mutableStateOf(false) }
+    var stickToBottom by remember(session.id) { mutableStateOf(savedScrollPosition == null) }
     var initialPositioned by remember(session.id) { mutableStateOf(savedScrollPosition != null) }
 
     val isAtBottom by remember {
@@ -359,8 +376,20 @@ fun ChatScreen(
 
     var wasStreaming by remember(session.id) { mutableStateOf(session.isStreaming) }
     LaunchedEffect(session.isStreaming) {
-        if (wasStreaming && !session.isStreaming && session.messages.lastOrNull()?.author == MessageAuthor.AGENT) {
-            MintHaptics.tick(view)
+        if (wasStreaming && !session.isStreaming) {
+            if (session.messages.lastOrNull()?.author == MessageAuthor.AGENT) {
+                MintHaptics.tick(view)
+            }
+            if (stickToBottom && totalListItems > 0) {
+                // Wait one layout frame so final markdown/collapsed tools finish measuring before scrolling
+                withFrameNanos { }
+                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                val targetOffset = if (session.pendingClarify != null) 0 else 100_000
+                listState.animateScrollToItem(lastIdx, targetOffset)
+                if (listState.canScrollForward) {
+                    listState.scrollToItem(lastIdx, targetOffset)
+                }
+            }
         }
         wasStreaming = session.isStreaming
     }
@@ -371,10 +400,36 @@ fun ChatScreen(
         }
     }
 
+    // Keep chat content visible right above the composer whenever the keyboard opens or composer grows
+    val hasPendingClarify by rememberUpdatedState(session.pendingClarify != null)
+    val latestStickToBottom by rememberUpdatedState(stickToBottom)
+    LaunchedEffect(session.id) {
+        var prevViewportHeight = 0
+        snapshotFlow {
+            Pair(
+                listState.layoutInfo.viewportSize.height,
+                listState.layoutInfo.totalItemsCount,
+            )
+        }.collect { (viewportHeight, itemCount) ->
+            if (viewportHeight <= 0) return@collect
+            if (prevViewportHeight > 0 && viewportHeight < prevViewportHeight && itemCount > 0) {
+                val shrinkPx = prevViewportHeight - viewportHeight
+                if (latestStickToBottom) {
+                    val targetOffset = if (hasPendingClarify) 0 else 100_000
+                    listState.scrollToItem((itemCount - 1).coerceAtLeast(0), targetOffset)
+                } else {
+                    listState.scrollBy(shrinkPx.toFloat())
+                }
+            }
+            prevViewportHeight = viewportHeight
+        }
+    }
+
     // Persist exact reading position when scrolled up, or clear (-1) when at the bottom
     LaunchedEffect(listState.isScrollInProgress, initialPositioned) {
         if (initialPositioned && !listState.isScrollInProgress && listState.layoutInfo.totalItemsCount > 0) {
             if (!listState.canScrollForward) {
+                stickToBottom = true
                 onSaveScrollPosition(-1, 0)
             } else {
                 onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
@@ -396,12 +451,17 @@ fun ChatScreen(
         }
     }
 
-    // Swipe-down to smoothly dismiss keyboard
+    // Swipe-down to smoothly dismiss keyboard and yield auto-scroll when user scrolls up
     val dismissKeyboardConnection = remember(keyboardController) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 22f) {
-                    keyboardController?.hide()
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y > 22f) {
+                        keyboardController?.hide()
+                    }
+                    if (available.y > 4f) {
+                        stickToBottom = false
+                    }
                 }
                 return Offset.Zero
             }
@@ -426,6 +486,7 @@ fun ChatScreen(
             isDictating = false
             isVoiceLocked = true
             dictationSeconds = 0
+            stickToBottom = true
             forceScrollNextUpdate = true
             onSendVoiceNote()
         } else {
@@ -519,19 +580,25 @@ fun ChatScreen(
     }
 
     var previousTotalItems by remember(session.id) { mutableIntStateOf(totalListItems) }
-    val lastMsgStreamingLen = if (session.isStreaming) lastMessage?.text?.length ?: 0 else 0
+    val lastMsgId = lastMessage?.id
+    val lastMsgLen = lastMessage?.text?.length ?: 0
+    val lastMsgToolsCount = lastMessage?.toolSteps?.size ?: 0
     LaunchedEffect(
         totalListItems,
-        lastMsgStreamingLen,
+        lastMsgId,
+        lastMsgLen,
+        lastMsgToolsCount,
+        session.isStreaming,
         session.pendingApproval?.requestId,
         session.pendingClarify?.requestId,
     ) {
         val delta = totalListItems - previousTotalItems
         val wasEmpty = previousTotalItems == 0
         previousTotalItems = totalListItems
-        if (totalListItems > 0 && (delta > 0 || forceScrollNextUpdate || (session.isStreaming && isAtBottom))) {
-            if (isAtBottom || forceScrollNextUpdate || (wasEmpty && savedScrollPosition == null)) {
+        if (totalListItems > 0) {
+            if (stickToBottom || forceScrollNextUpdate || (wasEmpty && savedScrollPosition == null)) {
                 forceScrollNextUpdate = false
+                stickToBottom = true
                 val targetOffset = if (session.pendingClarify != null) 0 else 100_000
                 listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
             } else if (delta > 0) {
@@ -1293,6 +1360,7 @@ fun ChatScreen(
                                         .background(colors.primary)
                                         .clickable(interactionSource = steerInteraction, indication = null) {
                                             MintHaptics.tick(view)
+                                            stickToBottom = true
                                             forceScrollNextUpdate = true
                                             onSteer(draft)
                                             draft = ""
@@ -1360,6 +1428,7 @@ fun ChatScreen(
                                             quotedMessage = null
                                             activeActionMessageId = null
                                             trackedMentions.clear()
+                                            stickToBottom = true
                                             forceScrollNextUpdate = true
                                             onSendMessage(payload, resolvedMentions)
                                         }
@@ -1850,6 +1919,7 @@ fun ChatScreen(
                         .clickable(interactionSource = jumpInteraction, indication = null) {
                             MintHaptics.tap(view)
                             unreadWhileScrolledUp = 0
+                            stickToBottom = true
                             scope.launch {
                                 val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                                 listState.animateScrollToItem(lastIdx, 100_000)
@@ -3054,30 +3124,19 @@ private fun MessageSelectOverlay(
     var textFieldValue by remember(message.id, fullText) {
         mutableStateOf(TextFieldValue(fullText))
     }
-    var selectionMenuRect by remember(message.id) { mutableStateOf<Rect?>(null) }
-    var overlayRootOrigin by remember { mutableStateOf(Offset.Zero) }
-    var overlaySizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
 
-    val customTextToolbar = remember(message.id) {
+    // Belt-and-suspenders no-op legacy TextToolbar so Android's system ActionMode never appears
+    val silentLegacyToolbar = remember {
         object : TextToolbar {
-            override var status: TextToolbarStatus = TextToolbarStatus.Hidden
-                private set
-
+            override val status: TextToolbarStatus = TextToolbarStatus.Hidden
             override fun showMenu(
                 rect: Rect,
                 onCopyRequested: (() -> Unit)?,
                 onPasteRequested: (() -> Unit)?,
                 onCutRequested: (() -> Unit)?,
                 onSelectAllRequested: (() -> Unit)?,
-            ) {
-                selectionMenuRect = rect
-                status = TextToolbarStatus.Shown
-            }
-
-            override fun hide() {
-                selectionMenuRect = null
-                status = TextToolbarStatus.Hidden
-            }
+            ) = Unit
+            override fun hide() = Unit
         }
     }
 
@@ -3091,15 +3150,15 @@ private fun MessageSelectOverlay(
         ""
     }
     val effectiveText = selectedFragment.ifEmpty { fullText }
+    val latestHasSelection by rememberUpdatedState(hasSelection)
+    val latestEffectiveText by rememberUpdatedState(effectiveText)
+    val latestOnCopyText by rememberUpdatedState(onCopyText)
+    val latestOnQuoteText by rememberUpdatedState(onQuoteText)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
-            .onGloballyPositioned { coords ->
-                overlayRootOrigin = coords.positionInRoot()
-                overlaySizePx = coords.size
-            }
             .testTag("message_select_overlay"),
     ) {
         Column(
@@ -3184,111 +3243,188 @@ private fun MessageSelectOverlay(
 
             HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
 
-            Column(
+            // Custom public Compose 1.13+ TextContextMenuProvider replacing Android's system ActionMode
+            var activeMenuDataProvider by remember(message.id) { mutableStateOf<TextContextMenuDataProvider?>(null) }
+            var activeMenuContinuation by remember(message.id) { mutableStateOf<CancellableContinuation<Unit>?>(null) }
+            var textContainerCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
+
+            fun dismissSelectionMenu() {
+                activeMenuDataProvider = null
+                activeMenuContinuation?.takeIf { it.isActive }?.resumeWith(Result.success(Unit))
+                activeMenuContinuation = null
+            }
+
+            val customContextMenuProvider = remember(message.id) {
+                object : TextContextMenuProvider {
+                    override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+                        try {
+                            suspendCancellableCoroutine<Unit> { cont ->
+                                activeMenuContinuation?.takeIf { it.isActive }?.cancel()
+                                activeMenuContinuation = cont
+                                activeMenuDataProvider = dataProvider
+                                cont.invokeOnCancellation {
+                                    if (activeMenuDataProvider === dataProvider) {
+                                        activeMenuDataProvider = null
+                                        activeMenuContinuation = null
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (activeMenuDataProvider === dataProvider) {
+                                activeMenuDataProvider = null
+                                activeMenuContinuation = null
+                            }
+                        }
+                    }
+                }
+            }
+
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 22.dp),
+                    .onGloballyPositioned { textContainerCoords = it },
             ) {
-                CompositionLocalProvider(LocalTextToolbar provides customTextToolbar) {
-                    BasicTextField(
-                        value = textFieldValue,
-                        onValueChange = { next ->
-                            textFieldValue = textFieldValue.copy(selection = next.selection)
-                            if (next.selection.collapsed) {
-                                selectionMenuRect = null
-                            }
-                        },
-                        readOnly = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = colors.ink,
-                            fontSize = 16.sp,
-                            lineHeight = 25.sp,
-                        ),
-                        cursorBrush = SolidColor(accentSky),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("message_select_field"),
-                    )
-                }
-            }
-        }
-
-        // Custom Doomie Tinta Copy · Quote floating popup right above highlighted text (replaces Android system toolbar)
-        val rect = selectionMenuRect
-        if (rect != null && hasSelection) {
-            val popupWidthPx = with(density) { 176.dp.roundToPx() }
-            val popupHeightPx = with(density) { 44.dp.roundToPx() }
-            val marginPx = with(density) { 14.dp.roundToPx() }
-            val topSafePx = with(density) { 68.dp.roundToPx() }
-            val relCenterX = (rect.center.x - overlayRootOrigin.x).roundToInt()
-            val relTopY = (rect.top - overlayRootOrigin.y).roundToInt()
-            val relBottomY = (rect.bottom - overlayRootOrigin.y).roundToInt()
-            val maxX = (overlaySizePx.width - popupWidthPx - marginPx).coerceAtLeast(marginPx)
-            val x = (relCenterX - popupWidthPx / 2).coerceIn(marginPx, maxX)
-            val aboveY = relTopY - popupHeightPx - marginPx
-            val y = if (aboveY >= topSafePx) aboveY else (relBottomY + marginPx)
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceElevated,
-                border = BorderStroke(0.75.dp, colors.hairline),
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .offset { IntOffset(x, y) }
-                    .testTag("select_floating_popup"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                selectionMenuRect = null
-                                onCopyText(effectiveText)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    CompositionLocalProvider(
+                        LocalTextContextMenuToolbarProvider provides customContextMenuProvider,
+                        LocalTextContextMenuDropdownProvider provides customContextMenuProvider,
+                        LocalTextToolbar provides silentLegacyToolbar,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy",
-                            tint = accentSky,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "Copy",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = accentSky,
+                        BasicTextField(
+                            value = textFieldValue,
+                            onValueChange = { next ->
+                                textFieldValue = textFieldValue.copy(selection = next.selection)
+                                if (next.selection.collapsed) {
+                                    dismissSelectionMenu()
+                                }
+                            },
+                            readOnly = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = colors.ink,
+                                fontSize = 16.sp,
+                                lineHeight = 25.sp,
+                            ),
+                            cursorBrush = SolidColor(accentSky),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("message_select_field"),
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                selectionMenuRect = null
-                                onQuoteText(effectiveText)
+                }
+
+                val dataProvider = activeMenuDataProvider
+                if (dataProvider != null && latestHasSelection) {
+                    val marginPx = with(density) { 12.dp.roundToPx() }
+                    val gapPx = with(density) { 10.dp.roundToPx() }
+                    val positionProvider = remember(dataProvider, marginPx, gapPx) {
+                        object : PopupPositionProvider {
+                            override fun calculatePosition(
+                                anchorBounds: IntRect,
+                                windowSize: IntSize,
+                                layoutDirection: LayoutDirection,
+                                popupContentSize: IntSize,
+                            ): IntOffset {
+                                val coords = textContainerCoords
+                                val selectionBounds = if (coords != null && coords.isAttached) {
+                                    dataProvider.contentBounds(coords)
+                                } else {
+                                    Rect.Zero
+                                }
+                                val windowLeft = anchorBounds.left + selectionBounds.left.roundToInt()
+                                val windowRight = anchorBounds.left + selectionBounds.right.roundToInt()
+                                val windowTop = anchorBounds.top + selectionBounds.top.roundToInt()
+                                val windowBottom = anchorBounds.top + selectionBounds.bottom.roundToInt()
+                                val centerX = (windowLeft + windowRight) / 2
+                                val maxX = (windowSize.width - popupContentSize.width - marginPx)
+                                    .coerceAtLeast(marginPx)
+                                val x = (centerX - popupContentSize.width / 2).coerceIn(marginPx, maxX)
+                                val aboveY = windowTop - popupContentSize.height - gapPx
+                                val minY = anchorBounds.top + marginPx
+                                val maxY = (windowSize.height - popupContentSize.height - marginPx)
+                                    .coerceAtLeast(minY)
+                                val y = if (aboveY >= minY) {
+                                    aboveY
+                                } else {
+                                    (windowBottom + gapPx).coerceIn(minY, maxY)
+                                }
+                                return IntOffset(x, y)
                             }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        }
+                    }
+
+                    Popup(
+                        popupPositionProvider = positionProvider,
+                        onDismissRequest = { dismissSelectionMenu() },
+                        properties = PopupProperties(focusable = false),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Reply,
-                            contentDescription = "Quote",
-                            tint = colors.ink,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "Quote",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.ink,
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(0.75.dp, colors.hairline),
+                            shadowElevation = 8.dp,
+                            modifier = Modifier.testTag("select_floating_popup"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            dismissSelectionMenu()
+                                            latestOnCopyText(latestEffectiveText)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("select_popup_copy"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy",
+                                        tint = accentSky,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "Copy",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = accentSky,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            dismissSelectionMenu()
+                                            latestOnQuoteText(latestEffectiveText)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("select_popup_quote"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                                        contentDescription = "Quote",
+                                        tint = colors.ink,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "Quote",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.ink,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
