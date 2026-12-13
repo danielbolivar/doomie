@@ -763,6 +763,37 @@ class HermesHttpClient(
         return HermesRoutinesKanbanParser.parseKanbanBoards(payload)
     }
 
+    suspend fun createKanbanBoard(
+        baseUrl: String,
+        slug: String,
+        name: String,
+        projectId: String,
+        bearerToken: String? = null,
+    ): KanbanBoardSummary {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val body = buildJsonObject {
+            put("slug", slug.trim())
+            put("name", name.trim())
+            put("project_id", projectId.trim())
+        }
+        val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
+            httpClient.post("$cleanBase/api/plugins/kanban/boards") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+                setBody(HermesJson.encodeToString(JsonObject.serializer(), body))
+            }
+        }
+        val boardObj = ((payload as? JsonObject)?.get("board") ?: payload) as? JsonObject
+        val parsed = boardObj?.let { HermesRoutinesKanbanParser.parseKanbanBoards(JsonArray(listOf(it))).firstOrNull() }
+        return parsed ?: KanbanBoardSummary(
+            slug = slug.trim(),
+            name = name.trim().ifBlank { slug.trim() },
+            projectId = projectId.trim(),
+        )
+    }
+
     suspend fun fetchKanbanBoard(
         baseUrl: String,
         boardSlug: String? = null,

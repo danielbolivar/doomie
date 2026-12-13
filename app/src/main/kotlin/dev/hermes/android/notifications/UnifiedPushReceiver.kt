@@ -13,6 +13,8 @@ import dev.hermes.android.R
 import dev.hermes.android.capabilities.PhoneCapabilitiesBridge
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.RiskLevel
+import dev.hermes.android.data.isIntentionalSilenceText
+import dev.hermes.android.data.isInterAgentTriggerText
 import dev.hermes.android.core.protocol.HermesJson
 import dev.hermes.android.data.PreferencesStore
 import dev.hermes.android.security.ConnectorKeyBundle
@@ -128,6 +130,10 @@ class NotificationHandler(
             }
         }
 
+        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || isInterAgentTriggerText(parsed.body))) {
+            return parsed
+        }
+
         val notification = buildNotification(parsed)
         val notificationId = (parsed.requestId ?: parsed.sessionId ?: parsed.type).hashCode()
         notificationPoster(context, notificationId, notification)
@@ -139,6 +145,9 @@ class NotificationHandler(
      * connection when the app is in the background (zero third-party push relay required).
      */
     fun postDirectNotification(parsed: ParsedPushNotification) {
+        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || isInterAgentTriggerText(parsed.body))) {
+            return
+        }
         val notification = buildNotification(parsed)
         val notificationId = (parsed.requestId ?: parsed.sessionId ?: parsed.type).hashCode()
         notificationPoster(context, notificationId, notification)

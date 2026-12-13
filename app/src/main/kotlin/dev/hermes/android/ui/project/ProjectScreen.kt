@@ -116,6 +116,7 @@ fun ProjectScreen(
     onOpenSession: (ProjectSessionSummary) -> Unit,
     onNewChat: (() -> Unit)? = null,
     onRefreshKanban: () -> Unit = {},
+    onCreateKanbanBoard: (() -> Unit)? = null,
     onOpenTask: (KanbanTask) -> Unit = {},
     onCreateTask: (title: String, description: String, stage: KanbanStage, assignee: String, branch: String, priority: String) -> Unit = { _, _, _, _, _, _ -> },
     onDispatchKanban: () -> Unit = {},
@@ -230,21 +231,23 @@ fun ProjectScreen(
                 }
 
                 if (effectiveSection == ProjectSection.BOARD) {
-                    IconButton(
-                        onClick = {
-                            MintHaptics.tap(view)
-                            showCreateTaskScreen = true
-                        },
-                        modifier = Modifier
-                            .size(MintTouch.icon)
-                            .testTag("project_add_task_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "New task",
-                            tint = colors.ink,
-                            modifier = Modifier.size(21.dp),
-                        )
+                    if (kanbanState.isAvailable && kanbanState.boardSlug.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                MintHaptics.tap(view)
+                                showCreateTaskScreen = true
+                            },
+                            modifier = Modifier
+                                .size(MintTouch.icon)
+                                .testTag("project_add_task_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "New task",
+                                tint = colors.ink,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                     }
                 } else if (onNewChat != null) {
                     IconButton(
@@ -387,6 +390,7 @@ fun ProjectScreen(
                         onRefresh = onRefreshKanban,
                         onOpenTask = onOpenTask,
                         onDispatchBoard = onDispatchKanban,
+                        onCreateBoard = onCreateKanbanBoard,
                         modifier = Modifier.fillMaxSize(),
                     )
                     else -> ProjectChatsList(

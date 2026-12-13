@@ -419,11 +419,15 @@ data class KanbanBoardSummary(
     val slug: String,
     val name: String = slug,
     val taskCount: Int = 0,
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val defaultWorkdir: String? = null,
 )
 
 @Serializable
 data class ProjectKanbanState(
     val boardSlug: String = "",
+    val boardName: String = "",
     val tasks: List<KanbanTask> = emptyList(),
     val isLoading: Boolean = false,
     val isAvailable: Boolean = true,

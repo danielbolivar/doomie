@@ -77,7 +77,17 @@ object HermesRoutinesKanbanParser {
                     val slug = item.str("slug", "board_slug", "id", "name") ?: return@mapNotNull null
                     val name = item.str("name", "label", "title") ?: slug
                     val count = item.int("task_count", "taskCount", "count") ?: 0
-                    KanbanBoardSummary(slug = slug, name = name, taskCount = count)
+                    val projectId = item.str("project_id", "projectId")
+                    val projectName = item.str("project_name", "projectName")
+                    val defaultWorkdir = item.str("default_workdir", "defaultWorkdir", "workdir", "repo_path", "path")
+                    KanbanBoardSummary(
+                        slug = slug,
+                        name = name,
+                        taskCount = count,
+                        projectId = projectId,
+                        projectName = projectName,
+                        defaultWorkdir = defaultWorkdir,
+                    )
                 }
                 else -> null
             }

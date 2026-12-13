@@ -188,6 +188,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -312,7 +313,10 @@ fun ChatScreen(
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
 
-    var draft by remember(session.id) { mutableStateOf(initialDraft) }
+    var draftField by remember(session.id) {
+        mutableStateOf(TextFieldValue(initialDraft, TextRange(initialDraft.length)))
+    }
+    val draft = draftField.text
     val latestDraft by rememberUpdatedState(draft)
     val trackedMentions = remember(session.id) { mutableStateListOf<String>() }
 
@@ -324,12 +328,26 @@ fun ChatScreen(
 
     val lastMessage = session.messages.lastOrNull()
     val timelineItems = remember(session.messages) { buildChatTimelineItems(session.messages) }
-    val showStandaloneThinking = session.isStreaming &&
+    val activeGroupMembers = remember(session.kind, session.groupMembers) {
+        if (session.kind == HomeItemKind.GROUP) {
+            session.groupMembers.filter {
+                it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
+            }
+        } else {
+            emptyList()
+        }
+    }
+    val showGroupLiveChorus = session.kind == HomeItemKind.GROUP &&
+        session.pendingApproval == null &&
+        session.pendingClarify == null &&
+        (activeGroupMembers.isNotEmpty() || session.isStreaming)
+    val showStandaloneThinking = !showGroupLiveChorus &&
+        session.isStreaming &&
         session.pendingApproval == null &&
         session.pendingClarify == null &&
         (lastMessage == null || lastMessage.author != MessageAuthor.AGENT)
     val totalListItems = timelineItems.size +
-        (if (showStandaloneThinking) 1 else 0) +
+        (if (showGroupLiveChorus || showStandaloneThinking) 1 else 0) +
         (if (session.pendingApproval != null) 1 else 0) +
         (if (session.pendingClarify != null) 1 else 0)
 
@@ -550,7 +568,7 @@ fun ChatScreen(
                 val cleanTranscript = transcript.trim()
                 if (cleanTranscript.isNotEmpty()) {
                     val nextDraft = if (draft.isBlank()) cleanTranscript else "${draft.trimEnd()} $cleanTranscript"
-                    draft = nextDraft
+                    draftField = TextFieldValue(nextDraft, TextRange(nextDraft.length))
                     onDraftChanged(nextDraft)
                 }
                 isDictating = false
@@ -712,9 +730,14 @@ fun ChatScreen(
         renderedStatusText = statusText
     }
 
-    // Inline @mention detection for group chats
-    val mentionQuery = remember(draft, session.kind) {
-        if (session.kind != HomeItemKind.GROUP) null else extractActiveMentionQuery(draft)
+    // Inline @mention detection for group chats (cursor-aware)
+    val mentionQuery = remember(draftField, session.kind) {
+        if (session.kind != HomeItemKind.GROUP) {
+            null
+        } else {
+            val cursorEnd = draftField.selection.end.coerceIn(0, draftField.text.length)
+            extractActiveMentionQuery(draftField.text.substring(0, cursorEnd))
+        }
     }
     val matchingMentionMembers = remember(mentionQuery, session.groupMembers) {
         if (mentionQuery == null) {
@@ -729,14 +752,25 @@ fun ChatScreen(
     }
 
     fun insertMention(member: GroupMemberStatus) {
-        val atIdx = draft.lastIndexOf('@')
+        val full = draftField.text
+        val cursorEnd = draftField.selection.end.coerceIn(0, full.length)
+        val beforeCursor = full.substring(0, cursorEnd)
+        val afterCursor = full.substring(cursorEnd)
+        val atIdx = beforeCursor.lastIndexOf('@')
         val prefix = if (atIdx >= 0 && mentionQuery != null) {
-            draft.substring(0, atIdx)
+            beforeCursor.substring(0, atIdx)
         } else {
-            if (draft.isEmpty() || draft.endsWith(" ")) draft else "$draft "
+            if (beforeCursor.isEmpty() || beforeCursor.endsWith(" ")) beforeCursor else "$beforeCursor "
         }
-        draft = "$prefix@${member.displayName} "
-        onDraftChanged(draft)
+        val inserted = "@${member.displayName} "
+        val suffix = if (afterCursor.startsWith(" ")) afterCursor.drop(1) else afterCursor
+        val nextText = "$prefix$inserted$suffix"
+        val nextCursor = prefix.length + inserted.length
+        draftField = TextFieldValue(
+            text = nextText,
+            selection = TextRange(nextCursor),
+        )
+        onDraftChanged(nextText)
         if (member.agentId !in trackedMentions) {
             trackedMentions.add(member.agentId)
         }
@@ -1459,8 +1493,8 @@ fun ChatScreen(
                                     )
                                 }
                                 BasicTextField(
-                                    value = draft,
-                                    onValueChange = { draft = it },
+                                    value = draftField,
+                                    onValueChange = { draftField = it },
                                     maxLines = 4,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = colors.ink,
@@ -1519,7 +1553,7 @@ fun ChatScreen(
                                             stickToBottom = true
                                             forceScrollNextUpdate = true
                                             onSteer(draft)
-                                            draft = ""
+                                            draftField = TextFieldValue("")
                                             onDraftChanged("")
                                             trackedMentions.clear()
                                         }
@@ -1585,7 +1619,7 @@ fun ChatScreen(
                                                 currentDraft
                                             }
                                             // Clear composer immediately on the tap frame before dispatching
-                                            draft = ""
+                                            draftField = TextFieldValue("")
                                             onDraftChanged("")
                                             quotedMessage = null
                                             activeActionMessageId = null
@@ -2090,7 +2124,15 @@ fun ChatScreen(
                     }
                 }
 
-                if (showStandaloneThinking) {
+                if (showGroupLiveChorus) {
+                    item(key = "group-live-chorus") {
+                        GroupLiveChorusIndicator(
+                            activeMembers = activeGroupMembers,
+                            allAgents = allAgents,
+                            fallbackToolLabel = session.activeToolLabel,
+                        )
+                    }
+                } else if (showStandaloneThinking) {
                     item(key = "streaming-thinking") {
                         Column(
                             modifier = Modifier
@@ -5581,7 +5623,7 @@ internal fun isSilentReply(msg: ChatMessage): Boolean {
         !msg.isStreaming &&
         msg.attachments.isEmpty() &&
         msg.voiceNote == null &&
-        msg.text.trim().equals("[SILENT]", ignoreCase = true)
+        dev.hermes.android.data.isIntentionalSilenceText(msg.text)
 }
 
 internal fun buildChatTimelineItems(messages: List<ChatMessage>): List<ChatTimelineItem> {
@@ -5856,6 +5898,152 @@ private fun SilentReceiptRow(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupLiveChorusIndicator(
+    activeMembers: List<GroupMemberStatus>,
+    allAgents: List<AgentProfile>,
+    fallbackToolLabel: String?,
+) {
+    val colors = Tinta.colors
+    val reducedMotion = LocalReducedMotion.current
+    val wavePhase = if (reducedMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "groupLiveChorus")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * kotlin.math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1250, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "groupChorusPhase",
+        ).value
+    }
+
+    val label = remember(activeMembers, fallbackToolLabel) {
+        when (activeMembers.size) {
+            0 -> fallbackToolLabel?.let { "Using $it…" } ?: "Thinking…"
+            1 -> {
+                val m = activeMembers[0]
+                when (m.mood) {
+                    BuddyMood.USING_TOOL -> fallbackToolLabel?.let { "${m.displayName} is using $it…" }
+                        ?: "${m.displayName} is working…"
+                    BuddyMood.SPEAKING -> "${m.displayName} is writing…"
+                    else -> "${m.displayName} is thinking…"
+                }
+            }
+            2 -> "${activeMembers[0].displayName} & ${activeMembers[1].displayName} are writing…"
+            3 -> "${activeMembers[0].displayName}, ${activeMembers[1].displayName} & ${activeMembers[2].displayName} are writing…"
+            else -> "${activeMembers[0].displayName}, ${activeMembers[1].displayName} & ${activeMembers.size - 2} others are writing…"
+        }
+    }
+
+    val visibleMembers = activeMembers.take(4)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 4.dp)
+            .testTag("streaming_thinking_indicator"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (visibleMembers.isNotEmpty()) {
+            val avatarSize = 26.dp
+            val stepDp = 18.dp
+            val totalWidth = avatarSize + stepDp * (visibleMembers.size - 1)
+            Box(
+                modifier = Modifier
+                    .width(totalWidth)
+                    .height(34.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                visibleMembers.forEachIndexed { idx, member ->
+                    val agent = allAgents.firstOrNull { it.id == member.agentId }
+                    val bobPx = if (reducedMotion) {
+                        0f
+                    } else {
+                        kotlin.math.sin((wavePhase - idx * 0.85f).toDouble()).toFloat() * 6f
+                    }
+                    val scalePulse = if (reducedMotion) {
+                        1f
+                    } else {
+                        1f + 0.045f * kotlin.math.sin((wavePhase - idx * 0.85f).toDouble()).toFloat()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .offset(x = stepDp * idx)
+                            .graphicsLayer {
+                                translationY = -bobPx
+                                scaleX = scalePulse
+                                scaleY = scalePulse
+                            }
+                            .size(avatarSize + 3.dp)
+                            .clip(CircleShape)
+                            .background(colors.bg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AgentAvatar(
+                            mood = member.mood,
+                            size = avatarSize,
+                            accentColor = Color(agent?.accentHex ?: member.accentHex),
+                            avatarDataUrl = agent?.avatarDataUrl,
+                            buddyShape = agent?.buddyShape ?: member.buddyShape,
+                            animationSeed = member.agentId,
+                            showDisc = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // Rhythmic 3-dot Tinta wave in Electric Sky Blue
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (dotIdx in 0 until 3) {
+                        val pulse = if (reducedMotion) {
+                            0.6f
+                        } else {
+                            ((kotlin.math.sin((wavePhase - dotIdx * 0.9f).toDouble()) + 1.0) / 2.0).toFloat()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(4.5.dp)
+                                .graphicsLayer {
+                                    alpha = 0.30f + 0.70f * pulse
+                                    val s = 0.78f + 0.34f * pulse
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(CircleShape)
+                                .background(colors.accent),
+                        )
                     }
                 }
             }

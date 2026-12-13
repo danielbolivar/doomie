@@ -478,6 +478,7 @@ fun HermesApp(
                                     pushRoute(ScreenRoute.Chat(key))
                                 },
                                 onRefreshKanban = { repository.refreshProjectKanban(project.id) },
+                                onCreateKanbanBoard = { repository.createProjectKanbanBoard(project.id) },
                                 onOpenTask = { task ->
                                     pushRoute(ScreenRoute.KanbanTaskDetail(project.id, task.id))
                                 },
@@ -722,91 +723,6 @@ fun HermesApp(
                 }
                 }
             }
-            }
-
-            // Floating In-App Incoming Alert Banner (cached for smooth exit animation)
-            val banner = state.inAppBanner
-            var renderedBanner by remember { mutableStateOf(banner) }
-            if (banner != null) {
-                renderedBanner = banner
-            }
-            LaunchedEffect(banner?.id) {
-                if (banner != null) {
-                    delay(4500)
-                    repository.dismissInAppBanner()
-                }
-            }
-            AnimatedVisibility(
-                visible = banner != null,
-                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it },
-                exit = fadeOut(tween(170)) + slideOutVertically(tween(200)) { -it },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                val activeBanner = renderedBanner
-                if (activeBanner != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(MintShapes.lg))
-                            .background(if (activeBanner.isApproval) colors.amberSurface else colors.surfaceElevated)
-                            .border(
-                                width = 0.75.dp,
-                                color = if (activeBanner.isApproval) colors.amberBorder else colors.hairlineStrong,
-                                shape = RoundedCornerShape(MintShapes.lg),
-                            )
-                            .clickable {
-                                MintHaptics.tap(view)
-                                repository.dismissInAppBanner()
-                                if (!activeBanner.agentId.isNullOrBlank()) {
-                                    repository.openAgentSession(activeBanner.agentId)
-                                }
-                                pushRoute(ScreenRoute.Chat(activeBanner.sessionKey))
-                            }
-                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
-                            .testTag("in_app_alert_banner"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        MidnightMintBuddy(
-                            mood = if (activeBanner.isApproval) BuddyMood.WAITING_APPROVAL else BuddyMood.HAPPY,
-                            size = 34.dp,
-                            accentColor = Color(activeBanner.accentHex),
-                            shape = activeBanner.buddyShape,
-                            animationSeed = activeBanner.agentId ?: activeBanner.id,
-                            showDisc = false,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeBanner.title,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (activeBanner.isApproval) colors.amber else colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = activeBanner.body,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(
-                            onClick = { repository.dismissInAppBanner() },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Dismiss alert",
-                                tint = colors.inkMuted,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
             }
 
             // Floating Tinta Toast pill (smooth enter/exit + IME-aware)

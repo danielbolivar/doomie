@@ -70,6 +70,7 @@ import dev.hermes.android.security.TokenVault
 import dev.hermes.android.security.VaultTokenProvider
 import dev.hermes.android.widget.DoomieTalkWidget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -307,7 +308,7 @@ data class AppUiState(
             val isMuted = !settings.isAgentNotificationsAllowed(a.id, defaultTalkAgent.id)
             val draft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
             val rawPreview = livePreview ?: a.lastPreview
-            val cleanPreview = if (rawPreview.trim().equals("[SILENT]", ignoreCase = true)) {
+            val cleanPreview = if (isIntentionalSilenceText(rawPreview)) {
                 "Acknowledged silently"
             } else {
                 rawPreview
@@ -351,7 +352,7 @@ data class AppUiState(
             val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
             val groupDraft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
             val rawGroupPreview = livePreview ?: g.lastPreview
-            val cleanGroupPreview = if (rawGroupPreview.trim().equals("[SILENT]", ignoreCase = true)) {
+            val cleanGroupPreview = if (isIntentionalSilenceText(rawGroupPreview)) {
                 "Acknowledged silently"
             } else {
                 rawGroupPreview
@@ -501,6 +502,7 @@ class HermesRepository(
     private val initialCanonicalSyncComplete = AtomicBoolean(false)
     private val explicitlySelectedSessionIds = ConcurrentHashMap<String, String>()
     private val lastNotifiedSignatures = ConcurrentHashMap<String, String>()
+    private val activeGroupPollJobs = ConcurrentHashMap<String, Job>()
     private val directNotificationHandler: NotificationHandler by lazy {
         notificationHandler ?: NotificationHandler(context.applicationContext, tokenVault = tokenVault)
     }
@@ -1597,6 +1599,22 @@ class HermesRepository(
         val newLastAgentMsg = mappedMessages.lastOrNull {
             it.author == MessageAuthor.AGENT && it.text.isNotBlank()
         }
+        val precedingUserDtoForLastAgent = run {
+            val lastAssistantDtoIdx = resumed.messages.indexOfLast {
+                it.role.equals("assistant", ignoreCase = true) && it.text.isNotBlank()
+            }
+            if (lastAssistantDtoIdx > 0) {
+                resumed.messages.subList(0, lastAssistantDtoIdx).lastOrNull {
+                    it.role.equals("user", ignoreCase = true)
+                }
+            } else {
+                null
+            }
+        }
+        val isLastTurnInterAgentOrInternal = isInterAgentOrInternalTurn(
+            precedingUserText = precedingUserDtoForLastAgent?.text,
+            precedingDisplayKind = precedingUserDtoForLastAgent?.displayKind,
+        )
 
         var updatedSession: ChatSession? = null
         var newlyArrivedPreview: String? = null
@@ -1630,13 +1648,15 @@ class HermesRepository(
 
             val agentLastText = newLastAgentMsg?.text?.trim().orEmpty()
             val prevLastText = previousLastAgentMsg?.text?.trim().orEmpty()
+            val isSilentReplyText = isIntentionalSilenceText(agentLastText)
+            val suppressNoiseAlert = isSilentReplyText || isLastTurnInterAgentOrInternal
             val hasNewAssistantMessage = newLastAgentMsg != null &&
                 agentLastText.isNotEmpty() &&
                 agentLastText != prevLastText
 
             val isViewingThisChat = appInForeground.get() && activeChatSessionKey == sessionKey
             val sig = newLastAgentMsg?.let { buildMessageSignature(nextId, it) }
-            if (isViewingThisChat && sig != null) {
+            if ((isViewingThisChat || suppressNoiseAlert) && sig != null) {
                 lastNotifiedSignatures[current.targetId] = sig
             } else if (notifyOnNewMessage && hasNewAssistantMessage && sig != null) {
                 val alreadyNotified = lastNotifiedSignatures[current.targetId] == sig
@@ -1652,11 +1672,19 @@ class HermesRepository(
             val nextAgents = if (current.kind == HomeItemKind.AGENT) {
                 st.agents.map { ag ->
                     if (ag.id == current.targetId) {
-                        val shouldIncrementUnread = notifyOnNewMessage && hasNewAssistantMessage && !isViewingThisChat && newlyArrivedSignature != null
+                        val shouldIncrementUnread = !suppressNoiseAlert &&
+                            notifyOnNewMessage &&
+                            hasNewAssistantMessage &&
+                            !isViewingThisChat &&
+                            newlyArrivedSignature != null
                         ag.copy(
                             lastSessionId = if (explicitlySelectedSessionIds.containsKey(sessionKey)) ag.lastSessionId else nextId,
                             canonicalSessionId = ag.canonicalSessionId ?: if (resumed.title.equals("Bot Chat", ignoreCase = true)) nextId else null,
-                            lastPreview = agentLastText.ifBlank { ag.lastPreview },
+                            lastPreview = when {
+                                isSilentReplyText -> ag.lastPreview.ifBlank { agentLastText }
+                                agentLastText.isNotBlank() -> agentLastText
+                                else -> ag.lastPreview
+                            },
                             lastUpdatedLabel = newLastAgentMsg?.timestampLabel?.takeIf { it.isNotBlank() } ?: ag.lastUpdatedLabel,
                             unreadCount = when {
                                 isViewingThisChat -> 0
@@ -1894,6 +1922,8 @@ class HermesRepository(
                         mentions = mentions,
                         eventId = userMsg.id,
                     )
+                    refreshGroupSessionInternal(targetGroupId)
+                    ensureGroupBackstopPolling(targetGroupId)
                 } else {
                     try {
                         gateway.submitPrompt(
@@ -2395,98 +2425,195 @@ class HermesRepository(
 
     fun openGroupSession(groupId: String) {
         scope.launch(ioDispatcher) {
-            val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
-            val existing = _state.value.sessions[sessionKey]
-            val sinceSeq = existing?.lastSeq?.takeIf { it > 0L }
-
-            val groupStateEl = runCatching { gateway.getGroupState(groupId) }.getOrNull()
-            val logEvents = runCatching { gateway.getGroupLog(groupId, sinceSeq = sinceSeq) }
-                .getOrDefault(emptyList())
-
-            val stateObj = groupStateEl as? JsonObject
-            val driverStatus = (stateObj?.get("driver_status") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val parsedMembers = parseGroupMembersFromState(stateObj)
-
-            val currentAgents = _state.value.agents
-            val incomingMsgs = logEvents.map { ev ->
-                val matchedAgent = currentAgents.firstOrNull {
-                    it.id.equals(ev.actor, ignoreCase = true) ||
-                        it.displayName.equals(ev.actor, ignoreCase = true)
-                }
-                val isUser = ev.actor.equals("user", ignoreCase = true) ||
-                    ev.actor.equals("human", ignoreCase = true)
-                val isSystem = ev.kind.equals("system", ignoreCase = true)
-                ChatMessage(
-                    id = ev.eventId.ifBlank { "ge-${ev.seq}" },
-                    author = when {
-                        isUser -> MessageAuthor.USER
-                        isSystem -> MessageAuthor.SYSTEM
-                        else -> MessageAuthor.AGENT
-                    },
-                    senderId = ev.actor,
-                    senderName = matchedAgent?.displayName ?: ev.actor.replaceFirstChar { it.uppercase() },
-                    senderAccentHex = matchedAgent?.accentHex ?: 0xFF60A5FA,
-                    text = ev.text,
-                    timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatMessageTimestamp(ev.createdAt)
-                        .ifBlank { dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()) },
-                    seq = ev.seq,
-                )
+            val isWorking = refreshGroupSessionInternal(groupId)
+            if (isWorking) {
+                ensureGroupBackstopPolling(groupId)
             }
-
-            val groupObj = _state.value.groups.firstOrNull { it.id == groupId }
-            val resolvedMembers = parsedMembers.ifEmpty {
-                groupObj?.memberStatuses.orEmpty().ifEmpty {
-                    groupObj?.memberIds.orEmpty().mapIndexed { idx, id ->
-                        val ag = currentAgents.firstOrNull { it.id == id }
-                        val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
-                        GroupMemberStatus(
-                            agentId = id,
-                            displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
-                            accentHex = ag?.accentHex ?: accents[idx % accents.size],
-                            mood = ag?.mood ?: BuddyMood.IDLE,
-                        )
-                    }
-                }
-            }
-
-            var toPersist: ChatSession? = null
-            _state.update { st ->
-                val base = st.sessions[sessionKey] ?: ChatSession(
-                    id = groupId,
-                    kind = HomeItemKind.GROUP,
-                    targetId = groupId,
-                    title = groupObj?.name ?: groupId,
-                    subtitle = "${resolvedMembers.size} agents",
-                    groupId = groupId,
-                )
-                val existingIds = base.messages.mapTo(HashSet()) { it.id }
-                val mergedMsgs = (base.messages + incomingMsgs.filter { it.id !in existingIds })
-                    .sortedBy { it.seq }
-                val maxSeq = maxOf(base.lastSeq, logEvents.maxOfOrNull { it.seq } ?: 0L)
-                val next = base.copy(
-                    messages = mergedMsgs,
-                    groupMembers = resolvedMembers,
-                    lastSeq = maxSeq,
-                    subtitle = driverStatus.ifBlank { "${resolvedMembers.size} agents" },
-                )
-                toPersist = next
-                st.copy(
-                    groups = st.groups.map { g ->
-                        if (g.id == groupId) {
-                            g.copy(
-                                driverStatus = driverStatus.ifBlank { g.driverStatus },
-                                memberStatuses = resolvedMembers.ifEmpty { g.memberStatuses },
-                                latestSeq = maxOf(g.latestSeq, maxSeq),
-                            )
-                        } else {
-                            g
-                        }
-                    },
-                    sessions = st.sessions + (sessionKey to next),
-                )
-            }
-            toPersist?.let { persistSessionAsync(sessionKey, it) }
         }
+    }
+
+    private fun ensureGroupBackstopPolling(groupId: String) {
+        val existing = activeGroupPollJobs[groupId]
+        if (existing != null && existing.isActive) return
+        val job = scope.launch(ioDispatcher) {
+            try {
+                repeat(45) {
+                    delay(2200L)
+                    if (_state.value.connectionState !is ConnectionState.Connected) return@launch
+                    val stillWorking = refreshGroupSessionInternal(groupId)
+                    if (!stillWorking) return@launch
+                }
+                // Safety timeout: never leave a group stuck streaming indefinitely
+                val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
+                _state.update { st ->
+                    val cur = st.sessions[sessionKey] ?: return@update st
+                    if (!cur.isStreaming && cur.groupMembers.none { it.mood != BuddyMood.IDLE }) return@update st
+                    st.copy(
+                        sessions = st.sessions + (
+                            sessionKey to cur.copy(
+                                isStreaming = false,
+                                activeMood = BuddyMood.IDLE,
+                                activeToolLabel = null,
+                                groupMembers = cur.groupMembers.map { it.copy(mood = BuddyMood.IDLE) },
+                            )
+                        ),
+                    )
+                }
+            } finally {
+                activeGroupPollJobs.remove(groupId)
+            }
+        }
+        activeGroupPollJobs[groupId] = job
+    }
+
+    private suspend fun refreshGroupSessionInternal(groupId: String): Boolean {
+        val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
+        val existing = _state.value.sessions[sessionKey]
+        val sinceSeq = existing?.lastSeq?.takeIf { it > 0L }
+
+        val groupStateEl = runCatching { gateway.getGroupState(groupId) }.getOrNull()
+        val logEvents = runCatching { gateway.getGroupLog(groupId, sinceSeq = sinceSeq) }
+            .getOrDefault(emptyList())
+
+        val stateObj = groupStateEl as? JsonObject
+        val roomObj = (stateObj?.get("room") as? JsonObject) ?: stateObj
+        val driverObj = stateObj?.get("driver_status") as? JsonObject
+        val legacyDriverStatus = (stateObj?.get("driver_status") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val isWorking = (driverObj?.get("working") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
+            ?: (legacyDriverStatus.equals("working", ignoreCase = true) || legacyDriverStatus.equals("running", ignoreCase = true))
+        val isBlocked = (driverObj?.get("blocked") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
+
+        val memberActivity = mutableMapOf<String, Pair<String, String?>>()
+        (driverObj?.get("member_activity") as? JsonArray)?.forEach { item ->
+            val actObj = item as? JsonObject ?: return@forEach
+            val mid = (actObj["member_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@forEach
+            val stStr = (actObj["status"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
+            val toolStr = (actObj["tool"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            memberActivity[mid.lowercase()] = stStr to toolStr
+        }
+        (driverObj?.get("pending_actions") as? JsonArray)?.forEach { item ->
+            val actObj = item as? JsonObject ?: return@forEach
+            val kindStr = (actObj["kind"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
+            val mid = (actObj["member_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            if (kindStr == "approval" && mid != null) {
+                memberActivity[mid.lowercase()] = "waiting_approval" to null
+            }
+        }
+        val activeToolLabel = memberActivity.values.firstNotNullOfOrNull { it.second }
+
+        val parsedMembers = parseGroupMembersFromState(roomObj, memberActivity)
+
+        val currentAgents = _state.value.agents
+        val incomingMsgs = logEvents.mapNotNull { ev ->
+            val kindLower = ev.kind.trim().lowercase()
+            if (ev.text.isBlank()) return@mapNotNull null
+            if (kindLower.startsWith("room.") && kindLower != "room.system") return@mapNotNull null
+            val matchedAgent = currentAgents.firstOrNull {
+                it.id.equals(ev.actor, ignoreCase = true) ||
+                    it.displayName.equals(ev.actor, ignoreCase = true)
+            }
+            val isUser = kindLower == "message.user" ||
+                ev.actor.equals("user", ignoreCase = true) ||
+                ev.actor.equals("human", ignoreCase = true)
+            val isSystem = kindLower == "system" || kindLower == "room.system"
+            ChatMessage(
+                id = ev.eventId.ifBlank { "ge-${ev.seq}" },
+                author = when {
+                    isUser -> MessageAuthor.USER
+                    isSystem -> MessageAuthor.SYSTEM
+                    else -> MessageAuthor.AGENT
+                },
+                senderId = ev.actor,
+                senderName = matchedAgent?.displayName ?: ev.actor.replaceFirstChar { it.uppercase() },
+                senderAccentHex = matchedAgent?.accentHex ?: 0xFF60A5FA,
+                text = ev.text,
+                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatMessageTimestamp(ev.createdAt)
+                    .ifBlank { dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()) },
+                seq = ev.seq,
+            )
+        }
+
+        val groupObj = _state.value.groups.firstOrNull { it.id == groupId }
+        val resolvedMembers = parsedMembers.ifEmpty {
+            groupObj?.memberStatuses.orEmpty().map { m ->
+                val act = memberActivity[m.agentId.lowercase()]
+                val liveMood = moodFromGroupActivity(act?.first, act?.second)
+                m.copy(mood = liveMood)
+            }.ifEmpty {
+                groupObj?.memberIds.orEmpty().mapIndexed { idx, id ->
+                    val ag = currentAgents.firstOrNull { it.id == id }
+                    val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
+                    val act = memberActivity[id.lowercase()]
+                    GroupMemberStatus(
+                        agentId = id,
+                        displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
+                        accentHex = ag?.accentHex ?: accents[idx % accents.size],
+                        mood = moodFromGroupActivity(act?.first, act?.second),
+                    )
+                }
+            }
+        }
+        val effectiveWorking = isWorking || resolvedMembers.any {
+            it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
+        }
+
+        var toPersist: ChatSession? = null
+        _state.update { st ->
+            val base = st.sessions[sessionKey] ?: ChatSession(
+                id = groupId,
+                kind = HomeItemKind.GROUP,
+                targetId = groupId,
+                title = groupObj?.name ?: groupId,
+                subtitle = "${resolvedMembers.size} agents",
+                groupId = groupId,
+            )
+            val existingIds = base.messages.mapTo(HashSet()) { it.id }
+            val existingUserTexts = base.messages
+                .filter { it.author == MessageAuthor.USER && it.seq == 0L }
+                .mapTo(HashSet()) { it.text.trim() }
+            val filteredBase = base.messages.filterNot { local ->
+                local.author == MessageAuthor.USER && local.seq == 0L &&
+                    incomingMsgs.any { inc -> inc.author == MessageAuthor.USER && (inc.id == local.id || inc.text.trim() == local.text.trim()) }
+            }
+            val keptIds = filteredBase.mapTo(HashSet()) { it.id }
+            val newUnique = incomingMsgs.filter { it.id !in keptIds && !(it.author == MessageAuthor.USER && it.id in existingIds && it.text.trim() in existingUserTexts) }
+            val mergedMsgs = (filteredBase + newUnique)
+                .sortedWith(compareBy<ChatMessage> { if (it.seq > 0L) 0 else 1 }.thenBy { it.seq })
+            val maxSeq = maxOf(base.lastSeq, logEvents.maxOfOrNull { it.seq } ?: 0L)
+            val resolvedSubtitle = "${resolvedMembers.size} agents"
+            val next = base.copy(
+                messages = mergedMsgs,
+                groupMembers = resolvedMembers,
+                lastSeq = maxSeq,
+                subtitle = resolvedSubtitle,
+                isStreaming = effectiveWorking,
+                activeMood = when {
+                    isBlocked -> BuddyMood.WAITING_APPROVAL
+                    effectiveWorking -> BuddyMood.THINKING
+                    else -> BuddyMood.IDLE
+                },
+                activeToolLabel = if (effectiveWorking) activeToolLabel else null,
+            )
+            toPersist = next
+            st.copy(
+                groups = st.groups.map { g ->
+                    if (g.id == groupId) {
+                        g.copy(
+                            driverStatus = if (effectiveWorking) "working" else "idle",
+                            isActive = effectiveWorking,
+                            memberStatuses = resolvedMembers.ifEmpty { g.memberStatuses },
+                            latestSeq = maxOf(g.latestSeq, maxSeq),
+                        )
+                    } else {
+                        g
+                    }
+                },
+                sessions = st.sessions + (sessionKey to next),
+            )
+        }
+        toPersist?.let { persistSessionAsync(sessionKey, it) }
+        return effectiveWorking
     }
 
     fun createGroup(name: String, memberIds: List<String>, context: String? = null) {
@@ -2564,23 +2691,60 @@ class HermesRepository(
     }
 
     fun stopGroup(roomId: String) {
+        activeGroupPollJobs.remove(roomId)?.cancel()
+        val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, roomId)
+        _state.update { st ->
+            val cur = st.sessions[sessionKey]
+            st.copy(
+                groups = st.groups.map { g ->
+                    if (g.id == roomId) {
+                        g.copy(
+                            driverStatus = "idle",
+                            isActive = false,
+                            memberStatuses = g.memberStatuses.map { it.copy(mood = BuddyMood.IDLE) },
+                        )
+                    } else {
+                        g
+                    }
+                },
+                sessions = if (cur != null) {
+                    st.sessions + (
+                        sessionKey to cur.copy(
+                            isStreaming = false,
+                            activeMood = BuddyMood.IDLE,
+                            activeToolLabel = null,
+                            groupMembers = cur.groupMembers.map { it.copy(mood = BuddyMood.IDLE) },
+                        )
+                    )
+                } else {
+                    st.sessions
+                },
+            )
+        }
         scope.launch(ioDispatcher) {
             runCatching { gateway.stopGroup(roomId) }
                 .onFailure { err -> showToast(err.message ?: "Failed to stop group") }
+            refreshGroupSessionInternal(roomId)
         }
     }
 
     fun continueGroup(roomId: String) {
         scope.launch(ioDispatcher) {
-            runCatching { gateway.continueGroup(roomId) }
-                .onFailure { err -> showToast(err.message ?: "Failed to continue group") }
+            runCatching {
+                gateway.continueGroup(roomId)
+                refreshGroupSessionInternal(roomId)
+                ensureGroupBackstopPolling(roomId)
+            }.onFailure { err -> showToast(err.message ?: "Failed to continue group") }
         }
     }
 
     fun retryGroup(roomId: String) {
         scope.launch(ioDispatcher) {
-            runCatching { gateway.retryGroup(roomId) }
-                .onFailure { err -> showToast(err.message ?: "Failed to retry group") }
+            runCatching {
+                gateway.retryGroup(roomId)
+                refreshGroupSessionInternal(roomId)
+                ensureGroupBackstopPolling(roomId)
+            }.onFailure { err -> showToast(err.message ?: "Failed to retry group") }
         }
     }
 
@@ -2915,22 +3079,51 @@ class HermesRepository(
         _state.update { it.copy(kanbanBoards = boards) }
     }
 
-    private fun resolveBoardSlugForProject(project: HermesProject?): String? {
+    private fun resolveBoardForProject(project: HermesProject?): KanbanBoardSummary? {
         if (project == null) return null
-        project.boardSlug?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         val knownBoards = _state.value.kanbanBoards
-        if (knownBoards.isNotEmpty()) {
-            val labelNorm = project.label.trim().lowercase()
-            val idNorm = project.id.trim().lowercase()
-            val matched = knownBoards.firstOrNull { b ->
-                b.slug.equals(labelNorm, ignoreCase = true) ||
-                    b.name.equals(labelNorm, ignoreCase = true) ||
-                    b.slug.equals(idNorm, ignoreCase = true)
-            }
-            if (matched != null) return matched.slug
+        val explicitSlug = project.boardSlug?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitSlug != null) {
+            return knownBoards.firstOrNull { it.slug.equals(explicitSlug, ignoreCase = true) }
+                ?: KanbanBoardSummary(slug = explicitSlug, name = explicitSlug)
         }
-        return null
+        if (knownBoards.isEmpty()) return null
+
+        val idNorm = project.id.trim()
+        val labelNorm = project.label.trim()
+        val labelSlug = labelNorm.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        val pathNorm = project.path.trim().trimEnd('/')
+
+        // 1. Exact server-side project_id binding
+        knownBoards.firstOrNull { b ->
+            !b.projectId.isNullOrBlank() && b.projectId.equals(idNorm, ignoreCase = true)
+        }?.let { return it }
+
+        // 2. Exact repo/workdir path binding
+        if (pathNorm.isNotEmpty()) {
+            knownBoards.firstOrNull { b ->
+                val boardPath = b.defaultWorkdir?.trim()?.trimEnd('/').orEmpty()
+                boardPath.isNotEmpty() && boardPath.equals(pathNorm, ignoreCase = true)
+            }?.let { return it }
+        }
+
+        // 3. Exact slug or name match (never accidentally matching "default" unless project itself is "default")
+        return knownBoards.firstOrNull { b ->
+            val isDefaultBoard = b.slug.equals("default", ignoreCase = true)
+            if (isDefaultBoard && !labelNorm.equals("default", ignoreCase = true) && !idNorm.equals("default", ignoreCase = true)) {
+                false
+            } else {
+                b.slug.equals(idNorm, ignoreCase = true) ||
+                    b.slug.equals(labelNorm, ignoreCase = true) ||
+                    (labelSlug.isNotEmpty() && b.slug.equals(labelSlug, ignoreCase = true)) ||
+                    b.name.equals(labelNorm, ignoreCase = true) ||
+                    (!b.projectName.isNullOrBlank() && b.projectName.equals(labelNorm, ignoreCase = true))
+            }
+        }
     }
+
+    private fun resolveBoardSlugForProject(project: HermesProject?): String? =
+        resolveBoardForProject(project)?.slug
 
     fun refreshProjectKanban(projectId: String) {
         scope.launch(ioDispatcher) {
@@ -2938,13 +3131,104 @@ class HermesRepository(
         }
     }
 
+    fun createProjectKanbanBoard(projectId: String) {
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) {
+            showToast("Connect to a server first")
+            return
+        }
+        val project = _state.value.projects.firstOrNull { it.id == projectId } ?: return
+        scope.launch(ioDispatcher) {
+            _state.update { st ->
+                val cur = st.projectKanban[projectId] ?: ProjectKanbanState(isAvailable = false)
+                st.copy(projectKanban = st.projectKanban + (projectId to cur.copy(isLoading = true, errorMessage = null)))
+            }
+            if (_state.value.kanbanBoards.isEmpty()) {
+                refreshKanbanBoardsInternal()
+            }
+            val existingSlugs = _state.value.kanbanBoards.mapTo(HashSet()) { it.slug.lowercase() }
+            val rawSlug = project.label.trim().lowercase()
+                .replace(Regex("[^a-z0-9]+"), "-")
+                .trim('-')
+                .ifBlank { project.id.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-') }
+                .ifBlank { "board" }
+            val candidateSlug = when {
+                rawSlug !in existingSlugs && rawSlug != "default" -> rawSlug
+                "$rawSlug-board" !in existingSlugs -> "$rawSlug-board"
+                else -> "$rawSlug-${(nowMillis() % 10_000L)}"
+            }
+            val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+            runCatching {
+                httpClient.createKanbanBoard(
+                    baseUrl = serverUrl,
+                    slug = candidateSlug,
+                    name = project.label.ifBlank { candidateSlug },
+                    projectId = project.id,
+                    bearerToken = token,
+                )
+            }.onSuccess { created ->
+                _state.update { st ->
+                    val nextBoards = (st.kanbanBoards.filterNot { it.slug.equals(created.slug, ignoreCase = true) } + created)
+                    st.copy(
+                        kanbanBoards = nextBoards,
+                        projectKanban = st.projectKanban + (
+                            projectId to ProjectKanbanState(
+                                boardSlug = created.slug,
+                                boardName = created.name.ifBlank { created.slug },
+                                tasks = emptyList(),
+                                isLoading = false,
+                                isAvailable = true,
+                                errorMessage = null,
+                            )
+                        ),
+                    )
+                }
+                showToast("Kanban board created")
+                refreshProjectKanbanInternal(projectId)
+            }.onFailure { err ->
+                _state.update { st ->
+                    val cur = st.projectKanban[projectId] ?: ProjectKanbanState(isAvailable = false)
+                    st.copy(projectKanban = st.projectKanban + (projectId to cur.copy(isLoading = false)))
+                }
+                showToast(err.message ?: "Failed to create Kanban board")
+            }
+        }
+    }
+
     private suspend fun refreshProjectKanbanInternal(projectId: String) {
         val serverUrl = _state.value.settings.serverUrl
         if (serverUrl.isBlank()) return
+        if (_state.value.kanbanBoards.isEmpty()) {
+            refreshKanbanBoardsInternal()
+        }
         val project = _state.value.projects.firstOrNull { it.id == projectId }
-        val slug = resolveBoardSlugForProject(project)
+        val resolvedBoard = resolveBoardForProject(project)
+        val slug = resolvedBoard?.slug
+        if (slug.isNullOrBlank()) {
+            // Never fall back to fetching the server's global default board (e.g. "second-brain")
+            // for projects that have no linked Kanban board!
+            runCatching { localCache.replaceProjectKanbanTasks(projectId, emptyList()) }
+            _state.update { st ->
+                st.copy(
+                    projectKanban = st.projectKanban + (
+                        projectId to ProjectKanbanState(
+                            boardSlug = "",
+                            boardName = "",
+                            tasks = emptyList(),
+                            isLoading = false,
+                            isAvailable = false,
+                            errorMessage = null,
+                        )
+                    ),
+                )
+            }
+            return
+        }
         _state.update { st ->
-            val current = st.projectKanban[projectId] ?: ProjectKanbanState(boardSlug = slug.orEmpty())
+            val current = st.projectKanban[projectId] ?: ProjectKanbanState(
+                boardSlug = slug,
+                boardName = resolvedBoard.name,
+            )
             st.copy(projectKanban = st.projectKanban + (projectId to current.copy(isLoading = true, errorMessage = null)))
         }
         val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
@@ -2952,13 +3236,13 @@ class HermesRepository(
             httpClient.fetchKanbanBoard(baseUrl = serverUrl, boardSlug = slug, bearerToken = token)
         }
         result.onSuccess { tasks ->
-            val resolvedSlug = tasks.firstOrNull()?.boardSlug?.takeIf { it.isNotBlank() } ?: slug.orEmpty()
             runCatching { localCache.replaceProjectKanbanTasks(projectId, tasks) }
             _state.update { st ->
                 st.copy(
                     projectKanban = st.projectKanban + (
                         projectId to ProjectKanbanState(
-                            boardSlug = resolvedSlug,
+                            boardSlug = slug,
+                            boardName = resolvedBoard.name.ifBlank { slug },
                             tasks = tasks,
                             isLoading = false,
                             isAvailable = true,
@@ -2970,7 +3254,10 @@ class HermesRepository(
         }.onFailure { err ->
             val isNotFound = err.message.orEmpty().contains("HTTP 404")
             _state.update { st ->
-                val current = st.projectKanban[projectId] ?: ProjectKanbanState(boardSlug = slug.orEmpty())
+                val current = st.projectKanban[projectId] ?: ProjectKanbanState(
+                    boardSlug = slug,
+                    boardName = resolvedBoard.name,
+                )
                 st.copy(
                     projectKanban = st.projectKanban + (
                         projectId to current.copy(
@@ -3001,6 +3288,10 @@ class HermesRepository(
         val project = _state.value.projects.firstOrNull { it.id == projectId }
         val slug = _state.value.projectKanban[projectId]?.boardSlug?.takeIf { it.isNotBlank() }
             ?: resolveBoardSlugForProject(project)
+        if (slug.isNullOrBlank()) {
+            showToast("No Kanban board linked to this project")
+            return
+        }
         scope.launch(ioDispatcher) {
             val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
             runCatching {
@@ -3501,6 +3792,8 @@ class HermesRepository(
                         mentions = emptyList(),
                         eventId = msgId,
                     )
+                    refreshGroupSessionInternal(targetGroupId)
+                    ensureGroupBackstopPolling(targetGroupId)
                 } else {
                     try {
                         gateway.submitPrompt(
@@ -3678,33 +3971,17 @@ class HermesRepository(
     private fun notifyIfBackground(parsed: ParsedPushNotification) {
         val current = _state.value
         if (!current.settings.privateNotificationsEnabled) return
+        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || isInterAgentTriggerText(parsed.body))) {
+            return
+        }
         val allowed = current.settings.isAgentNotificationsAllowed(
             agentId = parsed.agentId,
             defaultAgentId = current.defaultTalkAgent.id,
         )
         if (!allowed) return
 
+        // Never interrupt with floating in-app banners while Doomie is in the foreground.
         if (appInForeground.get()) {
-            val targetKey = parsed.agentId?.takeIf { it.isNotBlank() }?.let {
-                PinnedEntry.keyFor(HomeItemKind.AGENT, it)
-            } ?: current.sessions.entries.firstOrNull { it.value.id == parsed.sessionId }?.key
-            if (!targetKey.isNullOrBlank() && activeChatSessionKey != null && activeChatSessionKey != targetKey) {
-                val agent = current.agents.firstOrNull { it.id == parsed.agentId }
-                _state.update {
-                    it.copy(
-                        inAppBanner = InAppAlertBanner(
-                            id = "banner-${nowMillis()}",
-                            sessionKey = targetKey,
-                            agentId = parsed.agentId,
-                            title = parsed.title,
-                            body = parsed.body,
-                            accentHex = agent?.accentHex ?: 0xFF60A5FA,
-                            buddyShape = agent?.buddyShape ?: BuddyShape.defaultFor(parsed.agentId ?: "doomie"),
-                            isApproval = parsed.type == "approval" || parsed.type == "clarify" || parsed.type == "secret",
-                        ),
-                    )
-                }
-            }
             return
         }
 
@@ -4268,9 +4545,15 @@ class HermesRepository(
                     )
                 }
                 completedTargetId?.let { targetId ->
-                    completedSessionKey = _state.value.sessions.entries
+                    val completedEntry = _state.value.sessions.entries
                         .firstOrNull { it.value.id == event.sessionId }
-                        ?.key
+                    completedSessionKey = completedEntry?.key
+                    val precedingUserMsg = completedEntry?.value?.messages
+                        ?.dropLast(if (completedFinalMessage != null) 1 else 0)
+                        ?.lastOrNull { it.author == MessageAuthor.USER }
+                    val isSilentReplyText = isIntentionalSilenceText(finalPreviewText)
+                    val suppressNoiseAlert = isSilentReplyText ||
+                        isInterAgentTriggerText(precedingUserMsg?.text.orEmpty())
                     val isViewingChat = appInForeground.get() && activeChatSessionKey == completedSessionKey
                     val msgSig = completedFinalMessage?.let { buildMessageSignature(event.sessionId, it) }
                     if (msgSig != null) {
@@ -4282,9 +4565,13 @@ class HermesRepository(
                                 if (ag.id == targetId) {
                                     ag.copy(
                                         mood = BuddyMood.HAPPY,
-                                        lastPreview = finalPreviewText.ifBlank { ag.lastPreview },
+                                        lastPreview = when {
+                                            isSilentReplyText -> ag.lastPreview.ifBlank { finalPreviewText }
+                                            finalPreviewText.isNotBlank() -> finalPreviewText
+                                            else -> ag.lastPreview
+                                        },
                                         lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
-                                        unreadCount = if (!isViewingChat && finalPreviewText.isNotBlank()) ag.unreadCount + 1 else ag.unreadCount,
+                                        unreadCount = if (!isViewingChat && !suppressNoiseAlert && finalPreviewText.isNotBlank()) ag.unreadCount + 1 else ag.unreadCount,
                                     )
                                 } else {
                                     ag
@@ -4294,7 +4581,7 @@ class HermesRepository(
                     }
                     persistCatalogAsync()
                     syncBackgroundServiceState()
-                    if (finalPreviewText.isNotBlank()) {
+                    if (finalPreviewText.isNotBlank() && !suppressNoiseAlert) {
                         val agentName = _state.value.agents.firstOrNull { it.id == targetId }?.displayName ?: "Doomie"
                         notifyIfBackground(
                             ParsedPushNotification(
@@ -4826,7 +5113,21 @@ class HermesRepository(
         }
     }
 
-    private fun parseGroupMembersFromState(obj: JsonObject?): List<GroupMemberStatus> {
+    private fun moodFromGroupActivity(status: String?, tool: String?): BuddyMood {
+        return when (status?.trim()?.lowercase()) {
+            "waiting_approval", "approval" -> BuddyMood.WAITING_APPROVAL
+            "running", "speaking", "streaming" -> if (!tool.isNullOrBlank()) BuddyMood.USING_TOOL else BuddyMood.SPEAKING
+            "queued", "thinking", "busy" -> BuddyMood.THINKING
+            "using_tool", "tool" -> BuddyMood.USING_TOOL
+            "sleeping", "offline" -> BuddyMood.SLEEPING
+            else -> BuddyMood.IDLE
+        }
+    }
+
+    private fun parseGroupMembersFromState(
+        obj: JsonObject?,
+        memberActivity: Map<String, Pair<String, String?>> = emptyMap(),
+    ): List<GroupMemberStatus> {
         if (obj == null) return emptyList()
         val arr = obj["members"] as? JsonArray ?: return emptyList()
         val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A, 0xFFF472B6)
@@ -4836,34 +5137,39 @@ class HermesRepository(
                 is JsonPrimitive -> {
                     val id = elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
                     val ag = currentAgents.firstOrNull { it.id == id }
+                    val act = memberActivity[id.lowercase()]
                     GroupMemberStatus(
                         agentId = id,
                         displayName = ag?.displayName ?: id.replaceFirstChar { it.uppercase() },
                         accentHex = ag?.accentHex ?: accents[idx % accents.size],
-                        mood = ag?.mood ?: BuddyMood.IDLE,
+                        mood = moodFromGroupActivity(act?.first, act?.second),
                     )
                 }
                 is JsonObject -> {
-                    val id = listOf("agent_id", "id", "member_id", "name", "profile")
+                    val profileId = listOf("profile", "agent_id", "id", "member_id", "name")
                         .firstNotNullOfOrNull { k -> (elem[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
                         ?: return@mapIndexedNotNull null
-                    val ag = currentAgents.firstOrNull { it.id == id }
+                    val memberKey = (elem["member_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: profileId
+                    val ag = currentAgents.firstOrNull {
+                        it.id.equals(profileId, ignoreCase = true) || it.id.equals(memberKey, ignoreCase = true)
+                    }
                     val displayName = listOf("display_name", "displayName", "name")
                         .firstNotNullOfOrNull { k -> (elem[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
                         ?: ag?.displayName
-                        ?: id.replaceFirstChar { it.uppercase() }
-                    val moodRaw = (elem["mood"] as? JsonPrimitive)?.contentOrNull
+                        ?: profileId.replaceFirstChar { it.uppercase() }
+                    val act = memberActivity[memberKey.lowercase()] ?: memberActivity[profileId.lowercase()]
+                    val fallbackMoodRaw = (elem["mood"] as? JsonPrimitive)?.contentOrNull
                         ?: (elem["status"] as? JsonPrimitive)?.contentOrNull
-                    val mood = when (moodRaw?.trim()?.lowercase()) {
-                        "thinking", "busy", "running" -> BuddyMood.THINKING
-                        "using_tool", "tool" -> BuddyMood.USING_TOOL
-                        "waiting_approval", "approval" -> BuddyMood.WAITING_APPROVAL
-                        "speaking", "streaming" -> BuddyMood.SPEAKING
-                        "sleeping", "offline" -> BuddyMood.SLEEPING
-                        else -> BuddyMood.IDLE
+                    val mood = if (act != null) {
+                        moodFromGroupActivity(act.first, act.second)
+                    } else if (!fallbackMoodRaw.isNullOrBlank()) {
+                        moodFromGroupActivity(fallbackMoodRaw, null)
+                    } else {
+                        BuddyMood.IDLE
                     }
                     GroupMemberStatus(
-                        agentId = id,
+                        agentId = ag?.id ?: profileId,
                         displayName = displayName,
                         accentHex = ag?.accentHex ?: accents[idx % accents.size],
                         mood = mood,
@@ -5128,4 +5434,77 @@ class HermesRepository(
             return enrichedServer
         }
     }
+}
+
+private val SILENT_EXACT_MARKERS = setOf(
+    "[SILENT]",
+    "SILENT",
+    "NO_REPLY",
+    "NO REPLY",
+    "[NO_REPLY]",
+    "[NO REPLY]",
+    "[静默]",
+    "静默",
+    "[沉默]",
+    "沉默",
+    "[审核]",
+    "审核",
+)
+
+private val SILENT_PREFIX_MARKERS = listOf("[SILENT]", "[NO_REPLY]", "[NO REPLY]")
+
+private val INTERNAL_TURN_DISPLAY_KINDS = setOf(
+    "internal_notification",
+    "process_complete",
+    "async_delegation_complete",
+    "plugin_card",
+    "bot_dm",
+    "hidden",
+)
+
+private val INTER_AGENT_STAMP_REGEX = Regex("""^Message from .+\(@[A-Za-z0-9_-]+\):""")
+private val BRACKET_OPEN_WS_REGEX = Regex("""\[\s+""")
+private val BRACKET_CLOSE_WS_REGEX = Regex("""\s+]""")
+private val MULTI_WS_REGEX = Regex("""\s+""")
+
+internal fun isIntentionalSilenceText(text: String): Boolean {
+    val cleaned = buildString(text.length) {
+        for (ch in text) {
+            if (Character.getType(ch) != Character.FORMAT.toInt()) {
+                append(ch)
+            }
+        }
+    }.trim()
+    if (cleaned.isEmpty()) return false
+    val normalized = cleaned
+        .replace(BRACKET_OPEN_WS_REGEX, "[")
+        .replace(BRACKET_CLOSE_WS_REGEX, "]")
+        .replace(MULTI_WS_REGEX, " ")
+        .uppercase()
+    if (normalized in SILENT_EXACT_MARKERS) return true
+    val depunctuated = normalized.trim { ch ->
+        ch != '[' && ch != ']' && (ch in ".,!?;:*`'\"~-_")
+    }.trim()
+    if (depunctuated in SILENT_EXACT_MARKERS) return true
+    return SILENT_PREFIX_MARKERS.any { prefix ->
+        normalized.startsWith("$prefix ") || depunctuated.startsWith("$prefix ")
+    }
+}
+
+internal fun isInterAgentTriggerText(text: String): Boolean {
+    val trimmed = text.trimStart()
+    if (trimmed.isEmpty()) return false
+    return trimmed.startsWith("Message from 🤖") || INTER_AGENT_STAMP_REGEX.containsMatchIn(trimmed)
+}
+
+internal fun isInterAgentOrInternalTurn(
+    precedingUserText: String?,
+    precedingDisplayKind: String?,
+): Boolean {
+    if (!precedingDisplayKind.isNullOrBlank() &&
+        precedingDisplayKind.trim().lowercase() in INTERNAL_TURN_DISPLAY_KINDS
+    ) {
+        return true
+    }
+    return !precedingUserText.isNullOrBlank() && isInterAgentTriggerText(precedingUserText)
 }

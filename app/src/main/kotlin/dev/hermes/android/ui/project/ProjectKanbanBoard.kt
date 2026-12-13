@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -228,6 +229,7 @@ fun ProjectKanbanBoard(
     onRefresh: () -> Unit,
     onOpenTask: (KanbanTask) -> Unit,
     onDispatchBoard: () -> Unit,
+    onCreateBoard: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -278,15 +280,52 @@ fun ProjectKanbanBoard(
                     )
                 }
                 Text(
-                    text = "Kanban board not enabled.",
+                    text = "No Kanban board linked.",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                 )
                 Text(
-                    text = "Enable the Kanban plugin on your Hermes server to manage project tasks here.",
+                    text = "Create a dedicated Kanban board for this project to track tasks here.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkMuted,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
+                if (onCreateBoard != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onCreateBoard()
+                        },
+                        enabled = !kanbanState.isLoading,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                        ),
+                        modifier = Modifier
+                            .height(MintTouch.std)
+                            .testTag("create_kanban_board_button"),
+                    ) {
+                        if (kanbanState.isLoading) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.onPrimary,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Creating…", style = MaterialTheme.typography.labelLarge)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Create Kanban board", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
             }
             return@PullToRefreshBox
         }
@@ -296,6 +335,34 @@ fun ProjectKanbanBoard(
                 .fillMaxSize()
                 .testTag("project_kanban_board"),
         ) {
+            val linkedBoardLabel = kanbanState.boardName.ifBlank { kanbanState.boardSlug }
+            if (linkedBoardLabel.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Board",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                    Text(
+                        text = linkedBoardLabel,
+                        style = HermesMonoStyle.copy(fontSize = 11.5.sp),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             // S3 Flat Tonal Stage Selector Rail (0 borders, flat surface -> surface3)
             Row(
                 modifier = Modifier
