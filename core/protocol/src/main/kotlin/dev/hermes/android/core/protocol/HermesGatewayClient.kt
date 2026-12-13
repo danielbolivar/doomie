@@ -43,6 +43,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.Base64
 import java.util.UUID
@@ -76,6 +77,7 @@ class HermesGatewayClient(
     private val trackedSessions = ConcurrentHashMap<String, String>()
     private val subscribedSessions = ConcurrentHashMap<String, String>()
     private val sessionExecutionGenerations = ConcurrentHashMap<String, Long>()
+    private val promptExecutionGenerations = ConcurrentHashMap<String, Long>()
     private val networkSignal = Channel<Unit>(Channel.CONFLATED)
 
     fun isSessionSubscribed(sessionId: String): Boolean =
@@ -594,22 +596,27 @@ class HermesGatewayClient(
     suspend fun sendGroupMessage(
         roomId: String,
         text: String,
+        @Suppress("UNUSED_PARAMETER")
         mentions: List<String> = emptyList(),
         eventId: String? = null,
-    ): JsonElement =
-        callRpc(
+        threadId: String? = null,
+    ): JsonElement {
+        val resolvedEventId = eventId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
+        val resolvedThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedEventId
+        return callRpc(
             method = "groups.send",
             params = HermesJson.encodeToJsonElement(
                 GroupSendParams(
                     roomId = roomId,
-                    eventId = eventId ?: UUID.randomUUID().toString(),
+                    eventId = resolvedEventId,
                     payload = GroupMessagePayloadDto(
                         text = text,
-                        mentions = mentions,
+                        threadId = resolvedThreadId,
                     ),
                 ),
             ),
         )
+    }
 
     suspend fun approveGroupMember(
         roomId: String,
@@ -635,47 +642,174 @@ class HermesGatewayClient(
         name: String,
         members: List<String>,
         context: String? = null,
+        roomId: String = UUID.randomUUID().toString(),
+        memberDisplayNames: Map<String, String> = emptyMap(),
+        profile: String? = null,
     ): GroupRoom {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Group name must not be empty" }
+        val roster = buildLocalGroupMemberInputs(members, memberDisplayNames)
+        require(roster.size >= MIN_GROUP_MEMBERS) {
+            "Select at least $MIN_GROUP_MEMBERS agents to create a group"
+        }
+        require(roster.size <= MAX_GROUP_MEMBERS) {
+            "Groups support up to $MAX_GROUP_MEMBERS agents"
+        }
+
+        val resolvedRoomId = roomId.trim().ifEmpty { UUID.randomUUID().toString() }
+        val resolvedProfile = profile?.trim()?.takeIf { it.isNotEmpty() }
         val result = callRpc(
             method = "groups.create",
-            params = buildJsonObject {
-                put("name", name)
-                put("members", HermesJson.encodeToJsonElement(members))
-                if (!context.isNullOrBlank()) put("context", context)
-            },
+            params = HermesJson.encodeToJsonElement(
+                GroupCreateParams(
+                    roomId = resolvedRoomId,
+                    name = cleanName,
+                    members = roster,
+                    profile = resolvedProfile,
+                ),
+            ),
         )
         val target = (result as? JsonObject)?.let { obj ->
             (obj["room"] ?: obj["group"]) as? JsonObject ?: obj
         } ?: result
-        return HermesJson.decodeFromJsonElement<GroupSummaryDto>(target).toDomain()
+        val created = HermesJson.decodeFromJsonElement<GroupSummaryDto>(target).toDomain()
+
+        val cleanContext = context?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanContext != null) {
+            val (purpose, notes) = if (!cleanContext.contains('\n') && cleanContext.length <= MAX_GROUP_PURPOSE_CHARS) {
+                cleanContext to ""
+            } else {
+                "" to truncateUtf8(cleanContext, MAX_GROUP_NOTES_BYTES)
+            }
+            runCatching {
+                setGroupContext(
+                    roomId = created.id,
+                    purpose = purpose,
+                    notes = notes,
+                    profile = resolvedProfile,
+                )
+            }
+        }
+        return created
     }
 
-    suspend fun renameGroup(roomId: String, name: String): JsonElement =
+    suspend fun setGroupContext(
+        roomId: String,
+        purpose: String,
+        notes: String = "",
+        eventId: String = UUID.randomUUID().toString(),
+        profile: String? = null,
+    ): JsonElement =
+        callRpc(
+            method = "groups.context",
+            params = HermesJson.encodeToJsonElement(
+                GroupContextParams(
+                    roomId = roomId,
+                    eventId = eventId.trim().ifEmpty { UUID.randomUUID().toString() },
+                    purpose = purpose.trim().take(MAX_GROUP_PURPOSE_CHARS),
+                    notes = truncateUtf8(notes.trim(), MAX_GROUP_NOTES_BYTES),
+                    profile = profile?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+            ),
+        )
+
+    suspend fun renameGroup(
+        roomId: String,
+        name: String,
+        eventId: String = UUID.randomUUID().toString(),
+        profile: String? = null,
+    ): JsonElement =
         callRpc(
             method = "groups.rename",
             params = buildJsonObject {
                 put("room_id", roomId)
-                put("name", name)
+                put("event_id", eventId.trim().ifEmpty { UUID.randomUUID().toString() })
+                put("name", name.trim())
+                if (!profile.isNullOrBlank()) put("profile", profile.trim())
             },
         )
 
-    suspend fun updateGroupMembers(roomId: String, members: List<String>): JsonElement =
-        callRpc(
+    suspend fun updateGroupMembers(
+        roomId: String,
+        members: List<String>,
+        eventId: String = UUID.randomUUID().toString(),
+        expectedRevision: Long? = null,
+        memberDisplayNames: Map<String, String> = emptyMap(),
+        profile: String? = null,
+    ): JsonElement {
+        val cleanProfile = profile?.trim()?.takeIf { it.isNotEmpty() }
+        val existingByProfile = mutableMapOf<String, JsonObject>()
+        val resolvedRevision = expectedRevision ?: run {
+            val stateObj = runCatching { getGroupState(roomId, profile = cleanProfile) as? JsonObject }.getOrNull()
+            val roomObj = (stateObj?.get("room") as? JsonObject) ?: stateObj
+            val existingArr = roomObj?.get("members") as? JsonArray
+            existingArr?.forEach { elem ->
+                val obj = elem as? JsonObject ?: return@forEach
+                val prof = (obj["profile"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?: (obj["member_id"] as? JsonPrimitive)?.contentOrNull?.trim()
+                if (!prof.isNullOrEmpty()) {
+                    existingByProfile[prof.lowercase()] = obj
+                }
+            }
+            (roomObj?.get("revision") as? JsonPrimitive)?.longOrNull ?: 1L
+        }
+        val freshInputs = buildLocalGroupMemberInputs(members, memberDisplayNames)
+        require(freshInputs.size >= MIN_GROUP_MEMBERS) {
+            "Select at least $MIN_GROUP_MEMBERS agents for a group"
+        }
+        require(freshInputs.size <= MAX_GROUP_MEMBERS) {
+            "Groups support up to $MAX_GROUP_MEMBERS agents"
+        }
+        val memberElements = JsonArray(
+            freshInputs.map { input ->
+                existingByProfile[input.profile.lowercase()] ?: HermesJson.encodeToJsonElement(input)
+            },
+        )
+        return callRpc(
             method = "groups.members.update",
             params = buildJsonObject {
                 put("room_id", roomId)
-                put("members", HermesJson.encodeToJsonElement(members))
+                put("event_id", eventId.trim().ifEmpty { UUID.randomUUID().toString() })
+                put("expected_revision", resolvedRevision)
+                put("members", memberElements)
+                if (cleanProfile != null) put("profile", cleanProfile)
+            },
+        )
+    }
+
+    suspend fun stopGroup(roomId: String, cancelId: String? = null): JsonElement =
+        callRpc(
+            "groups.stop",
+            buildJsonObject {
+                put("room_id", roomId)
+                if (!cancelId.isNullOrBlank()) put("cancel_id", cancelId)
             },
         )
 
-    suspend fun stopGroup(roomId: String): JsonElement =
-        callRpc("groups.stop", buildJsonObject { put("room_id", roomId) })
+    suspend fun continueGroup(roomId: String, discussionEventId: String? = null): JsonElement =
+        callRpc(
+            "groups.continue",
+            buildJsonObject {
+                put("room_id", roomId)
+                if (!discussionEventId.isNullOrBlank()) put("discussion_event_id", discussionEventId)
+            },
+        )
 
-    suspend fun continueGroup(roomId: String): JsonElement =
-        callRpc("groups.continue", buildJsonObject { put("room_id", roomId) })
-
-    suspend fun retryGroup(roomId: String): JsonElement =
-        callRpc("groups.retry", buildJsonObject { put("room_id", roomId) })
+    suspend fun retryGroup(
+        roomId: String,
+        memberId: String? = null,
+        taskId: String? = null,
+        executionGeneration: Long? = null,
+    ): JsonElement =
+        callRpc(
+            "groups.retry",
+            buildJsonObject {
+                put("room_id", roomId)
+                if (!memberId.isNullOrBlank()) put("member_id", memberId)
+                if (!taskId.isNullOrBlank()) put("task_id", taskId)
+                if (executionGeneration != null) put("execution_generation", executionGeneration)
+            },
+        )
 
     suspend fun getProjectsTree(
         profile: String? = null,
@@ -759,16 +893,22 @@ class HermesGatewayClient(
         description: String? = null,
         icon: String? = null,
         color: String? = null,
+        boardSlug: String? = null,
     ): HermesProject {
+        val cleanPath = path?.trim()?.takeIf { it.isNotEmpty() }
         val result = callRpc(
             method = "projects.create",
             params = buildJsonObject {
                 put("name", name)
-                if (!path.isNullOrBlank()) put("path", path)
+                if (cleanPath != null) {
+                    put("primary_path", cleanPath)
+                    put("folders", JsonArray(listOf(JsonPrimitive(cleanPath))))
+                }
                 if (!profile.isNullOrBlank()) put("profile", profile)
                 if (!description.isNullOrBlank()) put("description", description)
                 if (!icon.isNullOrBlank()) put("icon", icon)
                 if (!color.isNullOrBlank()) put("color", color)
+                if (!boardSlug.isNullOrBlank()) put("board_slug", boardSlug)
             },
         )
         val target = (result as? JsonObject)?.let { obj ->
@@ -784,11 +924,13 @@ class HermesGatewayClient(
         icon: String? = null,
         color: String? = null,
         boardSlug: String? = null,
+        profile: String? = null,
     ): JsonElement =
         callRpc(
             method = "projects.update",
             params = buildJsonObject {
-                put("project_id", projectId)
+                put("id", projectId)
+                if (!profile.isNullOrBlank()) put("profile", profile)
                 if (!name.isNullOrBlank()) put("name", name)
                 if (description != null) put("description", description)
                 if (icon != null) put("icon", icon)
@@ -955,20 +1097,39 @@ class HermesGatewayClient(
         text: String,
         voiceTurn: Boolean = false,
         submissionId: String = UUID.randomUUID().toString(),
+        clarifyBatch: Boolean = true,
     ): JsonElement {
         trackedSessions[sessionId] = profile
-        return callRpc(
-            method = "prompt.submit",
-            params = HermesJson.encodeToJsonElement(
-                PromptSubmitParams(
-                    sessionId = sessionId,
-                    profile = profile,
-                    text = text,
-                    submissionId = submissionId,
-                    voiceTurn = voiceTurn,
+        return try {
+            callRpc(
+                method = "prompt.submit",
+                params = HermesJson.encodeToJsonElement(
+                    PromptSubmitParams(
+                        sessionId = sessionId,
+                        profile = profile,
+                        text = text,
+                        submissionId = submissionId,
+                        voiceTurn = voiceTurn,
+                        clarifyBatch = clarifyBatch,
+                    ),
                 ),
-            ),
-        )
+            )
+        } catch (err: Throwable) {
+            if (clarifyBatch && err.message.orEmpty().contains("invalid_params", ignoreCase = true)) {
+                callRpc(
+                    method = "prompt.submit",
+                    params = buildJsonObject {
+                        put("session_id", sessionId)
+                        put("profile", profile)
+                        put("text", text)
+                        put("submission_id", submissionId)
+                        put("voice_turn", voiceTurn)
+                    },
+                )
+            } else {
+                throw err
+            }
+        }
     }
 
     suspend fun interruptSession(sessionId: String, profile: String? = null): JsonElement {
@@ -1004,24 +1165,28 @@ class HermesGatewayClient(
         bytes: ByteArray,
         mimeType: String = "image/jpeg",
         filename: String = "image.jpg",
-    ): JsonElement =
-        callRpc(
+    ): JsonElement {
+        val ext = resolveImageExtension(mimeType, filename)
+        return callRpc(
             method = "image.attach_bytes",
             params = buildJsonObject {
                 put("session_id", sessionId)
                 put("profile", profile)
                 put("data", Base64.getEncoder().encodeToString(bytes))
-                put("mime_type", mimeType)
                 put("filename", filename)
+                if (ext != null) put("ext", ext)
             },
         )
+    }
 
     suspend fun attachFile(
         sessionId: String,
         profile: String,
         stagedPath: String,
         name: String? = null,
+        @Suppress("UNUSED_PARAMETER")
         mimeType: String? = null,
+        stagedUpload: JsonObject? = null,
     ): JsonElement =
         callRpc(
             method = "file.attach",
@@ -1030,7 +1195,7 @@ class HermesGatewayClient(
                 put("profile", profile)
                 put("path", stagedPath)
                 if (!name.isNullOrBlank()) put("name", name)
-                if (!mimeType.isNullOrBlank()) put("mime_type", mimeType)
+                if (stagedUpload != null) put("staged_upload", stagedUpload)
             },
         )
 
@@ -1044,6 +1209,7 @@ class HermesGatewayClient(
             val reply = JsonRpcClientReply(
                 id = rpcId,
                 result = buildJsonObject {
+                    put("choice", choice.wireValue)
                     put("decision", choice.wireValue)
                     put("approved", choice != ApprovalChoice.DENY)
                 },
@@ -1063,7 +1229,9 @@ class HermesGatewayClient(
         requestId: String,
         questionId: String,
         answer: String,
+        @Suppress("UNUSED_PARAMETER")
         sessionId: String? = null,
+        profile: String? = null,
     ): JsonElement =
         callRpc(
             method = "clarify.lock",
@@ -1071,7 +1239,7 @@ class HermesGatewayClient(
                 put("request_id", requestId)
                 put("question_id", questionId)
                 put("answer", answer)
-                if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+                if (!profile.isNullOrBlank()) put("profile", profile)
             },
         )
 
@@ -1079,6 +1247,9 @@ class HermesGatewayClient(
         requestId: String,
         answers: Map<String, String>,
         rpcId: String? = null,
+        sessionId: String? = null,
+        profile: String? = null,
+        executionGeneration: Long? = null,
     ) {
         val session = socketSession ?: error("Not connected to Hermes Gateway")
         if (!rpcId.isNullOrBlank()) {
@@ -1086,17 +1257,41 @@ class HermesGatewayClient(
                 id = rpcId,
                 result = buildJsonObject {
                     put("answers", HermesJson.encodeToJsonElement(answers))
+                    put("outcome", "submitted")
                 },
             )
             session.send(Frame.Text(HermesJson.encodeToString(reply)))
         } else {
-            callRpc(
-                method = "clarify.respond",
-                params = buildJsonObject {
-                    put("request_id", requestId)
-                    put("answers", HermesJson.encodeToJsonElement(answers))
-                },
-            )
+            val resolvedSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+            if (resolvedSessionId != null) {
+                val resolvedProfile = profile?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: trackedSessions[resolvedSessionId]
+                val resolvedGeneration = executionGeneration
+                    ?: promptExecutionGenerations.remove(requestId)
+                    ?: sessionExecutionGenerations[resolvedSessionId]
+                    ?: 0L
+                val singleAnswer = answers[requestId]
+                    ?: answers.values.firstOrNull { it.isNotBlank() }
+                    ?: answers.values.firstOrNull().orEmpty()
+                callRpc(
+                    method = "clarify.respond",
+                    params = buildJsonObject {
+                        put("session_id", resolvedSessionId)
+                        put("execution_generation", resolvedGeneration)
+                        put("prompt_id", requestId)
+                        put("answer", singleAnswer)
+                        if (!resolvedProfile.isNullOrBlank()) put("profile", resolvedProfile)
+                    },
+                )
+            } else {
+                callRpc(
+                    method = "clarify.respond",
+                    params = buildJsonObject {
+                        put("request_id", requestId)
+                        put("answers", HermesJson.encodeToJsonElement(answers))
+                    },
+                )
+            }
         }
     }
 
@@ -1111,8 +1306,8 @@ class HermesGatewayClient(
             val reply = JsonRpcClientReply(
                 id = rpcId,
                 result = buildJsonObject {
+                    put("value", if (cancelled) "" else value)
                     put("cancelled", cancelled)
-                    if (!cancelled) put("value", value)
                 },
             )
             session.send(Frame.Text(HermesJson.encodeToString(reply)))
@@ -1159,11 +1354,38 @@ class HermesGatewayClient(
         if (numericId != null && envelope.method == null) {
             val pending = pendingRpc.remove(numericId) ?: return
             if (envelope.error != null) {
-                pending.completeExceptionally(IllegalStateException(envelope.error.message))
+                val err = envelope.error
+                val dataObj = err.data as? JsonObject
+                val detail = (dataObj?.get("detail") as? JsonPrimitive)
+                    ?.contentOrNull
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.equals(err.message, ignoreCase = true) }
+                val message = if (detail != null) "${err.message}: $detail" else err.message
+                pending.completeExceptionally(IllegalStateException(message))
             } else {
                 pending.complete(envelope.result ?: JsonObject(emptyMap()))
             }
             return
+        }
+
+        // Track execution_generation on incoming session events / prompts so clarify.respond & interrupt stay in sync
+        val paramsObj = envelope.params as? JsonObject
+        if (paramsObj != null) {
+            val payloadObj = (paramsObj["payload"] as? JsonObject) ?: paramsObj
+            val execGen = (payloadObj["execution_generation"] as? JsonPrimitive)?.longOrNull
+                ?: (paramsObj["execution_generation"] as? JsonPrimitive)?.longOrNull
+            if (execGen != null) {
+                val sid = (paramsObj["session_id"] as? JsonPrimitive)?.contentOrNull
+                    ?: (payloadObj["session_id"] as? JsonPrimitive)?.contentOrNull
+                if (!sid.isNullOrBlank()) {
+                    sessionExecutionGenerations[sid] = execGen
+                }
+                val promptId = (payloadObj["prompt_id"] as? JsonPrimitive)?.contentOrNull
+                    ?: (payloadObj["request_id"] as? JsonPrimitive)?.contentOrNull
+                if (!promptId.isNullOrBlank()) {
+                    promptExecutionGenerations[promptId] = execGen
+                }
+            }
         }
 
         // Server event or Server -> Client request
@@ -1188,5 +1410,73 @@ class HermesGatewayClient(
             }
         }
         _events.tryEmit(event)
+    }
+
+    companion object {
+        const val MIN_GROUP_MEMBERS = 2
+        const val MAX_GROUP_MEMBERS = 6
+        private const val MAX_GROUP_DISPLAY_NAME_CHARS = 200
+        private const val MAX_GROUP_PURPOSE_CHARS = 500
+        private const val MAX_GROUP_NOTES_BYTES = 4 * 1024
+        private val RESERVED_HANDLES = setOf("all", "everyone")
+
+        internal fun buildLocalGroupMemberInputs(
+            members: List<String>,
+            displayNames: Map<String, String> = emptyMap(),
+        ): List<GroupMemberInputDto> {
+            val unique = linkedMapOf<String, String>()
+            members.forEach { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isNotEmpty()) {
+                    unique.putIfAbsent(trimmed.lowercase(), trimmed)
+                }
+            }
+            val usedHandles = mutableSetOf<String>()
+            return unique.values.map { profile ->
+                val baseHandle = if (profile.lowercase() in RESERVED_HANDLES) "${profile}-bot" else profile
+                var handle = baseHandle
+                var suffix = 2
+                while (handle.lowercase() in RESERVED_HANDLES || !usedHandles.add(handle.lowercase())) {
+                    handle = "$baseHandle-$suffix"
+                    suffix++
+                }
+                val resolvedDisplayName = displayNames[profile]
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.take(MAX_GROUP_DISPLAY_NAME_CHARS)
+                GroupMemberInputDto(
+                    memberId = profile,
+                    profile = profile,
+                    handle = handle,
+                    displayName = resolvedDisplayName,
+                    target = GroupMemberTargetDto(kind = "local", profile = profile),
+                )
+            }
+        }
+
+        private fun resolveImageExtension(mimeType: String, filename: String): String? {
+            val fromMime = when (mimeType.substringBefore(';').trim().lowercase()) {
+                "image/jpeg", "image/jpg" -> "jpg"
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                "image/gif" -> "gif"
+                "image/bmp" -> "bmp"
+                "image/heic" -> "heic"
+                else -> null
+            }
+            if (fromMime != null) return fromMime
+            val ext = filename.substringAfterLast('.', "").trim().lowercase()
+            return ext.takeIf { it.isNotEmpty() && it.length <= 8 && it.all(Char::isLetterOrDigit) }
+        }
+
+        private fun truncateUtf8(value: String, maxBytes: Int): String {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            if (bytes.size <= maxBytes) return value
+            var end = value.length
+            while (end > 0 && value.substring(0, end).toByteArray(Charsets.UTF_8).size > maxBytes) {
+                end--
+            }
+            return value.substring(0, end)
+        }
     }
 }

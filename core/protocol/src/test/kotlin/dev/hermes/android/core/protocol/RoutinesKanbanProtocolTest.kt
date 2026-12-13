@@ -146,7 +146,7 @@ class RoutinesKanbanProtocolTest {
                     status = HttpStatusCode.OK,
                     headers = jsonHeaders,
                 )
-                request.url.encodedPath == "/api/cron/jobs/r1/run" -> respond(
+                request.url.encodedPath == "/api/cron/jobs/r1/trigger" -> respond(
                     content = """{"ok":true}""",
                     status = HttpStatusCode.OK,
                     headers = jsonHeaders,
@@ -189,7 +189,7 @@ class RoutinesKanbanProtocolTest {
         )
 
         assertTrue(seenRequests.any { it.first == HttpMethod.Get && it.second == "/api/cron/jobs?profile=all" })
-        assertTrue(seenRequests.any { it.first == HttpMethod.Post && it.second == "/api/cron/jobs/r1/run" })
+        assertTrue(seenRequests.any { it.first == HttpMethod.Post && it.second == "/api/cron/jobs/r1/trigger" })
         assertTrue(seenRequests.any { it.first == HttpMethod.Get && it.second == "/api/plugins/kanban/board?board=hermes-android" })
         assertTrue(seenRequests.any { it.first == HttpMethod.Patch && it.second == "/api/plugins/kanban/tasks/K-1?board=hermes-android" })
         client.close()

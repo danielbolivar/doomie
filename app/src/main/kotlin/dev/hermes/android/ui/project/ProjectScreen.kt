@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,9 +63,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,10 +85,8 @@ import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.HermesProject
-import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
-import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.ui.components.AgentAvatar
@@ -93,8 +96,8 @@ import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
-import dev.hermes.android.ui.theme.sharedBuddyElement
 import dev.hermes.android.ui.theme.tactilePress
+import kotlinx.coroutines.launch
 
 private enum class ProjectSection {
     CHATS,
@@ -121,10 +124,38 @@ fun ProjectScreen(
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+    val coroutineScope = rememberCoroutineScope()
     var showEditSheet by remember { mutableStateOf(false) }
     var showCreateTaskScreen by remember { mutableStateOf(false) }
-    var activeSection by rememberSaveable(project.id) { mutableStateOf(ProjectSection.CHATS) }
-    val effectiveSection = if (showKanban) activeSection else ProjectSection.CHATS
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { ProjectSection.entries.size })
+    var lastProjectId by rememberSaveable { mutableStateOf(project.id) }
+    var lastHapticPage by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(project.id) {
+        if (lastProjectId != project.id) {
+            lastProjectId = project.id
+            lastHapticPage = 0
+            pagerState.scrollToPage(0)
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, showKanban) {
+        if (showKanban) {
+            if (pagerState.currentPage != lastHapticPage) {
+                lastHapticPage = pagerState.currentPage
+                MintHaptics.segmentTick(view)
+            }
+            if (pagerState.currentPage == ProjectSection.BOARD.ordinal) {
+                onRefreshKanban()
+            }
+        }
+    }
+
+    val effectiveSection = if (showKanban && pagerState.currentPage == ProjectSection.BOARD.ordinal) {
+        ProjectSection.BOARD
+    } else {
+        ProjectSection.CHATS
+    }
     val chatCountLabel = if (sessions.size == 1) "1 chat" else "${sessions.size} chats"
     val taskCountLabel = if (kanbanState.tasks.size == 1) "1 task" else "${kanbanState.tasks.size} tasks"
     val subtitleText = if (showKanban && kanbanState.tasks.isNotEmpty()) {
@@ -132,7 +163,6 @@ fun ProjectScreen(
     } else {
         "$chatCountLabel · Project"
     }
-    val heroKey = remember(project.id) { "buddy-${PinnedEntry.keyFor(HomeItemKind.PROJECT, project.id)}" }
 
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
     Scaffold(
@@ -175,9 +205,7 @@ fun ProjectScreen(
                     accentColor = Color(project.accentHex),
                     size = 34.dp,
                     animationSeed = project.id,
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .sharedBuddyElement(heroKey),
+                    modifier = Modifier.padding(end = 6.dp),
                 )
 
                 Column(
@@ -309,11 +337,12 @@ fun ProjectScreen(
                                     interactionSource = interaction,
                                     indication = null,
                                 ) {
-                                    if (activeSection != section) {
+                                    val targetPage = section.ordinal
+                                    if (pagerState.currentPage != targetPage) {
                                         MintHaptics.segmentTick(view)
-                                        activeSection = section
-                                        if (section == ProjectSection.BOARD) {
-                                            onRefreshKanban()
+                                        lastHapticPage = targetPage
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(targetPage)
                                         }
                                     }
                                 }
@@ -342,172 +371,43 @@ fun ProjectScreen(
             }
         },
     ) { innerPadding ->
-        if (effectiveSection == ProjectSection.BOARD) {
-            ProjectKanbanBoard(
-                kanbanState = kanbanState,
+        if (showKanban) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .testTag("project_pager"),
+            ) { pageIndex ->
+                when (pageIndex) {
+                    ProjectSection.BOARD.ordinal -> ProjectKanbanBoard(
+                        kanbanState = kanbanState,
+                        agents = agents,
+                        projectAccentHex = project.accentHex,
+                        onRefresh = onRefreshKanban,
+                        onOpenTask = onOpenTask,
+                        onDispatchBoard = onDispatchKanban,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    else -> ProjectChatsList(
+                        project = project,
+                        sessions = sessions,
+                        agents = agents,
+                        onOpenSession = onOpenSession,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        } else {
+            ProjectChatsList(
+                project = project,
+                sessions = sessions,
                 agents = agents,
-                projectAccentHex = project.accentHex,
-                onRefresh = onRefreshKanban,
-                onOpenTask = onOpenTask,
-                onDispatchBoard = onDispatchKanban,
-                modifier = Modifier.padding(innerPadding),
+                onOpenSession = onOpenSession,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
             )
-            return@Scaffold
-        }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 84.dp),
-        ) {
-            if (sessions.isEmpty()) {
-                item(key = "empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 76.dp, horizontal = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ProjectBuddyBadge(
-                            accentColor = Color(project.accentHex),
-                            size = 68.dp,
-                            animationSeed = project.id,
-                        )
-                        Text(
-                            text = "No chats in this project yet.",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = "Sessions started in ${project.label} will appear here.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkMuted,
-                        )
-                    }
-                }
-            }
-
-            itemsIndexed(sessions, key = { _, s -> s.id }) { index, summary ->
-                if (index > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 82.dp, end = 20.dp),
-                        thickness = 0.75.dp,
-                        color = colors.hairline,
-                    )
-                }
-                val matchingAgent = agents.firstOrNull { it.id == summary.agentProfileId }
-                val agentName = matchingAgent?.displayName
-                    ?: summary.agentProfileId.replaceFirstChar { it.uppercase() }
-                val agentAccent = Color(matchingAgent?.accentHex ?: project.accentHex)
-                val rowInteraction = remember { MutableInteractionSource() }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = MintTouch.row)
-                        .tactilePress(rowInteraction, 0.985f)
-                        .clickable(interactionSource = rowInteraction, indication = null) {
-                            MintHaptics.tap(view)
-                            onOpenSession(summary)
-                        }
-                        .padding(horizontal = 20.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AgentAvatar(
-                        mood = matchingAgent?.mood ?: BuddyMood.IDLE,
-                        size = 48.dp,
-                        accentColor = agentAccent,
-                        avatarDataUrl = matchingAgent?.avatarDataUrl,
-                        buddyShape = matchingAgent?.buddyShape ?: BuddyShape.defaultFor(summary.agentProfileId),
-                        animationSeed = "${summary.id}:${summary.agentProfileId}",
-                        showDisc = false,
-                    )
-
-                    Spacer(modifier = Modifier.width(14.dp))
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = summary.title,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 15.5.sp,
-                                    fontWeight = if (summary.unreadCount > 0) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (summary.lastActiveLabel.isNotBlank()) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = summary.lastActiveLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted,
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "$agentName: ${summary.preview.ifBlank { "Open session" }}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (summary.branch.isNotBlank()) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = summary.branch,
-                                    style = HermesMonoStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                                    color = colors.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .widthIn(max = 144.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(colors.surface)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                )
-                            }
-                            if (summary.unreadCount > 0) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accent)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = summary.unreadCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = colors.onAccent,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -617,5 +517,170 @@ fun ProjectScreen(
             },
         )
     }
+    }
+}
+
+@Composable
+private fun ProjectChatsList(
+    project: HermesProject,
+    sessions: List<ProjectSessionSummary>,
+    agents: List<AgentProfile>,
+    onOpenSession: (ProjectSessionSummary) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val colors = Tinta.colors
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(bottom = 84.dp),
+    ) {
+        if (sessions.isEmpty()) {
+            item(key = "empty") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 76.dp, horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ProjectBuddyBadge(
+                        accentColor = Color(project.accentHex),
+                        size = 68.dp,
+                        animationSeed = project.id,
+                    )
+                    Text(
+                        text = "No chats in this project yet.",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = "Sessions started in ${project.label} will appear here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+        }
+
+        itemsIndexed(sessions, key = { _, s -> s.id }) { index, summary ->
+            if (index > 0) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 82.dp, end = 20.dp),
+                    thickness = 0.75.dp,
+                    color = colors.hairline,
+                )
+            }
+            val matchingAgent = agents.firstOrNull { it.id == summary.agentProfileId }
+            val agentName = matchingAgent?.displayName
+                ?: summary.agentProfileId.replaceFirstChar { it.uppercase() }
+            val agentAccent = Color(matchingAgent?.accentHex ?: project.accentHex)
+            val rowInteraction = remember { MutableInteractionSource() }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = MintTouch.row)
+                    .tactilePress(rowInteraction, 0.985f)
+                    .clickable(interactionSource = rowInteraction, indication = null) {
+                        MintHaptics.tap(view)
+                        onOpenSession(summary)
+                    }
+                    .padding(horizontal = 20.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AgentAvatar(
+                    mood = matchingAgent?.mood ?: BuddyMood.IDLE,
+                    size = 48.dp,
+                    accentColor = agentAccent,
+                    avatarDataUrl = matchingAgent?.avatarDataUrl,
+                    buddyShape = matchingAgent?.buddyShape ?: BuddyShape.defaultFor(summary.agentProfileId),
+                    animationSeed = "${summary.id}:${summary.agentProfileId}",
+                    showDisc = false,
+                )
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = summary.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.5.sp,
+                                fontWeight = if (summary.unreadCount > 0) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (summary.lastActiveLabel.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = summary.lastActiveLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "$agentName: ${summary.preview.ifBlank { "Open session" }}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (summary.branch.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = summary.branch,
+                                style = HermesMonoStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 144.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.surface)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (summary.unreadCount > 0) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = summary.unreadCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.onAccent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

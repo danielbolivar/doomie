@@ -7,6 +7,13 @@ import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,37 +23,48 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,11 +77,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,7 +110,6 @@ private enum class AvatarPickerMode {
     PHOTO,
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentProfileSheet(
     agent: AgentProfile,
@@ -107,7 +126,6 @@ fun AgentProfileSheet(
     val view = LocalView.current
     val colors = Tinta.colors
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val hasExistingPhoto = agent.hasAvatar || !agent.avatarDataUrl.isNullOrBlank()
     var nameInput by remember(agent.id) { mutableStateOf(agent.displayName) }
@@ -159,6 +177,15 @@ fun AgentProfileSheet(
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = colors.surface,
+        unfocusedContainerColor = colors.surface,
+        focusedBorderColor = colors.hairlineStrong,
+        unfocusedBorderColor = Color.Transparent,
+        focusedTextColor = colors.ink,
+        unfocusedTextColor = colors.ink,
+        cursorColor = colors.primary,
+    )
+    val nestedFieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = colors.surfaceElevated,
         unfocusedContainerColor = colors.surfaceElevated,
         focusedBorderColor = colors.hairlineStrong,
@@ -167,29 +194,76 @@ fun AgentProfileSheet(
         unfocusedTextColor = colors.ink,
         cursorColor = colors.primary,
     )
+    val soulChevronRotation by animateFloatAsState(
+        targetValue = if (showSoulEditor) 180f else 0f,
+        animationSpec = tween(180),
+        label = "soul-chevron-rotation",
+    )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surface,
-        contentColor = colors.ink,
-        shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
-    ) {
+    Scaffold(
+        containerColor = colors.bg,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bg)
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars.union(
+                            WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                        ),
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .size(MintTouch.icon)
+                            .testTag("agent_profile_back_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = colors.ink,
+                        )
+                    }
+                    Text(
+                        text = "Agent profile",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
+                    )
+                }
+                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
+            }
+        },
+    ) { innerPadding ->
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .padding(innerPadding)
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(horizontal = 20.dp, vertical = 20.dp)
                 .testTag("agent_profile_sheet"),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -223,7 +297,7 @@ fun AgentProfileSheet(
                             modifier = Modifier
                                 .size(88.dp)
                                 .clip(CircleShape)
-                                .background(colors.surfaceElevated),
+                                .background(colors.surface),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -252,7 +326,7 @@ fun AgentProfileSheet(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(colors.primary)
-                                .border(2.dp, colors.surface, CircleShape),
+                                .border(2.dp, colors.bg, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -270,7 +344,7 @@ fun AgentProfileSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CircleShape)
-                        .background(colors.surfaceElevated)
+                        .background(colors.surface)
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -281,7 +355,7 @@ fun AgentProfileSheet(
                         tag = "avatar_mode_buddy",
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            MintHaptics.tap(view)
+                            MintHaptics.segmentTick(view)
                             avatarMode = AvatarPickerMode.BUDDY
                         },
                     )
@@ -292,7 +366,7 @@ fun AgentProfileSheet(
                         tag = "avatar_mode_photo",
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            MintHaptics.tap(view)
+                            MintHaptics.segmentTick(view)
                             avatarMode = AvatarPickerMode.PHOTO
                         },
                     )
@@ -338,14 +412,14 @@ fun AgentProfileSheet(
             } else {
                 Surface(
                     shape = RoundedCornerShape(MintShapes.md),
-                    color = colors.surfaceElevated,
+                    color = colors.surface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
                             text = if (localPhotoDataUrl.isNullOrBlank()) {
@@ -365,6 +439,7 @@ fun AgentProfileSheet(
                                 color = colors.primary,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .defaultMinSize(minHeight = MintTouch.chip)
                                     .clip(CircleShape)
                                     .clickable {
                                         MintHaptics.tap(view)
@@ -395,8 +470,9 @@ fun AgentProfileSheet(
                             if (hasExistingPhoto || !localPhotoDataUrl.isNullOrBlank()) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = colors.surface3,
+                                    color = colors.surfaceElevated,
                                     modifier = Modifier
+                                        .defaultMinSize(minHeight = MintTouch.chip)
                                         .clip(CircleShape)
                                         .clickable {
                                             MintHaptics.tap(view)
@@ -407,7 +483,7 @@ fun AgentProfileSheet(
                                         .testTag("profile_remove_photo_button"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
@@ -440,33 +516,35 @@ fun AgentProfileSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     AgentAccentSwatches.forEach { swatchHex ->
                         val isSelected = (swatchHex and 0xFFFFFFL) == (selectedAccent and 0xFFFFFFL)
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(MintTouch.chip)
                                 .clip(CircleShape)
-                                .background(Color(swatchHex))
-                                .border(
-                                    width = if (isSelected) 2.dp else 0.dp,
-                                    color = if (isSelected) colors.ink else Color.Transparent,
-                                    shape = CircleShape,
-                                )
                                 .clickable {
                                     MintHaptics.tap(view)
                                     selectedAccent = swatchHex
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected color",
-                                    tint = Color(0xFF09090B),
-                                    modifier = Modifier.size(16.dp),
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(swatchHex)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected color",
+                                        tint = Color(0xFF09090B),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -479,6 +557,7 @@ fun AgentProfileSheet(
                 label = { Text("Display name", color = colors.inkMuted) },
                 placeholder = { Text("e.g. Chief of Staff", color = colors.inkMuted) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("profile_name_input"),
@@ -502,15 +581,16 @@ fun AgentProfileSheet(
 
             Surface(
                 shape = RoundedCornerShape(MintShapes.md),
-                color = colors.surfaceElevated,
+                color = colors.surface,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
                             .clickable {
-                                MintHaptics.tap(view)
+                                MintHaptics.tick(view)
                                 showSoulEditor = !showSoulEditor
                             }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -532,13 +612,18 @@ fun AgentProfileSheet(
                             )
                         }
                         Icon(
-                            imageVector = if (showSoulEditor) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = Icons.Rounded.ExpandMore,
                             contentDescription = if (showSoulEditor) "Collapse instructions" else "Expand instructions",
                             tint = colors.inkMuted,
+                            modifier = Modifier.graphicsLayer { rotationZ = soulChevronRotation },
                         )
                     }
 
-                    if (showSoulEditor) {
+                    AnimatedVisibility(
+                        visible = showSoulEditor,
+                        enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                        exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+                    ) {
                         OutlinedTextField(
                             value = soulInput,
                             onValueChange = {
@@ -554,7 +639,7 @@ fun AgentProfileSheet(
                                 .padding(bottom = 12.dp),
                             shape = RoundedCornerShape(MintShapes.sm),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                            colors = fieldColors,
+                            colors = nestedFieldColors,
                         )
                     }
                 }
@@ -630,14 +715,9 @@ fun BuddyShapeGrid(
                         modifier = Modifier
                             .weight(1f)
                             .clip(tileShape)
-                            .background(if (isSelected) colors.surface3 else colors.surfaceElevated)
-                            .border(
-                                width = if (isSelected) 1.5.dp else 0.dp,
-                                color = if (isSelected) colors.primary else Color.Transparent,
-                                shape = tileShape,
-                            )
+                            .background(if (isSelected) colors.surface3 else colors.surface)
                             .clickable { onSelectShape(shape) }
-                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                            .padding(vertical = 10.dp, horizontal = 4.dp)
                             .testTag("buddy_shape_${shape.wireValue}"),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -678,6 +758,7 @@ private fun AvatarModeSegment(
     val colors = Tinta.colors
     Row(
         modifier = modifier
+            .defaultMinSize(minHeight = MintTouch.chip)
             .clip(CircleShape)
             .background(if (selected) colors.primary else Color.Transparent)
             .clickable(onClick = onClick)
@@ -713,7 +794,7 @@ private fun ProfileMetaPill(
     val colors = Tinta.colors
     Surface(
         shape = CircleShape,
-        color = colors.surfaceElevated,
+        color = colors.surface,
     ) {
         Text(
             text = text,

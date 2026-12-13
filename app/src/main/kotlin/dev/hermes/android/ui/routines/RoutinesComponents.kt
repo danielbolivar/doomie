@@ -1,10 +1,14 @@
 package dev.hermes.android.ui.routines
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -36,7 +40,9 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +55,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +66,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -71,14 +79,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
@@ -99,7 +117,7 @@ fun routineStatusDotColor(status: RoutineStatus): Color {
     val colors = Tinta.colors
     return when (status) {
         RoutineStatus.ACTIVE -> if (colors.isDark) Color(0xFF7FE0B6) else Color(0xFF169868)
-        RoutineStatus.RUNNING -> if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+        RoutineStatus.RUNNING -> colors.accent
         RoutineStatus.WARNING -> colors.amber
         RoutineStatus.ERROR -> colors.danger
         RoutineStatus.PAUSED -> colors.inkDim
@@ -225,9 +243,44 @@ private fun RoutineAvatar(
     }
 }
 
+@Composable
+private fun RoutineAvatarWithStatus(
+    routine: HermesRoutine,
+    agent: AgentProfile?,
+    size: Dp,
+    ringColor: Color,
+    dotSize: Dp = 7.dp,
+) {
+    Box(
+        modifier = Modifier.size(size),
+        contentAlignment = Alignment.Center,
+    ) {
+        RoutineAvatar(
+            routine = routine,
+            agent = agent,
+            size = size,
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(dotSize + 3.dp)
+                .clip(CircleShape)
+                .background(ringColor)
+                .testTag("routine_status_dot_${routine.id}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            RoutineStatusDot(
+                status = routine.status,
+                size = dotSize,
+            )
+        }
+    }
+}
+
 /**
  * R1 ("Plano Home") Routines list — matches HomeChatRow edge-to-edge with a flat matte status dot
- * on the left, zero badges, zero switches, zero modals (tap opens full-screen RoutineDetailScreen).
+ * anchored to the bottom-right corner of the routine icon, zero borders, and unified Borderless
+ * Spotlight + Popover on long-press.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -240,9 +293,18 @@ fun RoutinesListContent(
     onRunRoutine: (String) -> Unit,
     onTogglePauseRoutine: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onDeleteRoutine: ((String) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+    var contextRoutineId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(routines, contextRoutineId) {
+        if (contextRoutineId != null && routines.none { it.id == contextRoutineId }) {
+            contextRoutineId = null
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -253,6 +315,7 @@ fun RoutinesListContent(
         modifier = modifier.fillMaxSize(),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("routines_list"),
@@ -296,134 +359,367 @@ fun RoutinesListContent(
             }
 
             itemsIndexed(routines, key = { _, r -> r.id }) { index, routine ->
-                if (index > 0) {
+                val isSpotlighted = contextRoutineId == routine.id
+                val isDimmed = contextRoutineId != null && !isSpotlighted
+                if (index > 0 && !isSpotlighted) {
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 90.dp, end = 20.dp),
+                        modifier = Modifier
+                            .padding(start = 78.dp, end = 20.dp)
+                            .graphicsLayer { alpha = if (isDimmed) 0.25f else 1f },
                         thickness = 0.75.dp,
                         color = colors.hairline,
                     )
                 }
                 val matchingAgent = agents.firstOrNull { it.id == routine.agentProfileId }
-                val interaction = remember { MutableInteractionSource() }
-                val isPaused = routine.status == RoutineStatus.PAUSED
-                val isAttention = routine.status == RoutineStatus.WARNING || routine.status == RoutineStatus.ERROR
 
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = MintTouch.row)
-                        .tactilePress(interaction, 0.985f)
-                        .combinedClickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            onClick = {
-                                MintHaptics.tap(view)
-                                onOpenRoutine(routine)
-                            },
-                            onLongClick = {
-                                MintHaptics.longPress(view)
-                                onTogglePauseRoutine(routine.id)
-                            },
-                        )
-                        .padding(start = 16.dp, end = 20.dp, top = 11.dp, bottom = 11.dp)
-                        .testTag("routine_row_${routine.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .animateItem(),
                 ) {
-                    RoutineStatusDot(
-                        status = routine.status,
-                        size = 7.dp,
-                    )
-
-                    Spacer(modifier = Modifier.width(11.dp))
-
-                    RoutineAvatar(
+                    RoutineRow(
                         routine = routine,
-                        agent = matchingAgent,
-                        size = 44.dp,
+                        matchingAgent = matchingAgent,
+                        isSpotlighted = isSpotlighted,
+                        isDimmed = isDimmed,
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onOpenRoutine(routine)
+                        },
+                        onLongClick = {
+                            MintHaptics.longPress(view)
+                            contextRoutineId = routine.id
+                        },
                     )
 
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = routine.name,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 15.5.sp,
-                                    fontWeight = when {
-                                        routine.status == RoutineStatus.RUNNING -> FontWeight.SemiBold
-                                        isPaused -> FontWeight.Normal
-                                        else -> FontWeight.Medium
-                                    },
-                                ),
-                                color = if (isPaused) colors.inkMuted else colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            val rightLabel = routine.nextRunLabel.ifBlank {
-                                if (isPaused) "Paused" else routine.lastRunLabel
+                    RoutineRowContextPopover(
+                        expanded = isSpotlighted,
+                        routine = routine,
+                        onDismiss = {
+                            if (contextRoutineId == routine.id) {
+                                contextRoutineId = null
                             }
-                            if (rightLabel.isNotBlank()) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = rightLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted,
-                                )
+                        },
+                        onRunNow = {
+                            MintHaptics.confirm(view)
+                            onRunRoutine(routine.id)
+                            contextRoutineId = null
+                        },
+                        onTogglePause = {
+                            MintHaptics.tick(view)
+                            onTogglePauseRoutine(routine.id)
+                            contextRoutineId = null
+                        },
+                        onOpenDetails = {
+                            MintHaptics.tap(view)
+                            contextRoutineId = null
+                            onOpenRoutine(routine)
+                        },
+                        onDelete = onDeleteRoutine?.let { deleteFn ->
+                            {
+                                MintHaptics.reject(view)
+                                contextRoutineId = null
+                                deleteFn(routine.id)
                             }
-                        }
-
-                        when {
-                            routine.status == RoutineStatus.RUNNING -> {
-                                RoutineQuietPulseLine(
-                                    label = routine.lastSummary.ifBlank { "Running now" },
-                                    tint = colors.inkSecondary,
-                                )
-                            }
-                            isAttention -> {
-                                Text(
-                                    text = routine.lastSummary.ifBlank {
-                                        if (routine.status == RoutineStatus.ERROR) "Last run failed" else "Warning on last run"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (routine.status == RoutineStatus.ERROR) colors.danger else colors.amber,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            else -> {
-                                val subText = buildString {
-                                    if (routine.scheduleDisplay.isNotBlank()) append(routine.scheduleDisplay)
-                                    if (routine.isScriptOnly) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append("Script")
-                                    }
-                                    if (routine.lastSummary.isNotBlank()) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append(routine.lastSummary)
-                                    }
-                                }.ifBlank { routine.schedule.ifBlank { "Scheduled routine" } }
-                                Text(
-                                    text = subText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+                        },
+                    )
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoutineRow(
+    routine: HermesRoutine,
+    matchingAgent: AgentProfile?,
+    isSpotlighted: Boolean,
+    isDimmed: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val interaction = remember { MutableInteractionSource() }
+    val rowAlpha by animateFloatAsState(
+        targetValue = if (isDimmed) 0.34f else 1f,
+        animationSpec = tween(160),
+        label = "routine-row-dim",
+    )
+    val spotlightScale by animateFloatAsState(
+        targetValue = if (isSpotlighted) 1.015f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "routine-row-spotlight",
+    )
+    val isPaused = routine.status == RoutineStatus.PAUSED
+    val isAttention = routine.status == RoutineStatus.WARNING || routine.status == RoutineStatus.ERROR
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = rowAlpha
+                scaleX = spotlightScale
+                scaleY = spotlightScale
+            }
+            .then(
+                if (isSpotlighted) {
+                    Modifier
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surface)
+                } else {
+                    Modifier.background(colors.bg)
+                },
+            )
+            .defaultMinSize(minHeight = MintTouch.row)
+            .tactilePress(interaction, 0.985f)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = if (isSpotlighted) 12.dp else 20.dp, vertical = 11.dp)
+            .testTag("routine_row_${routine.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoutineAvatarWithStatus(
+            routine = routine,
+            agent = matchingAgent,
+            size = 44.dp,
+            ringColor = if (isSpotlighted) colors.surface else colors.bg,
+            dotSize = 7.dp,
+        )
+
+        Spacer(modifier = Modifier.width(14.dp))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = routine.name,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = when {
+                            routine.status == RoutineStatus.RUNNING -> FontWeight.SemiBold
+                            isPaused -> FontWeight.Normal
+                            else -> FontWeight.Medium
+                        },
+                    ),
+                    color = if (isPaused) colors.inkMuted else colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val rightLabel = routine.nextRunLabel.ifBlank {
+                    if (isPaused) "Paused" else routine.lastRunLabel
+                }
+                if (rightLabel.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = rightLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+
+            when {
+                routine.status == RoutineStatus.RUNNING -> {
+                    RoutineQuietPulseLine(
+                        label = routine.lastSummary.ifBlank { "Running now" },
+                        tint = colors.inkSecondary,
+                    )
+                }
+                isAttention -> {
+                    Text(
+                        text = routine.lastSummary.ifBlank {
+                            if (routine.status == RoutineStatus.ERROR) "Last run failed" else "Warning on last run"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (routine.status == RoutineStatus.ERROR) colors.danger else colors.amber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                else -> {
+                    val subText = buildString {
+                        if (routine.scheduleDisplay.isNotBlank()) append(routine.scheduleDisplay)
+                        if (routine.isScriptOnly) {
+                            if (isNotEmpty()) append(" · ")
+                            append("Script")
+                        }
+                        if (routine.lastSummary.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(routine.lastSummary)
+                        }
+                    }.ifBlank { routine.schedule.ifBlank { "Scheduled routine" } }
+                    Text(
+                        text = subText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Unified Borderless Spotlight + Flat Popover matching HomeRowContextPopover and EditorialMessagePopover.
+ */
+@Composable
+private fun RoutineRowContextPopover(
+    expanded: Boolean,
+    routine: HermesRoutine,
+    onDismiss: () -> Unit,
+    onRunNow: () -> Unit,
+    onTogglePause: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+) {
+    if (!expanded) return
+    val colors = Tinta.colors
+    val density = LocalDensity.current
+    val isPaused = routine.status == RoutineStatus.PAUSED
+    val marginPx = with(density) { 14.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val topSafePx = with(density) { 56.dp.roundToPx() }
+
+    val positionProvider = remember(marginPx, gapPx, topSafePx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val maxX = (windowSize.width - popupContentSize.width - marginPx)
+                    .coerceAtLeast(marginPx)
+                val x = (anchorBounds.right - popupContentSize.width - marginPx).coerceIn(marginPx, maxX)
+                val belowY = anchorBounds.bottom + gapPx
+                val maxY = (windowSize.height - popupContentSize.height - marginPx)
+                    .coerceAtLeast(topSafePx)
+                val y = if (belowY <= maxY) {
+                    belowY
+                } else {
+                    (anchorBounds.top - popupContentSize.height - gapPx).coerceIn(topSafePx, maxY)
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        val enterAnim = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            )
+        }
+        Surface(
+            color = colors.surfaceElevated,
+            shape = RoundedCornerShape(16.dp),
+            shadowElevation = 10.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .width(220.dp)
+                .graphicsLayer {
+                    val p = enterAnim.value
+                    alpha = p.coerceIn(0f, 1f)
+                    val s = 0.90f + 0.10f * p
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(0.85f, 0f)
+                }
+                .testTag("routine_context_popover"),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                RoutinePopoverRow(
+                    label = "Run now",
+                    icon = Icons.Rounded.PlayArrow,
+                    tint = colors.accent,
+                    testTag = "routine_popover_run_now",
+                    onClick = onRunNow,
+                )
+                RoutinePopoverRow(
+                    label = if (isPaused) "Resume" else "Pause",
+                    icon = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    tint = colors.ink,
+                    testTag = "routine_popover_toggle_pause",
+                    onClick = onTogglePause,
+                )
+                RoutinePopoverRow(
+                    label = "Open details",
+                    icon = Icons.Rounded.Tune,
+                    tint = colors.ink,
+                    testTag = "routine_popover_open_details",
+                    onClick = onOpenDetails,
+                )
+                if (onDelete != null) {
+                    RoutinePopoverRow(
+                        label = "Delete",
+                        icon = Icons.Rounded.DeleteOutline,
+                        tint = colors.danger,
+                        testTag = "routine_popover_delete",
+                        onClick = onDelete,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutinePopoverRow(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp)
+            .tactilePress(interaction, 0.97f)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        )
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint.copy(alpha = 0.85f),
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -588,8 +884,13 @@ fun RoutineDetailScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                RoutineStatusDot(status = routine.status, size = 8.dp)
-                RoutineAvatar(routine = routine, agent = matchingAgent, size = 48.dp)
+                RoutineAvatarWithStatus(
+                    routine = routine,
+                    agent = matchingAgent,
+                    size = 48.dp,
+                    ringColor = colors.bg,
+                    dotSize = 8.dp,
+                )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = agentLabel,

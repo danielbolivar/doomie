@@ -3,6 +3,7 @@ package dev.hermes.android.core.protocol
 import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ClarifyQuestionKind
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptKind
 import io.ktor.client.engine.mock.MockEngine
@@ -34,6 +35,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -624,14 +626,53 @@ class HermesProtocolTest {
         val sendParams = receivedMethods.last { it.first == "groups.send" }.second
         assertEquals("room-42", sendParams["room_id"]?.jsonPrimitive?.content)
         assertEquals("ev-99", sendParams["event_id"]?.jsonPrimitive?.content)
-        assertEquals("Hi @planner", sendParams["payload"]?.jsonObject?.get("text")?.jsonPrimitive?.content)
+        val sendPayload = sendParams["payload"]?.jsonObject
+        assertEquals("Hi @planner", sendPayload?.get("text")?.jsonPrimitive?.content)
+        assertEquals("ev-99", sendPayload?.get("thread_id")?.jsonPrimitive?.content)
+        assertFalse(sendPayload?.containsKey("mentions") == true)
 
         val createdGroup = gateway.createGroup("Launch Room", listOf("coder", "qa"))
         assertEquals("room-new", createdGroup.id)
+        val createParams = receivedMethods.last { it.first == "groups.create" }.second
+        assertTrue(createParams["room_id"]?.jsonPrimitive?.content.orEmpty().isNotBlank())
+        assertEquals("Launch Room", createParams["name"]?.jsonPrimitive?.content)
+        assertFalse(createParams.containsKey("context"))
+        val createMembers = createParams["members"]!!.jsonArray
+        assertEquals(2, createMembers.size)
+        assertEquals("coder", createMembers[0].jsonObject["member_id"]?.jsonPrimitive?.content)
+        assertEquals("coder", createMembers[0].jsonObject["profile"]?.jsonPrimitive?.content)
+        assertEquals("coder", createMembers[0].jsonObject["handle"]?.jsonPrimitive?.content)
+        assertEquals("local", createMembers[0].jsonObject["target"]?.jsonObject?.get("kind")?.jsonPrimitive?.content)
+        assertEquals("coder", createMembers[0].jsonObject["target"]?.jsonObject?.get("profile")?.jsonPrimitive?.content)
 
         val createdProject = gateway.createProject("Doomie", path = "/srv/doomie")
         assertEquals("p_new", createdProject.id)
         assertEquals("/srv/doomie", createdProject.path)
+        val createProjParams = receivedMethods.last { it.first == "projects.create" }.second
+        assertEquals("/srv/doomie", createProjParams["primary_path"]?.jsonPrimitive?.content)
+        assertEquals("/srv/doomie", createProjParams["folders"]?.jsonArray?.first()?.jsonPrimitive?.content)
+        assertFalse("projects.create must not send forbidden 'path' key", createProjParams.containsKey("path"))
+
+        gateway.updateProject("p_new", name = "Doomie v2", boardSlug = "doomie")
+        val updateProjParams = receivedMethods.last { it.first == "projects.update" }.second
+        assertEquals("p_new", updateProjParams["id"]?.jsonPrimitive?.content)
+        assertFalse("projects.update must use 'id', not 'project_id'", updateProjParams.containsKey("project_id"))
+
+        gateway.attachImageBytes("sess-1", "coder", byteArrayOf(1, 2, 3), mimeType = "image/png", filename = "shot.png")
+        val imgParams = receivedMethods.last { it.first == "image.attach_bytes" }.second
+        assertEquals("png", imgParams["ext"]?.jsonPrimitive?.content)
+        assertFalse("image.attach_bytes must use 'ext', not 'mime_type'", imgParams.containsKey("mime_type"))
+
+        gateway.attachFile("sess-1", "coder", "/staged/a.pdf", name = "a.pdf", mimeType = "application/pdf")
+        val fileParams = receivedMethods.last { it.first == "file.attach" }.second
+        assertEquals("/staged/a.pdf", fileParams["path"]?.jsonPrimitive?.content)
+        assertFalse("file.attach must not send forbidden 'mime_type'", fileParams.containsKey("mime_type"))
+
+        gateway.lockClarifyAnswer("req-c1", "q1", "prod", sessionId = "sess-1")
+        val clarifyLockParams = receivedMethods.last { it.first == "clarify.lock" }.second
+        assertEquals("req-c1", clarifyLockParams["request_id"]?.jsonPrimitive?.content)
+        assertEquals("q1", clarifyLockParams["question_id"]?.jsonPrimitive?.content)
+        assertFalse("clarify.lock must not send forbidden 'session_id'", clarifyLockParams.containsKey("session_id"))
 
         val projSessions = gateway.getProjectSessionsList("p_new", profile = "coder")
         assertEquals(1, projSessions.size)
@@ -1148,6 +1189,491 @@ class HermesProtocolTest {
         gateway.close()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `createGroup sends canonical groups_create payload, applies context via groups_context, and supports rename and member edits`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val receivedRpcs = mutableListOf<Pair<String, JsonObject>>()
+        val mockEngine = MockEngine { request ->
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (request.url.encodedPath) {
+                "/api/health" -> respond("""{"ok":true,"version":"1.0.2"}""", HttpStatusCode.OK, jsonHeaders)
+                "/api/webapp/socket-ticket" -> respond("""{"tickets":{"gateway":"tk-grp"}}""", HttpStatusCode.OK, jsonHeaders)
+                else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+            }
+        }
+        val gateway = HermesGatewayClient(
+            httpClient = HermesHttpClient(engine = mockEngine),
+            autoReconnect = false,
+            ioDispatcher = dispatcher,
+            socketOpener = {
+                FakeRpcWebSocketSession(
+                    dispatcher = dispatcher,
+                    initialFrames = listOf(
+                        """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"ep-grp"}}""",
+                    ),
+                    onOutboundRpc = { _, method, params ->
+                        val p = params ?: JsonObject(emptyMap())
+                        receivedRpcs += method to p
+                        when (method) {
+                            "groups.create" -> buildJsonObject {
+                                put(
+                                    "room",
+                                    buildJsonObject {
+                                        put("room_id", p["room_id"]!!.jsonPrimitive.content)
+                                        put("name", p["name"]!!.jsonPrimitive.content)
+                                        put("members", p["members"]!!)
+                                        put("authority_gateway_id", "install:test-gw")
+                                        put("authority_epoch", 1)
+                                        put("revision", 1)
+                                        put("created_at", 1765500000.25)
+                                        put("updated_at", 1765500000.25)
+                                        put("idempotent", false)
+                                        put("latest_seq", JsonNull)
+                                    },
+                                )
+                            }
+                            "groups.state" -> buildJsonObject {
+                                put(
+                                    "room",
+                                    buildJsonObject {
+                                        put("room_id", p["room_id"]!!.jsonPrimitive.content)
+                                        put("name", "Launch War Room")
+                                        put("revision", 3)
+                                        put(
+                                            "members",
+                                            JsonArray(
+                                                listOf(
+                                                    buildJsonObject {
+                                                        put("member_id", "default")
+                                                        put("profile", "default")
+                                                        put("handle", "hermes")
+                                                        put("display_name", "Hermes")
+                                                        put(
+                                                            "target",
+                                                            buildJsonObject {
+                                                                put("kind", "local")
+                                                                put("profile", "default")
+                                                            },
+                                                        )
+                                                    },
+                                                    buildJsonObject {
+                                                        put("member_id", "coder")
+                                                        put("profile", "coder")
+                                                        put("handle", "coder")
+                                                        put(
+                                                            "target",
+                                                            buildJsonObject {
+                                                                put("kind", "local")
+                                                                put("profile", "coder")
+                                                            },
+                                                        )
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
+                            else -> buildJsonObject { put("ok", true) }
+                        }
+                    },
+                )
+            },
+        )
+
+        assertTrue(gateway.connect("https://h:9120", "tok").isSuccess)
+        receivedRpcs.clear()
+
+        // Roster size guardrails refuse <2 or >6 members locally before firing an invalid RPC
+        var tooFewError: IllegalArgumentException? = null
+        try {
+            gateway.createGroup("Solo", listOf("default"))
+        } catch (err: IllegalArgumentException) {
+            tooFewError = err
+        }
+        assertNotNull(tooFewError)
+        assertTrue(receivedRpcs.isEmpty())
+
+        var tooManyError: IllegalArgumentException? = null
+        try {
+            gateway.createGroup("Crowded", listOf("a", "b", "c", "d", "e", "f", "g"))
+        } catch (err: IllegalArgumentException) {
+            tooManyError = err
+        }
+        assertNotNull(tooManyError)
+        assertTrue(receivedRpcs.isEmpty())
+
+        // Canonical create with single-line context -> groups.create (no context key) + groups.context (purpose)
+        val created = gateway.createGroup(
+            name = "  Launch War Room  ",
+            members = listOf("default", "coder", "CODER"),
+            context = "Coordinate the v0.6 release",
+            roomId = "room-launch-1",
+            memberDisplayNames = mapOf("default" to "Hermes", "coder" to "Coder"),
+        )
+        assertEquals("room-launch-1", created.id)
+        assertEquals("Launch War Room", created.name)
+        assertEquals(listOf("default", "coder"), created.memberIds)
+        assertEquals(listOf("Hermes", "Coder"), created.memberNames)
+        assertEquals("1", created.authorityEpoch)
+        assertEquals(0L, created.latestSeq)
+
+        assertEquals(listOf("groups.create", "groups.context"), receivedRpcs.map { it.first })
+        val createParams = receivedRpcs[0].second
+        assertEquals(setOf("room_id", "name", "members"), createParams.keys)
+        assertEquals("room-launch-1", createParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("Launch War Room", createParams["name"]?.jsonPrimitive?.content)
+        assertFalse("groups.create must never send unknown 'context' field", createParams.containsKey("context"))
+
+        val membersArr = createParams["members"]!!.jsonArray
+        assertEquals(2, membersArr.size)
+        val m0 = membersArr[0].jsonObject
+        assertEquals(setOf("member_id", "profile", "handle", "display_name", "target"), m0.keys)
+        assertEquals("default", m0["member_id"]?.jsonPrimitive?.content)
+        assertEquals("default", m0["profile"]?.jsonPrimitive?.content)
+        assertEquals("default", m0["handle"]?.jsonPrimitive?.content)
+        assertEquals("Hermes", m0["display_name"]?.jsonPrimitive?.content)
+        assertEquals("local", m0["target"]?.jsonObject?.get("kind")?.jsonPrimitive?.content)
+        assertEquals("default", m0["target"]?.jsonObject?.get("profile")?.jsonPrimitive?.content)
+
+        val m1 = membersArr[1].jsonObject
+        assertEquals("coder", m1["member_id"]?.jsonPrimitive?.content)
+        assertEquals("coder", m1["profile"]?.jsonPrimitive?.content)
+        assertEquals("coder", m1["handle"]?.jsonPrimitive?.content)
+        assertEquals("Coder", m1["display_name"]?.jsonPrimitive?.content)
+        assertEquals("local", m1["target"]?.jsonObject?.get("kind")?.jsonPrimitive?.content)
+        assertEquals("coder", m1["target"]?.jsonObject?.get("profile")?.jsonPrimitive?.content)
+
+        val contextParams = receivedRpcs[1].second
+        assertEquals("room-launch-1", contextParams["room_id"]?.jsonPrimitive?.content)
+        assertTrue(contextParams["event_id"]?.jsonPrimitive?.content.orEmpty().isNotBlank())
+        assertEquals("Coordinate the v0.6 release", contextParams["purpose"]?.jsonPrimitive?.content)
+        assertEquals("", contextParams["notes"]?.jsonPrimitive?.content)
+
+        // Multi-line context -> routed to notes with empty purpose
+        receivedRpcs.clear()
+        gateway.createGroup(
+            name = "Release Notes",
+            members = listOf("default", "qa"),
+            context = "Line 1\nLine 2",
+            roomId = "room-launch-2",
+        )
+        assertEquals(listOf("groups.create", "groups.context"), receivedRpcs.map { it.first })
+        val notesContextParams = receivedRpcs[1].second
+        assertEquals("", notesContextParams["purpose"]?.jsonPrimitive?.content)
+        assertEquals("Line 1\nLine 2", notesContextParams["notes"]?.jsonPrimitive?.content)
+
+        // groups.rename includes required event_id
+        receivedRpcs.clear()
+        gateway.renameGroup(roomId = "room-launch-1", name = "Renamed Room", eventId = "ev-ren-1")
+        val renameParams = receivedRpcs.last { it.first == "groups.rename" }.second
+        assertEquals("room-launch-1", renameParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("ev-ren-1", renameParams["event_id"]?.jsonPrimitive?.content)
+        assertEquals("Renamed Room", renameParams["name"]?.jsonPrimitive?.content)
+
+        // groups.members.update fetches revision, preserves existing member identity, and adds new local member object
+        receivedRpcs.clear()
+        gateway.updateGroupMembers(
+            roomId = "room-launch-1",
+            members = listOf("default", "qa"),
+            eventId = "ev-upd-1",
+        )
+        val updateParams = receivedRpcs.last { it.first == "groups.members.update" }.second
+        assertEquals("room-launch-1", updateParams["room_id"]?.jsonPrimitive?.content)
+        assertEquals("ev-upd-1", updateParams["event_id"]?.jsonPrimitive?.content)
+        assertEquals(3L, updateParams["expected_revision"]?.jsonPrimitive?.long)
+        val updatedMembers = updateParams["members"]!!.jsonArray
+        assertEquals(2, updatedMembers.size)
+        // Existing 'default' member preserves its exact handle ('hermes') from groups.state
+        assertEquals("hermes", updatedMembers[0].jsonObject["handle"]?.jsonPrimitive?.content)
+        // Newly added 'qa' member is encoded as a canonical local RoomMemberInput object
+        assertEquals("qa", updatedMembers[1].jsonObject["member_id"]?.jsonPrimitive?.content)
+        assertEquals("qa", updatedMembers[1].jsonObject["profile"]?.jsonPrimitive?.content)
+        assertEquals("qa", updatedMembers[1].jsonObject["handle"]?.jsonPrimitive?.content)
+        assertEquals("local", updatedMembers[1].jsonObject["target"]?.jsonObject?.get("kind")?.jsonPrimitive?.content)
+
+        gateway.disconnect()
+        gateway.close()
+    }
+
+    @Test
+    fun `httpClient matches Hermes cron, kanban, audio speak, and file-upload schemas`() = runTest {
+        val captured = mutableListOf<Triple<String, String, JsonObject?>>()
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            val bodyObj = (request.body as? io.ktor.http.content.TextContent)
+                ?.text
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { HermesJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            captured += Triple(request.method.value, request.url.encodedPathAndQuery, bodyObj)
+            when (request.url.encodedPath) {
+                "/api/audio/speak" -> respond("""{"data_url":"data:audio/mpeg;base64,QQ==","mime_type":"audio/mpeg"}""", HttpStatusCode.OK, headers)
+                "/api/chat/file-upload" -> respond(
+                    """{"ok":true,"path":"/home/u/.hermes/uploads/web-1-a.pdf","size":12,"staged_upload":{"install_id":"inst-1","path":"/home/u/.hermes/uploads/web-1-a.pdf","profile_home":"/home/u/.hermes"}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "/api/cron/jobs" -> respond("""{"id":"job-1","name":"Brief","schedule":"0 8 * * *","prompt":"hi"}""", HttpStatusCode.OK, headers)
+                "/api/cron/jobs/job-1" -> respond("""{"ok":true}""", HttpStatusCode.OK, headers)
+                "/api/cron/jobs/job-1/trigger" -> respond("""{"ok":true}""", HttpStatusCode.OK, headers)
+                "/api/plugins/kanban/tasks" -> respond("""{"task":{"id":"K-1","title":"Ship","status":"triage","priority":2}}""", HttpStatusCode.OK, headers)
+                "/api/plugins/kanban/tasks/K-1" -> respond("""{"ok":true}""", HttpStatusCode.OK, headers)
+                else -> respond("""{"ok":true}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val http = HermesHttpClient(engine)
+
+        // /api/audio/speak passes profile via query param, body only has text
+        http.synthesizeSpeechFallback("https://h:9120", "Hello", profile = "coder", bearerToken = "tok")
+        val speakReq = captured.last()
+        assertEquals("/api/audio/speak?profile=coder", speakReq.second)
+        assertEquals("Hello", speakReq.third?.get("text")?.jsonPrimitive?.content)
+        assertFalse(speakReq.third?.containsKey("profile") == true)
+
+        // /api/chat/file-upload decodes StagedFileUpload JSON object without failing
+        val upload = http.uploadChatFile("https://h:9120", "a.pdf", "application/pdf", byteArrayOf(1, 2), "coder", "tok")
+        assertTrue(upload.ok)
+        assertTrue(upload.stagedUpload is JsonObject)
+
+        // /api/cron/jobs create passes ?profile=... and paused=false (no body profile/enabled)
+        http.createRoutine("https://h:9120", "Brief", "0 8 * * *", "Summarize", profile = "librarian", bearerToken = "tok")
+        val createJobReq = captured.last()
+        assertEquals("/api/cron/jobs?profile=librarian", createJobReq.second)
+        assertEquals("false", createJobReq.third?.get("paused")?.jsonPrimitive?.content)
+        assertFalse(createJobReq.third?.containsKey("profile") == true)
+        assertFalse(createJobReq.third?.containsKey("enabled") == true)
+
+        // /api/cron/jobs/{id} update wraps fields in {"updates": {...}}
+        http.updateRoutine("https://h:9120", "job-1", name = "New Brief", schedule = "0 9 * * *", bearerToken = "tok", profile = "librarian")
+        val updateJobReq = captured.last()
+        assertEquals("PUT", updateJobReq.first)
+        assertEquals("/api/cron/jobs/job-1?profile=librarian", updateJobReq.second)
+        val updatesObj = updateJobReq.third?.get("updates")?.jsonObject
+        assertNotNull(updatesObj)
+        assertEquals("New Brief", updatesObj?.get("name")?.jsonPrimitive?.content)
+
+        // /api/cron/jobs/{id}/trigger uses Hermes /trigger endpoint
+        http.runRoutineNow("https://h:9120", "job-1", bearerToken = "tok", profile = "librarian")
+        val triggerReq = captured.last()
+        assertEquals("POST", triggerReq.first)
+        assertEquals("/api/cron/jobs/job-1/trigger?profile=librarian", triggerReq.second)
+
+        // Kanban tasks send integer priority and body (and triage=true when TRIAGE)
+        http.createKanbanTask("https://h:9120", "doomie", "Ship", description = "Details", stage = KanbanStage.TRIAGE, priority = "high", bearerToken = "tok")
+        val createTaskReq = captured.last()
+        assertEquals("2", createTaskReq.third?.get("priority")?.jsonPrimitive?.content)
+        assertEquals("true", createTaskReq.third?.get("triage")?.jsonPrimitive?.content)
+        assertEquals("Details", createTaskReq.third?.get("body")?.jsonPrimitive?.content)
+        assertFalse(createTaskReq.third?.containsKey("description") == true)
+
+        http.updateKanbanTask("https://h:9120", "K-1", "doomie", stage = KanbanStage.READY, priority = "urgent", bearerToken = "tok")
+        val updateTaskReq = captured.last()
+        assertEquals("3", updateTaskReq.third?.get("priority")?.jsonPrimitive?.content)
+        assertEquals("ready", updateTaskReq.third?.get("status")?.jsonPrimitive?.content)
+
+        // PendingDeviceRequestDto decodes connector v2 operation/arguments/lease fields
+        val claimed = HermesJson.decodeFromString<PendingDeviceRequestDto>(
+            """{"id":"dr-9","operation":"calendar.events","arguments":{"days":7},"lease":"lease-32-chars"}""",
+        )
+        assertEquals("dr-9", claimed.requestId)
+        assertEquals("calendar.events", claimed.toolName)
+        assertEquals("7", claimed.params["days"]?.jsonPrimitive?.content)
+        assertEquals("lease-32-chars", claimed.lease)
+
+        http.close()
+    }
+
+    @Test
+    fun `parses canonical clarify_request flat payload, batch clarify with qid and choices, settled events, and resume prompts`() {
+        // 1. Canonical PendingControls `clarify.request` event (flat single-question payload)
+        val flatClarifyFrame = """
+            {
+              "jsonrpc": "2.0",
+              "method": "event",
+              "params": {
+                "type": "clarify.request",
+                "session_id": "local-sess-1",
+                "seq": 42,
+                "execution_generation": 3,
+                "payload": {
+                  "kind": "clarify",
+                  "prompt_id": "clr-flat-9",
+                  "execution_generation": 3,
+                  "question": "Which target should I deploy to?",
+                  "choices": ["Staging", "Production"],
+                  "multi_select": false,
+                  "timeout_s": 60
+                }
+              }
+            }
+        """.trimIndent()
+        val flatEvt = HermesEventParser.parseFrame(flatClarifyFrame) as HermesGatewayEvent.ClarifyRequested
+        assertEquals("clr-flat-9", flatEvt.request.requestId)
+        assertEquals(null, flatEvt.request.rpcId)
+        assertEquals("local-sess-1", flatEvt.request.sessionId)
+        assertEquals(1, flatEvt.request.questions.size)
+        val flatQ = flatEvt.request.questions[0]
+        assertEquals("clr-flat-9", flatQ.id)
+        assertEquals("Which target should I deploy to?", flatQ.prompt)
+        assertEquals(ClarifyQuestionKind.SINGLE_CHOICE, flatQ.kind)
+        assertEquals(listOf("Staging", "Production"), flatQ.options.map { it.label })
+
+        // 2. Canonical batch `clarify` server->client request with qid, choices, multi_select, and replayed answers
+        val batchClarifyFrame = """
+            {
+              "jsonrpc": "2.0",
+              "id": "srq-batch-77",
+              "method": "clarify",
+              "params": {
+                "session_id": "local-sess-1",
+                "questions": [
+                  {"qid": "env", "question": "Environment?", "choices": ["Dev", "Prod"], "multi_select": false},
+                  {"qid": "flags", "question": "Enable modules?", "choices": ["Auth", "Metrics", "Cache"], "multi_select": true},
+                  {"qid": "notes", "question": "Extra notes?"}
+                ],
+                "answers": {"env": "Prod"}
+              }
+            }
+        """.trimIndent()
+        val batchEvt = HermesEventParser.parseFrame(batchClarifyFrame) as HermesGatewayEvent.ClarifyRequested
+        assertEquals("srq-batch-77", batchEvt.request.requestId)
+        assertEquals("srq-batch-77", batchEvt.request.rpcId)
+        assertEquals(3, batchEvt.request.questions.size)
+        assertEquals("env", batchEvt.request.questions[0].id)
+        assertEquals(ClarifyQuestionKind.SINGLE_CHOICE, batchEvt.request.questions[0].kind)
+        assertEquals(listOf("Dev", "Prod"), batchEvt.request.questions[0].options.map { it.label })
+        assertEquals("Prod", batchEvt.request.questions[0].lockedAnswer)
+        assertEquals("flags", batchEvt.request.questions[1].id)
+        assertEquals(ClarifyQuestionKind.MULTI_CHOICE, batchEvt.request.questions[1].kind)
+        assertEquals(listOf("Auth", "Metrics", "Cache"), batchEvt.request.questions[1].options.map { it.label })
+        assertEquals("notes", batchEvt.request.questions[2].id)
+        assertEquals(ClarifyQuestionKind.FREE_TEXT, batchEvt.request.questions[2].kind)
+
+        // 3. `clarify.settled`, `approval.settled`, and `request.cancel` (with `id`) all map to RequestCancelled
+        val clarifySettled = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"clarify.settled","session_id":"local-sess-1","seq":43,"payload":{"prompt_id":"clr-flat-9","execution_generation":3}}}""",
+        ) as HermesGatewayEvent.RequestCancelled
+        assertEquals("clr-flat-9", clarifySettled.requestId)
+        assertEquals("local-sess-1", clarifySettled.sessionId)
+
+        val requestCancelById = HermesEventParser.parseFrame(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"request.cancel","session_id":"local-sess-1","seq":44,"payload":{"id":"srq-batch-77","method":"clarify","reason":"timeout"}}}""",
+        ) as HermesGatewayEvent.RequestCancelled
+        assertEquals("srq-batch-77", requestCancelById.requestId)
+
+        // 4. `session.resume` hydrates active PendingControls from `prompts` as well as `open_requests`
+        val resumeObj = HermesJson.parseToJsonElement(
+            """
+            {
+              "session_id": "local-sess-1",
+              "execution_generation": 3,
+              "last_sequence": 42,
+              "prompts": [
+                {"kind": "clarify", "prompt_id": "clr-prompt-1", "execution_generation": 3, "question": "Proceed?", "choices": ["Yes", "No"], "multi_select": false},
+                {"kind": "approval", "prompt_id": "apr-prompt-1", "execution_generation": 3, "command": "ls", "choices": ["once", "deny"]}
+              ],
+              "open_requests": [
+                {"id": "srq-open-1", "method": "clarify", "params": {"session_id": "local-sess-1", "questions": [{"qid": "q1", "question": "Color?", "choices": ["Blue", "Red"]}]}}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val resumed = HermesEventParser.parseSessionResume(resumeObj)
+        assertEquals(2, resumed.openClarifies.size)
+        assertEquals("srq-open-1", resumed.openClarifies[0].requestId)
+        assertEquals("srq-open-1", resumed.openClarifies[0].rpcId)
+        assertEquals(listOf("Blue", "Red"), resumed.openClarifies[0].questions[0].options.map { it.label })
+        assertEquals("clr-prompt-1", resumed.openClarifies[1].requestId)
+        assertEquals(null, resumed.openClarifies[1].rpcId)
+        assertEquals(listOf("Yes", "No"), resumed.openClarifies[1].questions[0].options.map { it.label })
+        assertEquals(1, resumed.openApprovals.size)
+        assertEquals("apr-prompt-1", resumed.openApprovals[0].requestId)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `submitPrompt advertises clarify_batch and respondClarify handles both canonical clarify_respond and batch srq replies`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val receivedRpcs = mutableListOf<Pair<String, JsonObject>>()
+        val rawOutbound = mutableListOf<JsonObject>()
+        var socket: FakeRpcWebSocketSession? = null
+        val mockEngine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            when (request.url.encodedPath) {
+                "/api/health" -> respond("""{"ok":true,"version":"1.0.2"}""", HttpStatusCode.OK, headers)
+                "/api/webapp/socket-ticket" -> respond("""{"tickets":{"gateway":"tk-clr"}}""", HttpStatusCode.OK, headers)
+                else -> respond("{}", HttpStatusCode.NotFound, headers)
+            }
+        }
+        val gateway = HermesGatewayClient(
+            httpClient = HermesHttpClient(engine = mockEngine),
+            autoReconnect = false,
+            ioDispatcher = dispatcher,
+            socketOpener = {
+                FakeRpcWebSocketSession(
+                    dispatcher = dispatcher,
+                    initialFrames = listOf(
+                        """{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"1.0.2","replay_epoch":"ep-clr"}}""",
+                    ),
+                    onOutboundRpc = { _, method, params ->
+                        val p = params ?: JsonObject(emptyMap())
+                        receivedRpcs += method to p
+                        buildJsonObject { put("ok", true) }
+                    },
+                    onOutboundFrame = { obj -> rawOutbound += obj },
+                ).also { socket = it }
+            },
+        )
+
+        assertTrue(gateway.connect("https://h:9120", "tok").isSuccess)
+        receivedRpcs.clear()
+
+        // 1. prompt.submit sends clarify_batch = true
+        gateway.submitPrompt(sessionId = "local-s1", profile = "coder", text = "Help me deploy")
+        val submitParams = receivedRpcs.last { it.first == "prompt.submit" }.second
+        assertEquals("true", submitParams["clarify_batch"]?.jsonPrimitive?.content)
+
+        // 2. Incoming clarify.request event records execution_generation=5 for prompt_id="clr-55"
+        socket!!.pushIncoming(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"clarify.request","session_id":"local-s1","seq":10,"execution_generation":5,"payload":{"kind":"clarify","prompt_id":"clr-55","execution_generation":5,"question":"Region?","choices":["US","EU"],"multi_select":false}}}""",
+        )
+        runCurrent()
+
+        // Answering clarify.request (rpcId == null) sends canonical clarify.respond with session_id, execution_generation, prompt_id, answer
+        gateway.respondClarify(
+            requestId = "clr-55",
+            answers = mapOf("clr-55" to "EU"),
+            rpcId = null,
+            sessionId = "local-s1",
+            profile = "coder",
+        )
+        val clarifyRespParams = receivedRpcs.last { it.first == "clarify.respond" }.second
+        assertEquals("local-s1", clarifyRespParams["session_id"]?.jsonPrimitive?.content)
+        assertEquals(5L, clarifyRespParams["execution_generation"]?.jsonPrimitive?.long)
+        assertEquals("clr-55", clarifyRespParams["prompt_id"]?.jsonPrimitive?.content)
+        assertEquals("EU", clarifyRespParams["answer"]?.jsonPrimitive?.content)
+        assertEquals("coder", clarifyRespParams["profile"]?.jsonPrimitive?.content)
+
+        // 3. Answering batch clarify server-request (rpcId != null) sends JsonRpcClientReply with answers + outcome="submitted"
+        rawOutbound.clear()
+        gateway.respondClarify(
+            requestId = "srq-batch-9",
+            answers = mapOf("env" to "Prod", "flags" to "Auth, Metrics"),
+            rpcId = "srq-batch-9",
+        )
+        runCurrent()
+        val clientReply = rawOutbound.last { it["id"]?.jsonPrimitive?.content == "srq-batch-9" }
+        val replyResult = clientReply["result"]!!.jsonObject
+        assertEquals("submitted", replyResult["outcome"]?.jsonPrimitive?.content)
+        assertEquals("Prod", replyResult["answers"]?.jsonObject?.get("env")?.jsonPrimitive?.content)
+        assertEquals("Auth, Metrics", replyResult["answers"]?.jsonObject?.get("flags")?.jsonPrimitive?.content)
+
+        gateway.disconnect()
+        gateway.close()
+    }
+
     private fun attemptWatermarks(): Boolean = true
 }
 
@@ -1155,6 +1681,7 @@ private class FakeRpcWebSocketSession(
     dispatcher: TestDispatcher,
     initialFrames: List<String> = emptyList(),
     private val onOutboundRpc: (id: Long, method: String, params: JsonObject?) -> JsonObject,
+    private val onOutboundFrame: ((JsonObject) -> Unit)? = null,
 ) : WebSocketSession {
     private val job = SupervisorJob()
     override val coroutineContext: CoroutineContext = dispatcher + job
@@ -1175,6 +1702,9 @@ private class FakeRpcWebSocketSession(
             for (frame in outgoingChannel) {
                 if (frame is Frame.Text) {
                     val text = String(frame.data, Charsets.UTF_8)
+                    runCatching { HermesJson.parseToJsonElement(text) as? JsonObject }.getOrNull()?.let {
+                        onOutboundFrame?.invoke(it)
+                    }
                     val env = runCatching { HermesJson.decodeFromString<JsonRpcEnvelope>(text) }.getOrNull()
                     val numId = (env?.id as? JsonPrimitive)?.content?.toLongOrNull()
                     val method = env?.method
@@ -1190,6 +1720,10 @@ private class FakeRpcWebSocketSession(
                 }
             }
         }
+    }
+
+    fun pushIncoming(rawJson: String) {
+        incomingChannel.trySend(Frame.Text(rawJson))
     }
 
     fun simulateRemoteClose() {

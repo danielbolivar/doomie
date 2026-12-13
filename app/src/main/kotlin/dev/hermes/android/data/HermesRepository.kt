@@ -306,12 +306,18 @@ data class AppUiState(
             }
             val isMuted = !settings.isAgentNotificationsAllowed(a.id, defaultTalkAgent.id)
             val draft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
+            val rawPreview = livePreview ?: a.lastPreview
+            val cleanPreview = if (rawPreview.trim().equals("[SILENT]", ignoreCase = true)) {
+                "Acknowledged silently"
+            } else {
+                rawPreview
+            }
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.AGENT,
                 targetId = a.id,
                 title = a.displayName,
-                preview = livePreview ?: a.lastPreview,
+                preview = cleanPreview,
                 timestampLabel = resolvedTimestamp,
                 unreadCount = a.unreadCount,
                 isPinned = key in pinned,
@@ -344,12 +350,18 @@ data class AppUiState(
             val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
             val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
             val groupDraft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
+            val rawGroupPreview = livePreview ?: g.lastPreview
+            val cleanGroupPreview = if (rawGroupPreview.trim().equals("[SILENT]", ignoreCase = true)) {
+                "Acknowledged silently"
+            } else {
+                rawGroupPreview
+            }
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.GROUP,
                 targetId = g.id,
                 title = g.name,
-                preview = livePreview ?: g.lastPreview,
+                preview = cleanGroupPreview,
                 timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(
                     liveTimestamp ?: g.lastUpdatedLabel,
                 ),
@@ -2276,14 +2288,17 @@ class HermesRepository(
         )
         _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updatedSession)) }
 
-        scope.launch(ioDispatcher) {
-            runCatching {
-                gateway.lockClarifyAnswer(
-                    requestId = requestId,
-                    questionId = questionId,
-                    answer = answer,
-                    sessionId = session.id,
-                )
+        if (!clarify.rpcId.isNullOrBlank() && clarify.questions.size > 1) {
+            scope.launch(ioDispatcher) {
+                runCatching {
+                    gateway.lockClarifyAnswer(
+                        requestId = requestId,
+                        questionId = questionId,
+                        answer = answer,
+                        sessionId = session.id,
+                        profile = session.agentProfileId,
+                    )
+                }
             }
         }
     }
@@ -2322,6 +2337,8 @@ class HermesRepository(
                     requestId = requestId,
                     answers = answers,
                     rpcId = clarify.rpcId,
+                    sessionId = session.id,
+                    profile = session.agentProfileId,
                 )
             }.onFailure { err ->
                 showToast(err.message ?: "Clarify submission failed")
@@ -2474,10 +2491,32 @@ class HermesRepository(
 
     fun createGroup(name: String, memberIds: List<String>, context: String? = null) {
         val cleanName = name.trim()
-        if (cleanName.isEmpty() || memberIds.isEmpty()) return
+        if (cleanName.isEmpty()) return
+        val uniqueMembers = linkedMapOf<String, String>()
+        memberIds.forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isNotEmpty()) {
+                uniqueMembers.putIfAbsent(trimmed.lowercase(), trimmed)
+            }
+        }
+        val cleanMembers = uniqueMembers.values.toList()
+        if (cleanMembers.size < HermesGatewayClient.MIN_GROUP_MEMBERS) {
+            showToast("Select at least ${HermesGatewayClient.MIN_GROUP_MEMBERS} agents to create a group")
+            return
+        }
+        if (cleanMembers.size > HermesGatewayClient.MAX_GROUP_MEMBERS) {
+            showToast("Groups support up to ${HermesGatewayClient.MAX_GROUP_MEMBERS} agents")
+            return
+        }
+        val displayNames = _state.value.agents.associate { it.id to it.displayName }
         scope.launch(ioDispatcher) {
             runCatching {
-                val created = gateway.createGroup(cleanName, memberIds, context)
+                val created = gateway.createGroup(
+                    name = cleanName,
+                    members = cleanMembers,
+                    context = context,
+                    memberDisplayNames = displayNames,
+                )
                 _state.update { st ->
                     val nextGroups = listOf(created) + st.groups.filterNot { it.id == created.id }
                     st.copy(groups = nextGroups)

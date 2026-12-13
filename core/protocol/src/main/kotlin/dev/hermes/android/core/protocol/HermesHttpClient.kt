@@ -378,8 +378,9 @@ class HermesHttpClient(
         bearerToken: String? = null,
     ): SpeakFallbackResponse {
         val cleanBase = normalizeBaseUrl(baseUrl)
+        val query = if (!profile.isNullOrBlank()) "?profile=${PkceHelper.encodeQueryParam(profile)}" else ""
         return executeAuthenticated(bearerToken) { token ->
-            httpClient.post("$cleanBase/api/audio/speak") {
+            httpClient.post("$cleanBase/api/audio/speak$query") {
                 contentType(ContentType.Application.Json)
                 if (!token.isNullOrBlank()) {
                     header(HttpHeaders.Authorization, "Bearer $token")
@@ -387,7 +388,6 @@ class HermesHttpClient(
                 setBody(
                     buildJsonObject {
                         put("text", text)
-                        if (!profile.isNullOrBlank()) put("profile", profile)
                     },
                 )
             }
@@ -613,8 +613,9 @@ class HermesHttpClient(
         bearerToken: String? = null,
     ): HermesRoutine? {
         val cleanBase = normalizeBaseUrl(baseUrl)
+        val query = if (profile.isNotBlank()) "?profile=${PkceHelper.encodeQueryParam(profile)}" else ""
         val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
-            httpClient.post("$cleanBase/api/cron/jobs") {
+            httpClient.post("$cleanBase/api/cron/jobs$query") {
                 contentType(ContentType.Application.Json)
                 if (!token.isNullOrBlank()) {
                     header(HttpHeaders.Authorization, "Bearer $token")
@@ -628,10 +629,9 @@ class HermesHttpClient(
                             put("no_agent", true)
                         } else {
                             put("prompt", prompt)
-                            put("profile", profile)
                         }
                         if (!deliver.isNullOrBlank()) put("deliver", deliver)
-                        put("enabled", true)
+                        put("paused", false)
                     },
                 )
             }
@@ -647,34 +647,27 @@ class HermesHttpClient(
         prompt: String? = null,
         deliver: String? = null,
         bearerToken: String? = null,
+        profile: String? = null,
     ): JsonElement {
         val cleanBase = normalizeBaseUrl(baseUrl)
         val encoded = PkceHelper.encodeQueryParam(jobId)
-        val bodyObj = buildJsonObject {
+        val query = if (!profile.isNullOrBlank()) "?profile=${PkceHelper.encodeQueryParam(profile)}" else ""
+        val updatesObj = buildJsonObject {
             if (!name.isNullOrBlank()) put("name", name)
             if (!schedule.isNullOrBlank()) put("schedule", schedule)
             if (prompt != null) put("prompt", prompt)
             if (deliver != null) put("deliver", deliver)
         }
-        return try {
-            executeAuthenticated(bearerToken) { token ->
-                httpClient.put("$cleanBase/api/cron/jobs/$encoded") {
-                    contentType(ContentType.Application.Json)
-                    if (!token.isNullOrBlank()) {
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }
-                    setBody(bodyObj)
+        val bodyObj = buildJsonObject {
+            put("updates", updatesObj)
+        }
+        return executeAuthenticated(bearerToken) { token ->
+            httpClient.put("$cleanBase/api/cron/jobs/$encoded$query") {
+                contentType(ContentType.Application.Json)
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
                 }
-            }
-        } catch (_: Throwable) {
-            executeAuthenticated(bearerToken) { token ->
-                httpClient.patch("$cleanBase/api/cron/jobs/$encoded") {
-                    contentType(ContentType.Application.Json)
-                    if (!token.isNullOrBlank()) {
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }
-                    setBody(bodyObj)
-                }
+                setBody(bodyObj)
             }
         }
     }
@@ -719,11 +712,13 @@ class HermesHttpClient(
         baseUrl: String,
         jobId: String,
         bearerToken: String? = null,
+        profile: String? = null,
     ): JsonElement {
         val cleanBase = normalizeBaseUrl(baseUrl)
         val encoded = PkceHelper.encodeQueryParam(jobId)
+        val query = if (!profile.isNullOrBlank()) "?profile=${PkceHelper.encodeQueryParam(profile)}" else ""
         return executeAuthenticated(bearerToken) { token ->
-            httpClient.post("$cleanBase/api/cron/jobs/$encoded/run") {
+            httpClient.post("$cleanBase/api/cron/jobs/$encoded/trigger$query") {
                 contentType(ContentType.Application.Json)
                 if (!token.isNullOrBlank()) {
                     header(HttpHeaders.Authorization, "Bearer $token")
@@ -792,12 +787,14 @@ class HermesHttpClient(
         description: String = "",
         stage: KanbanStage = KanbanStage.TODO,
         assignee: String? = null,
+        @Suppress("UNUSED_PARAMETER")
         branch: String? = null,
         priority: String? = null,
         bearerToken: String? = null,
     ): KanbanTask? {
         val cleanBase = normalizeBaseUrl(baseUrl)
         val query = if (!boardSlug.isNullOrBlank()) "?board=${PkceHelper.encodeQueryParam(boardSlug)}" else ""
+        val priorityInt = parseKanbanPriorityInt(priority)
         val payload: JsonElement = executeAuthenticated(bearerToken) { token ->
             httpClient.post("$cleanBase/api/plugins/kanban/tasks$query") {
                 contentType(ContentType.Application.Json)
@@ -807,14 +804,10 @@ class HermesHttpClient(
                 setBody(
                     buildJsonObject {
                         put("title", title)
-                        if (description.isNotBlank()) {
-                            put("body", description)
-                            put("description", description)
-                        }
-                        put("status", stage.wireValue)
+                        if (description.isNotBlank()) put("body", description)
+                        if (stage == KanbanStage.TRIAGE) put("triage", true)
                         if (!assignee.isNullOrBlank()) put("assignee", assignee)
-                        if (!branch.isNullOrBlank()) put("branch", branch)
-                        if (!priority.isNullOrBlank()) put("priority", priority)
+                        if (priorityInt != null) put("priority", priorityInt)
                     },
                 )
             }
@@ -830,6 +823,7 @@ class HermesHttpClient(
         title: String? = null,
         description: String? = null,
         assignee: String? = null,
+        @Suppress("UNUSED_PARAMETER")
         branch: String? = null,
         priority: String? = null,
         bearerToken: String? = null,
@@ -837,6 +831,7 @@ class HermesHttpClient(
         val cleanBase = normalizeBaseUrl(baseUrl)
         val encoded = PkceHelper.encodeQueryParam(taskId)
         val query = if (!boardSlug.isNullOrBlank()) "?board=${PkceHelper.encodeQueryParam(boardSlug)}" else ""
+        val priorityInt = parseKanbanPriorityInt(priority)
         return executeAuthenticated(bearerToken) { token ->
             httpClient.patch("$cleanBase/api/plugins/kanban/tasks/$encoded$query") {
                 contentType(ContentType.Application.Json)
@@ -847,13 +842,9 @@ class HermesHttpClient(
                     buildJsonObject {
                         if (stage != null) put("status", stage.wireValue)
                         if (!title.isNullOrBlank()) put("title", title)
-                        if (description != null) {
-                            put("body", description)
-                            put("description", description)
-                        }
+                        if (description != null) put("body", description)
                         if (assignee != null) put("assignee", assignee)
-                        if (branch != null) put("branch", branch)
-                        if (priority != null) put("priority", priority)
+                        if (priorityInt != null) put("priority", priorityInt)
                     },
                 )
             }
@@ -989,6 +980,18 @@ class HermesHttpClient(
 
     companion object {
         const val DEVICE_TOKEN_HEADER = "X-Hermes-Mobile-Device-Token"
+
+        internal fun parseKanbanPriorityInt(raw: String?): Int? {
+            val cleaned = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            cleaned.toIntOrNull()?.let { return it }
+            return when (cleaned) {
+                "urgent", "critical", "p0" -> 3
+                "high", "p1" -> 2
+                "medium", "normal", "p2" -> 1
+                "low", "p3" -> 0
+                else -> null
+            }
+        }
 
         fun normalizeBaseUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim().trimEnd('/')

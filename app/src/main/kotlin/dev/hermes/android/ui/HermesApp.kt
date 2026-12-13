@@ -34,11 +34,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +75,7 @@ import dev.hermes.android.audio.ParakeetModelState
 import dev.hermes.android.audio.VoiceNotePlayer
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.HomeFilter
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.data.HermesRepository
@@ -148,6 +151,10 @@ fun HermesApp(
             }
         }
         val backStack = remember { mutableStateListOf<ScreenRoute>(initialRoute) }
+        var activeHomeFilter by remember { mutableStateOf(HomeFilter.ALL) }
+        val homeListStates = remember {
+            HomeFilter.entries.associateWith { LazyListState() }
+        }
 
         fun pushRoute(target: ScreenRoute) {
             if (backStack.lastOrNull() != target) {
@@ -401,6 +408,9 @@ fun HermesApp(
                             showGroups = state.settings.showGroups,
                             showProjects = state.settings.showProjects,
                             showRoutines = state.settings.showRoutines,
+                            initialFilter = activeHomeFilter,
+                            onFilterChanged = { activeHomeFilter = it },
+                            listStates = homeListStates,
                             onOpenItem = { item ->
                                 if (item.kind == HomeItemKind.PROJECT) {
                                     repository.openProject(item.targetId)
@@ -416,6 +426,7 @@ fun HermesApp(
                             onRefreshRoutines = repository::refreshRoutines,
                             onRunRoutine = repository::runRoutineNow,
                             onTogglePauseRoutine = repository::toggleRoutinePaused,
+                            onDeleteRoutine = repository::deleteRoutine,
                             onCreateRoutine = repository::createRoutine,
                             onTogglePin = repository::togglePin,
                             onMarkAsRead = repository::markAsRead,
@@ -820,10 +831,14 @@ fun HermesApp(
                     .imePadding()
                     .padding(horizontal = 24.dp, vertical = 92.dp),
             ) {
+                val isError = isErrorToast(renderedToast)
+                val containerColor = if (isError) colors.surfaceElevated else colors.primary
+                val contentColor = if (isError) colors.ink else colors.onPrimary
+                val iconTint = if (isError) colors.amber else colors.onPrimary
                 Surface(
                     shape = CircleShape,
-                    color = colors.primary,
-                    contentColor = colors.onPrimary,
+                    color = containerColor,
+                    contentColor = contentColor,
                     shadowElevation = 6.dp,
                 ) {
                     Row(
@@ -832,15 +847,15 @@ fun HermesApp(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Check,
+                            imageVector = if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = colors.onPrimary,
+                            tint = iconTint,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
                             text = renderedToast,
                             style = MaterialTheme.typography.labelLarge,
-                            color = colors.onPrimary,
+                            color = contentColor,
                         )
                     }
                 }
@@ -860,4 +875,31 @@ fun HermesApp(
             }
         }
     }
+}
+
+private val ERROR_TOAST_KEYWORDS = listOf(
+    "failed",
+    "error",
+    "invalid",
+    "unable",
+    "could not",
+    "couldn't",
+    "can't",
+    "cannot",
+    "denied",
+    "timeout",
+    "timed out",
+    "unauthorized",
+    "forbidden",
+    "not found",
+    "no speech",
+    "must start",
+    "connect to",
+    "connect a",
+    "enter a valid",
+)
+
+private fun isErrorToast(message: String): Boolean {
+    val lower = message.lowercase()
+    return ERROR_TOAST_KEYWORDS.any { keyword -> lower.contains(keyword) }
 }

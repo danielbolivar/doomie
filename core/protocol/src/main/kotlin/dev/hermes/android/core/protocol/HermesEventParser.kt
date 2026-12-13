@@ -390,8 +390,11 @@ object HermesEventParser {
                 seq = seq,
             )
 
-            "request.cancel" -> HermesGatewayEvent.RequestCancelled(
-                requestId = payload.stringField("request_id") ?: "",
+            "request.cancel", "clarify.settled", "approval.settled" -> HermesGatewayEvent.RequestCancelled(
+                requestId = payload.stringField("request_id")
+                    ?: payload.stringField("prompt_id")
+                    ?: payload.stringField("id")
+                    ?: "",
                 sessionId = sessionId.takeIf { it.isNotBlank() },
                 seq = seq,
             )
@@ -463,6 +466,8 @@ object HermesEventParser {
         val approvals = mutableListOf<ApprovalRequest>()
         val clarifies = mutableListOf<ClarifyRequest>()
         val sensitives = mutableListOf<SensitivePromptRequest>()
+        val seenApprovalIds = mutableSetOf<String>()
+        val seenClarifyIds = mutableSetOf<String>()
 
         val openRequests = result["open_requests"] as? JsonArray ?: JsonArray(emptyList())
         for (elem in openRequests) {
@@ -474,10 +479,38 @@ object HermesEventParser {
             val rpcId = obj.stringField("rpc_id") ?: obj.stringField("id")
             val payload = (obj["payload"] as? JsonObject) ?: (obj["params"] as? JsonObject) ?: obj
             when (kind.lowercase()) {
-                "clarify", "clarify.request" -> clarifies += parseClarify(payload, rpcId, sessionId)
+                "clarify", "clarify.request" -> {
+                    val parsed = parseClarify(payload, rpcId, sessionId)
+                    if (seenClarifyIds.add(parsed.requestId)) clarifies += parsed
+                }
                 "sudo", "sudo.request" -> sensitives += parseSensitivePrompt(payload, rpcId, SensitivePromptKind.SUDO, sessionId)
                 "secret", "secret.request" -> sensitives += parseSensitivePrompt(payload, rpcId, SensitivePromptKind.SECRET, sessionId)
-                else -> approvals += parseApproval(payload, rpcId, sessionId)
+                else -> {
+                    val parsed = parseApproval(payload, rpcId, sessionId)
+                    if (seenApprovalIds.add(parsed.requestId)) approvals += parsed
+                }
+            }
+        }
+
+        // Canonical session.resume also returns active PendingControls under `prompts`
+        // (approval / clarify cards answered via `approval.respond` / `clarify.respond`, rpcId = null).
+        val pendingPrompts = result["prompts"] as? JsonArray ?: JsonArray(emptyList())
+        for (elem in pendingPrompts) {
+            val obj = elem as? JsonObject ?: continue
+            val kind = obj.stringField("kind")
+                ?: obj.stringField("type")
+                ?: "approval"
+            when (kind.lowercase()) {
+                "clarify", "clarify.request" -> {
+                    val parsed = parseClarify(obj, rpcId = null, fallbackSessionId = sessionId)
+                    if (seenClarifyIds.add(parsed.requestId)) clarifies += parsed
+                }
+                "sudo", "sudo.request" -> sensitives += parseSensitivePrompt(obj, rpcId = null, SensitivePromptKind.SUDO, sessionId)
+                "secret", "secret.request" -> sensitives += parseSensitivePrompt(obj, rpcId = null, SensitivePromptKind.SECRET, sessionId)
+                else -> {
+                    val parsed = parseApproval(obj, rpcId = null, fallbackSessionId = sessionId)
+                    if (seenApprovalIds.add(parsed.requestId)) approvals += parsed
+                }
             }
         }
 
@@ -593,7 +626,7 @@ object HermesEventParser {
             listOf(ApprovalChoice.ONCE, ApprovalChoice.SESSION, ApprovalChoice.DENY)
         }
         return ApprovalRequest(
-            requestId = obj.stringField("request_id") ?: rpcId ?: "req-unknown",
+            requestId = obj.stringField("request_id") ?: obj.stringField("prompt_id") ?: rpcId ?: "req-unknown",
             rpcId = rpcId,
             sessionId = obj.stringField("session_id") ?: fallbackSessionId,
             toolName = obj.stringField("tool_name") ?: obj.stringField("kind") ?: "command",
@@ -613,54 +646,101 @@ object HermesEventParser {
         rpcId: String?,
         fallbackSessionId: String = "",
     ): ClarifyRequest {
-        val questionsArr = obj["questions"] as? JsonArray ?: JsonArray(emptyList())
-        val questions = questionsArr.mapIndexedNotNull { idx, elem ->
-            val qObj = elem as? JsonObject ?: return@mapIndexedNotNull null
-            val optionsArr = qObj["options"] as? JsonArray ?: JsonArray(emptyList())
-            val options = optionsArr.mapIndexedNotNull { oIdx, oElem ->
-                when (oElem) {
-                    is JsonPrimitive -> {
-                        val label = oElem.contentOrNull ?: return@mapIndexedNotNull null
-                        ClarifyOption(id = label, label = label)
-                    }
-                    is JsonObject -> {
-                        val id = oElem.stringField("id")
-                            ?: oElem.stringField("value")
-                            ?: "opt-$oIdx"
-                        val label = oElem.stringField("label")
-                            ?: oElem.stringField("title")
-                            ?: id
-                        ClarifyOption(
-                            id = id,
-                            label = label,
-                            description = oElem.stringField("description") ?: "",
-                        )
-                    }
-                    else -> null
-                }
+        val requestId = obj.stringField("request_id")
+            ?: obj.stringField("prompt_id")
+            ?: rpcId
+            ?: "clarify-unknown"
+        val replayedAnswers = obj["answers"] as? JsonObject
+        val questionsArr = obj["questions"] as? JsonArray
+        val questions = if (questionsArr != null && questionsArr.isNotEmpty()) {
+            questionsArr.mapIndexedNotNull { idx, elem ->
+                val qObj = elem as? JsonObject ?: return@mapIndexedNotNull null
+                parseClarifyQuestion(
+                    qObj = qObj,
+                    fallbackId = "q-$idx",
+                    replayedAnswers = replayedAnswers,
+                )
             }
-            val rawKind = (qObj.stringField("kind") ?: qObj.stringField("type"))?.lowercase()
-            val kind = when (rawKind) {
-                "multi", "multi_choice", "multiple", "checkbox" -> ClarifyQuestionKind.MULTI_CHOICE
-                "text", "free_text", "input" -> ClarifyQuestionKind.FREE_TEXT
-                else -> if (options.isEmpty()) ClarifyQuestionKind.FREE_TEXT else ClarifyQuestionKind.SINGLE_CHOICE
+        } else {
+            // Canonical single-question `clarify.request` event from PendingControls:
+            // { kind: "clarify", prompt_id, execution_generation, question, choices, multi_select }
+            val flatPrompt = obj.stringField("question")
+                ?: obj.stringField("prompt")
+                ?: obj.stringField("text")
+            if (!flatPrompt.isNullOrBlank()) {
+                listOf(
+                    parseClarifyQuestion(
+                        qObj = obj,
+                        fallbackId = requestId,
+                        replayedAnswers = replayedAnswers,
+                    ),
+                )
+            } else {
+                emptyList()
             }
-            ClarifyQuestion(
-                id = qObj.stringField("id") ?: "q-$idx",
-                prompt = qObj.stringField("prompt")
-                    ?: qObj.stringField("question")
-                    ?: qObj.stringField("text")
-                    ?: "",
-                kind = kind,
-                options = options,
-                lockedAnswer = qObj.stringField("locked_answer") ?: qObj.stringField("lockedAnswer"),
-            )
         }
         return ClarifyRequest(
-            requestId = obj.stringField("request_id") ?: rpcId ?: "clarify-unknown",
+            requestId = requestId,
             rpcId = rpcId,
             sessionId = obj.stringField("session_id") ?: fallbackSessionId,
             questions = questions,
+        )
+    }
+
+    private fun parseClarifyQuestion(
+        qObj: JsonObject,
+        fallbackId: String,
+        replayedAnswers: JsonObject? = null,
+    ): ClarifyQuestion {
+        val optionsArr = (qObj["options"] ?: qObj["choices"]) as? JsonArray ?: JsonArray(emptyList())
+        val options = optionsArr.mapIndexedNotNull { oIdx, oElem ->
+            when (oElem) {
+                is JsonPrimitive -> {
+                    val label = oElem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: return@mapIndexedNotNull null
+                    ClarifyOption(id = label, label = label)
+                }
+                is JsonObject -> {
+                    val id = oElem.stringField("id")
+                        ?: oElem.stringField("value")
+                        ?: "opt-$oIdx"
+                    val label = oElem.stringField("label")
+                        ?: oElem.stringField("title")
+                        ?: id
+                    ClarifyOption(
+                        id = id,
+                        label = label,
+                        description = oElem.stringField("description") ?: "",
+                    )
+                }
+                else -> null
+            }
+        }
+        val multiSelectFlag = (qObj["multi_select"] as? JsonPrimitive)?.booleanOrNull == true ||
+            (qObj["multiSelect"] as? JsonPrimitive)?.booleanOrNull == true
+        val rawKind = (qObj.stringField("kind") ?: qObj.stringField("type"))?.lowercase()
+        val kind = when {
+            multiSelectFlag -> ClarifyQuestionKind.MULTI_CHOICE
+            rawKind in setOf("multi", "multi_choice", "multiple", "checkbox") -> ClarifyQuestionKind.MULTI_CHOICE
+            rawKind in setOf("text", "free_text", "input") -> ClarifyQuestionKind.FREE_TEXT
+            options.isEmpty() -> ClarifyQuestionKind.FREE_TEXT
+            else -> ClarifyQuestionKind.SINGLE_CHOICE
+        }
+        val qid = qObj.stringField("qid")
+            ?: qObj.stringField("id")
+            ?: fallbackId
+        val lockedAnswer = qObj.stringField("locked_answer")
+            ?: qObj.stringField("lockedAnswer")
+            ?: replayedAnswers?.stringField(qid)
+        return ClarifyQuestion(
+            id = qid,
+            prompt = qObj.stringField("prompt")
+                ?: qObj.stringField("question")
+                ?: qObj.stringField("text")
+                ?: "",
+            kind = kind,
+            options = options,
+            lockedAnswer = lockedAnswer,
         )
     }
 

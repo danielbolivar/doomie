@@ -255,7 +255,7 @@ data class FileUploadResponse(
     val path: String = "",
     val size: Long = 0L,
     @SerialName("staged_upload")
-    val stagedUpload: String? = null,
+    val stagedUpload: JsonElement? = null,
 )
 
 @Serializable
@@ -298,13 +298,15 @@ data class DeviceRegistrationResponse(
 data class PendingDeviceRequestDto(
     @JsonNames("request_id", "id")
     val requestId: String,
-    @JsonNames("tool", "tool_name", "capability")
+    @JsonNames("tool", "tool_name", "capability", "operation")
     val toolName: String,
+    @JsonNames("params", "arguments")
     val params: JsonObject = JsonObject(emptyMap()),
     @SerialName("profile")
     val profile: String? = null,
     @SerialName("expires_at")
     val expiresAt: Long? = null,
+    val lease: String? = null,
 )
 
 @Serializable
@@ -373,6 +375,8 @@ data class PromptSubmitParams(
     val submissionId: String = UUID.randomUUID().toString(),
     @SerialName("voice_turn")
     val voiceTurn: Boolean = false,
+    @SerialName("clarify_batch")
+    val clarifyBatch: Boolean = true,
 )
 
 @Serializable
@@ -402,9 +406,47 @@ data class SessionCreateParams(
 )
 
 @Serializable
+data class GroupMemberTargetDto(
+    val kind: String = "local",
+    val profile: String,
+)
+
+@Serializable
+data class GroupMemberInputDto(
+    @SerialName("member_id")
+    val memberId: String,
+    val profile: String,
+    val handle: String,
+    @SerialName("display_name")
+    val displayName: String? = null,
+    val target: GroupMemberTargetDto = GroupMemberTargetDto(kind = "local", profile = profile),
+)
+
+@Serializable
+data class GroupCreateParams(
+    @SerialName("room_id")
+    val roomId: String,
+    val name: String,
+    val members: List<GroupMemberInputDto>,
+    val profile: String? = null,
+)
+
+@Serializable
+data class GroupContextParams(
+    @SerialName("room_id")
+    val roomId: String,
+    @SerialName("event_id")
+    val eventId: String,
+    val purpose: String,
+    val notes: String,
+    val profile: String? = null,
+)
+
+@Serializable
 data class GroupMessagePayloadDto(
     val text: String,
-    val mentions: List<String> = emptyList(),
+    @SerialName("thread_id")
+    val threadId: String,
 )
 
 @Serializable
@@ -566,11 +608,11 @@ data class GroupSummaryDto(
     @Serializable(with = FlexibleTimestampSerializer::class)
     val updatedAt: String? = null,
     @JsonNames("latest_seq", "latestSeq")
-    val latestSeq: Long = 0L,
+    val latestSeq: Long? = null,
     @JsonNames("authority_epoch", "authorityEpoch")
     val authorityEpoch: String? = null,
     @JsonNames("driver_status", "driverStatus")
-    val driverStatus: String = "",
+    val driverStatus: String? = null,
 ) {
     fun toDomain(): GroupRoom =
         GroupRoom(
@@ -581,9 +623,9 @@ data class GroupSummaryDto(
             lastPreview = lastMessage?.takeIf { it.isNotBlank() }
                 ?: "${members.size} agents in room",
             lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(updatedAt),
-            latestSeq = latestSeq,
+            latestSeq = latestSeq ?: 0L,
             authorityEpoch = authorityEpoch,
-            driverStatus = driverStatus,
+            driverStatus = driverStatus.orEmpty(),
             memberStatuses = members.mapIndexed { idx, m -> m.toDomain(idx) },
         )
 }

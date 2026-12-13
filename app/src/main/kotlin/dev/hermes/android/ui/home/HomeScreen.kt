@@ -97,10 +97,10 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -177,7 +177,6 @@ import dev.hermes.android.ui.theme.MintTouch
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.sharedBuddyElement
 import dev.hermes.android.ui.theme.tactilePress
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -195,11 +194,15 @@ fun HomeScreen(
     showGroups: Boolean = true,
     showProjects: Boolean = true,
     showRoutines: Boolean = true,
+    initialFilter: HomeFilter = HomeFilter.ALL,
+    onFilterChanged: (HomeFilter) -> Unit = {},
+    listStates: Map<HomeFilter, LazyListState> = emptyMap(),
     onOpenItem: (HomeListItem) -> Unit,
     onOpenRoutine: (HermesRoutine) -> Unit = {},
     onRefreshRoutines: () -> Unit = {},
     onRunRoutine: (String) -> Unit = {},
     onTogglePauseRoutine: (String) -> Unit = {},
+    onDeleteRoutine: ((String) -> Unit)? = null,
     onCreateRoutine: (name: String, schedule: String, prompt: String, agentProfileId: String, deliver: String?, isScriptOnly: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onTogglePin: (String) -> Unit,
     onMarkAsRead: (String) -> Unit = {},
@@ -233,15 +236,18 @@ fun HomeScreen(
             }
         }
     }
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { filters.size })
+    val initialPageIndex = remember(initialFilter, filters) {
+        filters.indexOf(initialFilter).takeIf { it >= 0 } ?: 0
+    }
+    val pagerState = rememberPagerState(initialPage = initialPageIndex, pageCount = { filters.size })
     val activeFilter = filters.getOrElse(pagerState.currentPage) { HomeFilter.ALL }
     LaunchedEffect(filters.size) {
         if (pagerState.currentPage >= filters.size) {
             pagerState.scrollToPage(0)
         }
     }
-    var lastHapticPage by remember { mutableIntStateOf(0) }
-    var isRefreshing by remember { mutableStateOf(false) }
+    var lastHapticPage by remember { mutableIntStateOf(initialPageIndex) }
+    var pullSearchPx by remember { mutableFloatStateOf(0f) }
 
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -253,12 +259,16 @@ fun HomeScreen(
     var showCreateProjectSheet by remember { mutableStateOf(false) }
     var showCreateRoutineSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(pagerState.currentPage, filters) {
+        val currentFilter = filters.getOrElse(pagerState.currentPage) { HomeFilter.ALL }
+        onFilterChanged(currentFilter)
         if (pagerState.currentPage != lastHapticPage) {
             lastHapticPage = pagerState.currentPage
+            showAddSheet = false
+            pullSearchPx = 0f
             MintHaptics.tick(view)
         }
-        if (filters[pagerState.currentPage] == HomeFilter.ROUTINES) {
+        if (currentFilter == HomeFilter.ROUTINES) {
             onRefreshRoutines()
         }
     }
@@ -279,8 +289,9 @@ fun HomeScreen(
         }
     }
 
-    val pageListStates = remember(filters.size) { List(filters.size) { LazyListState() } }
-    var pullSearchPx by remember { mutableStateOf(0f) }
+    val fallbackListStates = remember {
+        HomeFilter.entries.associateWith { LazyListState() }
+    }
     val pullSearchThresholdPx = with(LocalDensity.current) { 74.dp.toPx() }
     val hasFullScreenOverlay = searchOpen ||
         showCreateAgentSheet ||
@@ -376,6 +387,7 @@ fun HomeScreen(
                 beyondViewportPageCount = 0,
             ) { pageIndex ->
                 val pageFilter = filters[pageIndex]
+                val pageListState = listStates[pageFilter] ?: fallbackListStates.getValue(pageFilter)
                 if (pageFilter == HomeFilter.ROUTINES) {
                     RoutinesListContent(
                         routines = routines,
@@ -385,20 +397,24 @@ fun HomeScreen(
                         onOpenRoutine = onOpenRoutine,
                         onRunRoutine = onRunRoutine,
                         onTogglePauseRoutine = onTogglePauseRoutine,
+                        onDeleteRoutine = onDeleteRoutine,
+                        listState = pageListState,
                     )
                     return@HorizontalPager
                 }
                 val pageItems = remember(visibleItems, pageFilter) {
                     sortHomeItems(items = visibleItems, filter = pageFilter, query = "")
                 }
-                val pageListState = pageListStates[pageIndex]
                 val pullToSearchConnection = remember(pageListState, pageFilter, pullSearchThresholdPx) {
                     var crossed = false
                     object : NestedScrollConnection {
                         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                             if (source == NestedScrollSource.UserInput && available.y < 0f && pullSearchPx > 0f) {
-                                pullSearchPx = (pullSearchPx + available.y).coerceAtLeast(0f)
-                                if (pullSearchPx < pullSearchThresholdPx * 0.7f) crossed = false
+                                val previous = pullSearchPx
+                                val next = (previous + available.y * 0.65f).coerceAtLeast(0f)
+                                pullSearchPx = next
+                                if (next < pullSearchThresholdPx * 0.7f) crossed = false
+                                return Offset(0f, (next - previous) / 0.65f)
                             }
                             return Offset.Zero
                         }
@@ -417,49 +433,47 @@ fun HomeScreen(
                                     MintHaptics.thresholdPop(view)
                                 }
                                 pullSearchPx = next
+                                return Offset(0f, available.y)
                             }
                             return Offset.Zero
                         }
 
+                        override suspend fun onPreFling(available: Velocity): Velocity {
+                            if (pullSearchPx > 0f) {
+                                val shouldOpenSearch = pullSearchPx >= pullSearchThresholdPx
+                                pullSearchPx = 0f
+                                crossed = false
+                                if (shouldOpenSearch) {
+                                    searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
+                                    searchOpen = true
+                                    return available
+                                }
+                            }
+                            return Velocity.Zero
+                        }
+
                         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                            val shouldOpenSearch = pullSearchPx >= pullSearchThresholdPx
-                            pullSearchPx = 0f
-                            crossed = false
-                            if (shouldOpenSearch) {
-                                searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
-                                searchOpen = true
+                            if (pullSearchPx > 0f) {
+                                val shouldOpenSearch = pullSearchPx >= pullSearchThresholdPx
+                                pullSearchPx = 0f
+                                crossed = false
+                                if (shouldOpenSearch) {
+                                    searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
+                                    searchOpen = true
+                                }
                             }
                             return Velocity.Zero
                         }
                     }
                 }
 
-                PullToRefreshBox(
-                    isRefreshing = isRefreshing,
-                    onRefresh = {
-                        if (pullSearchPx >= pullSearchThresholdPx * 0.85f) {
-                            pullSearchPx = 0f
-                            searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
-                            searchOpen = true
-                        } else {
-                            MintHaptics.tick(view)
-                            isRefreshing = true
-                            onRefreshCatalog()
-                            coroutineScope.launch {
-                                delay(650)
-                                isRefreshing = false
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
+                LazyColumn(
+                    state = pageListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(pullToSearchConnection),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 112.dp),
                 ) {
-                    LazyColumn(
-                        state = pageListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(pullToSearchConnection),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = 112.dp),
-                    ) {
                         if (isOfflineBannerVisible) {
                             item(key = "offline-banner-$pageIndex") {
                                 Row(
@@ -584,7 +598,7 @@ fun HomeScreen(
                                     offline = isOfflineBannerVisible,
                                     isSpotlighted = isSpotlighted,
                                     isDimmed = isDimmed,
-                                    enableHeroBuddy = pageIndex == pagerState.currentPage,
+                                    enableHeroBuddy = pageIndex == pagerState.currentPage && item.kind != HomeItemKind.PROJECT,
                                     onClick = {
                                         MintHaptics.tap(view)
                                         onOpenItem(item)
@@ -634,14 +648,13 @@ fun HomeScreen(
                                 )
                             }
                         }
-                    }
                 }
             }
         }
 
         // Subtle pull-to-search Spotlight hint pill while pulling down at top
         AnimatedVisibility(
-            visible = !searchOpen && pullSearchPx > pullSearchThresholdPx * 0.45f,
+            visible = !searchOpen && pullSearchPx > pullSearchThresholdPx * 0.25f,
             enter = fadeIn(tween(120)),
             exit = fadeOut(tween(120)),
             modifier = Modifier
@@ -791,18 +804,19 @@ fun HomeScreen(
             onSelectFilter = { next ->
                 val targetIndex = filters.indexOf(next).coerceAtLeast(0)
                 if (targetIndex != pagerState.currentPage) {
+                    showAddSheet = false
                     MintHaptics.segmentTick(view)
                     coroutineScope.launch {
                         pagerState.animateScrollToPage(targetIndex)
                     }
-                } else if (next != HomeFilter.ROUTINES) {
-                    val activeState = pageListStates[targetIndex]
+                } else {
+                    val activeState = listStates[next] ?: fallbackListStates.getValue(next)
                     if (activeState.firstVisibleItemIndex > 0 || activeState.firstVisibleItemScrollOffset > 0) {
                         MintHaptics.segmentTick(view)
                         coroutineScope.launch {
                             activeState.animateScrollToItem(0)
                         }
-                    } else {
+                    } else if (next != HomeFilter.ROUTINES) {
                         val nextUnread = sortHomeItems(items = visibleItems, filter = next, query = "")
                             .firstOrNull { it.unreadCount > 0 || it.hasPendingApproval }
                         if (nextUnread != null) {
@@ -815,6 +829,7 @@ fun HomeScreen(
             onScrubFilter = { next ->
                 val targetIndex = filters.indexOf(next).coerceAtLeast(0)
                 if (targetIndex != pagerState.currentPage) {
+                    showAddSheet = false
                     MintHaptics.segmentTick(view)
                     coroutineScope.launch {
                         pagerState.scrollToPage(targetIndex)
@@ -823,10 +838,30 @@ fun HomeScreen(
             },
             onAddClick = {
                 MintHaptics.tap(view)
-                if (!showGroups && !showProjects && !showRoutines) {
-                    showCreateAgentSheet = true
-                } else {
-                    showAddSheet = !showAddSheet
+                when (activeFilter) {
+                    HomeFilter.ALL -> {
+                        if (!showGroups && !showProjects && !showRoutines) {
+                            showCreateAgentSheet = true
+                        } else {
+                            showAddSheet = !showAddSheet
+                        }
+                    }
+                    HomeFilter.AGENTS -> {
+                        showAddSheet = false
+                        showCreateAgentSheet = true
+                    }
+                    HomeFilter.GROUPS -> {
+                        showAddSheet = false
+                        showCreateGroupSheet = true
+                    }
+                    HomeFilter.PROJECTS -> {
+                        showAddSheet = false
+                        showCreateProjectSheet = true
+                    }
+                    HomeFilter.ROUTINES -> {
+                        showAddSheet = false
+                        showCreateRoutineSheet = true
+                    }
                 }
             },
             modifier = Modifier
@@ -1018,15 +1053,16 @@ fun HomeScreen(
         ) {
             var groupName by remember { mutableStateOf("") }
             var groupContext by remember { mutableStateOf("") }
-            val selectedMembers = remember {
+            val selectedMembers = remember(agents) {
                 mutableStateListOf<String>().apply {
-                    agents.firstOrNull()?.id?.let { add(it) }
+                    agents.take(2).forEach { add(it.id) }
                 }
             }
+            val validGroupMembers = selectedMembers.size in 2..6
             FullScreenCreateScaffold(
                 title = "New group",
                 confirmLabel = "Create",
-                confirmEnabled = groupName.isNotBlank() && selectedMembers.isNotEmpty(),
+                confirmEnabled = groupName.isNotBlank() && validGroupMembers,
                 testTag = "create_group_screen",
                 onCancel = { showCreateGroupSheet = false },
                 onConfirm = {
@@ -1042,11 +1078,22 @@ fun HomeScreen(
                     placeholder = "e.g. Launch War Room",
                     modifier = Modifier.testTag("create_group_name_field"),
                 )
-                Text(
-                    text = "Agents",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.inkSecondary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Agents",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkSecondary,
+                    )
+                    Text(
+                        text = "${selectedMembers.size} selected · choose 2–6",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (validGroupMembers) colors.inkMuted else colors.amber,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1062,8 +1109,15 @@ fun HomeScreen(
                                 .height(42.dp)
                                 .clip(CircleShape)
                                 .clickable {
-                                    MintHaptics.tap(view)
-                                    if (picked) selectedMembers.remove(agent.id) else selectedMembers.add(agent.id)
+                                    if (picked) {
+                                        MintHaptics.tap(view)
+                                        selectedMembers.remove(agent.id)
+                                    } else if (selectedMembers.size < 6) {
+                                        MintHaptics.tap(view)
+                                        selectedMembers.add(agent.id)
+                                    } else {
+                                        MintHaptics.reject(view)
+                                    }
                                 },
                         ) {
                             Row(
@@ -1105,7 +1159,7 @@ fun HomeScreen(
                         onCreateGroup(groupName.trim(), selectedMembers.toList(), groupContext.trim().ifBlank { null })
                         showCreateGroupSheet = false
                     },
-                    enabled = groupName.isNotBlank() && selectedMembers.isNotEmpty(),
+                    enabled = groupName.isNotBlank() && validGroupMembers,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(MintTouch.std)
@@ -1388,7 +1442,14 @@ private fun TintaMorphDock(
                     onClick = onAddClick,
                 )
                 .semantics {
-                    contentDescription = if (isAddMenuOpen) "Close add menu" else "Add new agent, group, or project"
+                    contentDescription = when {
+                        isAddMenuOpen -> "Close add menu"
+                        activeFilter == HomeFilter.AGENTS -> "New agent"
+                        activeFilter == HomeFilter.GROUPS -> "New group"
+                        activeFilter == HomeFilter.PROJECTS -> "New project"
+                        activeFilter == HomeFilter.ROUTINES -> "New routine"
+                        else -> "Add new agent, group, or project"
+                    }
                 }
                 .testTag("home_add_fab"),
             contentAlignment = Alignment.Center,
@@ -1832,7 +1893,7 @@ private fun HomeChatRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
             Box(
-                modifier = if (enableHeroBuddy) {
+                modifier = if (enableHeroBuddy && item.kind != HomeItemKind.PROJECT) {
                     Modifier.sharedBuddyElement("buddy-${item.key}")
                 } else {
                     Modifier
