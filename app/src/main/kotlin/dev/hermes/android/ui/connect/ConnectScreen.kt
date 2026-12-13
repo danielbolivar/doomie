@@ -1826,30 +1826,37 @@ private fun SavedServersChipsSection(
                 val label = entry.displayLabel.ifBlank { entry.serverUrl }
                 Surface(
                     shape = CircleShape,
-                    color = if (isCurrent) colors.primarySoft else colors.surface,
-                    border = BorderStroke(
-                        width = if (isCurrent) 1.dp else 0.75.dp,
-                        color = if (isCurrent) colors.accent else colors.hairlineStrong,
-                    ),
+                    color = if (isCurrent) colors.surfaceElevated else colors.surface,
                     modifier = Modifier.tintaMinTouchTarget(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(end = 4.dp),
+                        modifier = Modifier.padding(end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .tintaMinTouchTarget()
                                 .clip(CircleShape)
                                 .clickable { onSelect(entry) }
                                 .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
                                 .testTag("saved_server_chip_${entry.serverUrl}"),
-                            contentAlignment = Alignment.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (isCurrent) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accent),
+                                )
+                            }
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.ink,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (isCurrent) colors.ink else colors.inkSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1863,8 +1870,8 @@ private fun SavedServersChipsSection(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.action_remove),
-                                tint = colors.inkMuted,
-                                modifier = Modifier.size(16.dp),
+                                tint = colors.inkDim,
+                                modifier = Modifier.size(15.dp),
                             )
                         }
                     }

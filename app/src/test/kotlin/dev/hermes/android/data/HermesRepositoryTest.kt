@@ -2424,9 +2424,12 @@ private class FakeGatewayServer {
     }
 
     private fun handleIncomingWsText(out: OutputStream, text: String) {
+        val obj = runCatching { HermesJson.decodeFromString<JsonObject>(text) }.getOrNull()
+        if (obj != null) {
+            outboundWsJson += obj
+        }
         outboundWsFrames += text
-        val obj = runCatching { HermesJson.decodeFromString<JsonObject>(text) }.getOrNull() ?: return
-        outboundWsJson += obj
+        if (obj == null) return
 
         val method = (obj["method"] as? JsonPrimitive)?.contentOrNull ?: return
         val idNum = (obj["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return
