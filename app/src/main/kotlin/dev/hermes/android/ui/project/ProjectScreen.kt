@@ -91,6 +91,8 @@ import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.ProjectBuddyBadge
+import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
+import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
@@ -534,8 +536,18 @@ private fun ProjectChatsList(
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
-    LazyColumn(
+    val elasticState = rememberTintaElasticOverscrollState(
+        allowTop = true,
+        allowBottom = true,
+        maxTopDisp = 48.dp,
+        maxBottomDisp = 48.dp,
+    )
+    TintaElasticOverscrollContainer(
+        state = elasticState,
         modifier = modifier,
+    ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 84.dp),
     ) {
         if (sessions.isEmpty()) {
@@ -686,5 +698,6 @@ private fun ProjectChatsList(
                 }
             }
         }
+    }
     }
 }

@@ -70,24 +70,7 @@ class GitHubReleaseUpdater(
                 it.name.endsWith(".sha256", ignoreCase = true)
         }
 
-        val notes = dto.body
-            .lineSequence()
-            .map { raw ->
-                raw.trim()
-                    .removePrefix("- ")
-                    .removePrefix("* ")
-                    .replace("**", "")
-                    .replace("__", "")
-                    .replace("`", "")
-                    .trim()
-            }
-            .filter { line ->
-                line.isNotEmpty() &&
-                    !line.startsWith("#") &&
-                    !line.startsWith("Full Changelog:", ignoreCase = true)
-            }
-            .take(5)
-            .toList()
+        val notes = parseChangelogNotes(dto.body)
             .ifEmpty { listOf("Stability improvements and bug fixes.") }
 
         UpdateCheckResult.UpdateAvailable(
@@ -179,6 +162,9 @@ class GitHubReleaseUpdater(
             return@runCatching UpdateCheckResult.UpToDate(etag = null)
         }
 
+        val latestHtml = runCatching { latestResp.bodyAsText() }.getOrDefault("")
+        val parsedHtmlNotes = parseHtmlReleaseNotes(latestHtml)
+
         val sumsUrl = "https://github.com/$owner/$repo/releases/download/$tag/SHA256SUMS.txt"
         val sumsResp = client.get(sumsUrl) {
             header(HttpHeaders.UserAgent, "doomie-android/$currentVersionName")
@@ -197,7 +183,7 @@ class GitHubReleaseUpdater(
             ReleaseInfo(
                 versionTag = tag,
                 title = tag,
-                changelogNotes = listOf("Latest Doomie release ($tag) from GitHub Releases."),
+                changelogNotes = parsedHtmlNotes.ifEmpty { listOf("Stability improvements and bug fixes.") },
                 apkAssetName = apkName,
                 apkDownloadUrl = apkDownloadUrl,
                 apkSizeBytes = 0L,
@@ -216,6 +202,64 @@ class GitHubReleaseUpdater(
     companion object {
         const val DEFAULT_REPO_OWNER = "danielbolivar"
         const val DEFAULT_REPO_NAME = "doomie"
+
+        private val CONVENTIONAL_PREFIX_RE = Regex(
+            "^(?:feat|fix|perf|refactor|chore|docs|style|test|build|ci)(?:\\([^)]+\\))?!?:\\s*",
+            RegexOption.IGNORE_CASE,
+        )
+        private val MARKDOWN_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+        private val HTML_TAG_RE = Regex("<[^>]+>")
+        private val HTML_LI_RE = Regex("<li[^>]*>(.*?)</li>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+        internal fun parseChangelogNotes(rawBody: String, maxItems: Int = 6): List<String> {
+            return rawBody
+                .lineSequence()
+                .map { raw ->
+                    raw.trim()
+                        .removePrefix("- ")
+                        .removePrefix("* ")
+                        .removePrefix("• ")
+                        .replace(MARKDOWN_LINK_RE, "$1")
+                        .replace("**", "")
+                        .replace("__", "")
+                        .replace("`", "")
+                        .replace(CONVENTIONAL_PREFIX_RE, "")
+                        .trim()
+                        .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+                }
+                .filter { line ->
+                    line.isNotEmpty() &&
+                        !line.startsWith("#") &&
+                        !line.startsWith("---") &&
+                        !line.startsWith("Full Changelog:", ignoreCase = true) &&
+                        !line.startsWith("http://", ignoreCase = true) &&
+                        !line.startsWith("https://", ignoreCase = true)
+                }
+                .distinct()
+                .take(maxItems)
+                .toList()
+        }
+
+        internal fun parseHtmlReleaseNotes(html: String, maxItems: Int = 6): List<String> {
+            if (html.isBlank()) return emptyList()
+            val bodyIdx = html.indexOf("markdown-body")
+            val slice = if (bodyIdx >= 0) html.substring(bodyIdx, (bodyIdx + 12_000).coerceAtMost(html.length)) else html
+            val bullets = HTML_LI_RE.findAll(slice)
+                .map { match ->
+                    match.groupValues[1]
+                        .replace(HTML_TAG_RE, " ")
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&#39;", "'")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            return parseChangelogNotes(bullets, maxItems = maxItems)
+        }
 
         internal fun selectApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
             val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }

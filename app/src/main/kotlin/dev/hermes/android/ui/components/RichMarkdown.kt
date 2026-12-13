@@ -24,17 +24,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,23 +117,49 @@ fun RichMarkdown(
                 is MarkdownBlock.BulletList -> {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         block.items.forEach { itemSpans ->
+                            val firstText = (itemSpans.firstOrNull() as? InlineSpan.Text)?.text.orEmpty()
+                            val taskChecked = firstText.startsWith("[x] ", ignoreCase = true)
+                            val taskUnchecked = firstText.startsWith("[ ] ")
+                            val displaySpans = if (taskChecked || taskUnchecked) {
+                                listOf(InlineSpan.Text(firstText.drop(4))) + itemSpans.drop(1)
+                            } else {
+                                itemSpans
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 DisableSelection {
-                                    Text(
-                                        text = "•",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.inkMuted,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                                    when {
+                                        taskChecked -> Icon(
+                                            imageVector = Icons.Rounded.CheckBox,
+                                            contentDescription = "Checked",
+                                            tint = colors.accent,
+                                            modifier = Modifier
+                                                .padding(top = 3.dp)
+                                                .size(17.dp),
+                                        )
+                                        taskUnchecked -> Icon(
+                                            imageVector = Icons.Rounded.CheckBoxOutlineBlank,
+                                            contentDescription = "Unchecked",
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier
+                                                .padding(top = 3.dp)
+                                                .size(17.dp),
+                                        )
+                                        else -> Text(
+                                            text = "•",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = colors.inkMuted,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
                                 }
                                 Text(
-                                    text = buildInlineAnnotatedString(itemSpans),
+                                    text = buildInlineAnnotatedString(displaySpans),
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = textColor,
+                                    color = if (taskChecked) colors.inkMuted else textColor,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -161,6 +195,23 @@ fun RichMarkdown(
                 }
 
                 is MarkdownBlock.Quote -> {
+                    val firstSpanText = (block.spans.firstOrNull() as? InlineSpan.Text)?.text.orEmpty()
+                    val calloutMatch = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*\n?""", RegexOption.IGNORE_CASE)
+                        .find(firstSpanText)
+                    val calloutKind = calloutMatch?.groupValues?.get(1)?.uppercase()
+                    val calloutBarColor = when (calloutKind) {
+                        "NOTE", "TIP", "IMPORTANT" -> colors.accent
+                        "WARNING" -> colors.amber
+                        "CAUTION" -> Color(0xFFEF4444)
+                        else -> colors.hairlineStrong
+                    }
+                    val displayQuoteSpans = if (calloutMatch != null) {
+                        val rest = firstSpanText.removeRange(calloutMatch.range)
+                        val head = if (rest.isNotEmpty()) listOf(InlineSpan.Text(rest)) else emptyList()
+                        head + block.spans.drop(1)
+                    } else {
+                        block.spans
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -172,22 +223,46 @@ fun RichMarkdown(
                             modifier = Modifier
                                 .width(2.5.dp)
                                 .fillMaxHeight()
-                                .background(colors.hairlineStrong),
+                                .background(calloutBarColor),
                         )
-                        Text(
-                            text = buildInlineAnnotatedString(block.spans),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkSecondary,
+                        Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (calloutKind != null) {
+                                Text(
+                                    text = calloutKind.lowercase().replaceFirstChar { it.uppercase() },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = calloutBarColor,
+                                )
+                            }
+                            if (displayQuoteSpans.isNotEmpty()) {
+                                Text(
+                                    text = buildInlineAnnotatedString(displayQuoteSpans),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
                     }
                 }
 
                 is MarkdownBlock.CodeBlock -> {
-                    MarkdownCodeBlock(
-                        language = block.language,
-                        code = block.code,
-                    )
+                    val lang = block.language.trim().lowercase()
+                    when {
+                        lang == "svg" || (lang.isEmpty() && block.code.trimStart().startsWith("<svg", ignoreCase = true)) -> {
+                            InlineSvgBlock(svgCode = block.code)
+                        }
+                        lang == "mermaid" -> {
+                            InlineMermaidBlock(diagramSource = block.code)
+                        }
+                        else -> {
+                            MarkdownCodeBlock(
+                                language = block.language,
+                                code = block.code,
+                            )
+                        }
+                    }
                 }
 
                 is MarkdownBlock.Table -> {
@@ -195,10 +270,32 @@ fun RichMarkdown(
                 }
 
                 is MarkdownBlock.ImageBlock -> {
-                    MarkdownImage(
-                        url = block.url,
-                        alt = block.alt,
-                        onClick = onImageClick?.let { cb -> { cb(block.url) } },
+                    if (block.url.startsWith("/")) {
+                        ServerMediaFileCard(
+                            filePath = block.url,
+                            onImageClick = onImageClick,
+                        )
+                    } else {
+                        MarkdownImage(
+                            url = block.url,
+                            alt = block.alt,
+                            onClick = onImageClick?.let { cb -> { cb(block.url) } },
+                        )
+                    }
+                }
+
+                is MarkdownBlock.PreviewWidget -> {
+                    InlineHtmlPreviewWidget(
+                        filePath = block.filePath,
+                        title = block.title,
+                        initialHeightDp = block.heightDp,
+                    )
+                }
+
+                is MarkdownBlock.MediaFile -> {
+                    ServerMediaFileCard(
+                        filePath = block.filePath,
+                        onImageClick = onImageClick,
                     )
                 }
             }
@@ -224,6 +321,11 @@ private fun MarkdownCodeBlock(
         }
     }
 
+    val canPreviewHtml = remember(language, code) {
+        language.trim().lowercase() in setOf("html", "htm") && isHtmlSnippetPreviewable(code)
+    }
+    var previewHtml by remember(code, canPreviewHtml) { mutableStateOf(false) }
+
     val shape = RoundedCornerShape(MintShapes.md)
     Column(
         modifier = Modifier
@@ -246,35 +348,75 @@ private fun MarkdownCodeBlock(
                     color = colors.inkMuted,
                 )
                 Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
-                        .clip(RoundedCornerShape(MintShapes.sm))
-                        .clickable {
-                            MintHaptics.confirm(view)
-                            clipboard.setText(AnnotatedString(code))
-                            copied = true
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("copy_code_button"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = if (copied) "Copied code" else "Copy code",
-                        tint = if (copied) colors.accent else colors.inkSecondary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = if (copied) "Copied" else "Copy",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (copied) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (copied) colors.accent else colors.inkSecondary,
-                    )
+                    if (canPreviewHtml) {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(MintShapes.sm))
+                                .clickable {
+                                    MintHaptics.tap(view)
+                                    previewHtml = !previewHtml
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (previewHtml) Icons.Rounded.Code else Icons.Rounded.Visibility,
+                                contentDescription = if (previewHtml) "Show code" else "Preview HTML",
+                                tint = colors.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (previewHtml) "Code" else "Preview",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.accent,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(MintShapes.sm))
+                            .clickable {
+                                MintHaptics.confirm(view)
+                                clipboard.setText(AnnotatedString(code))
+                                copied = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("copy_code_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (copied) "Copied code" else "Copy code",
+                            tint = if (copied) colors.accent else colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (copied) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (copied) colors.accent else colors.inkSecondary,
+                        )
+                    }
                 }
             }
         }
+
+        if (previewHtml) {
+            InlineHtmlPreviewWidget(
+                filePath = "inline-widget.html",
+                title = "HTML preview",
+                inlineHtmlOverride = code,
+                modifier = Modifier.padding(4.dp),
+            )
+        } else {
         val codeScrollState = rememberScrollState()
         Box(
             modifier = Modifier
@@ -306,6 +448,7 @@ private fun MarkdownCodeBlock(
                         ),
                 )
             }
+        }
         }
     }
 }
@@ -473,22 +616,167 @@ fun rememberCoilImageModel(source: String): Any {
     }
 }
 
+val LocalMentionAccents = compositionLocalOf<Map<String, Color>> { emptyMap() }
+
+private val MENTION_TOKEN_REGEX = Regex("@([A-Za-z0-9][A-Za-z0-9._:-]*)")
+
+internal data class MentionMatch(
+    val start: Int,
+    val end: Int,
+    val key: String,
+)
+
+internal fun findMentionMatches(
+    text: String,
+    knownKeys: Set<String>,
+): List<MentionMatch> {
+    if (text.isEmpty() || '@' !in text) return emptyList()
+    val sortedMultiWord = knownKeys
+        .filter { it.contains(' ') && it.length >= 2 }
+        .sortedByDescending { it.length }
+    val results = mutableListOf<MentionMatch>()
+    var i = 0
+    while (i < text.length) {
+        if (text[i] == '@') {
+            val validBoundaryBefore = i == 0 || text[i - 1].isWhitespace() || text[i - 1] in "([{\"'`,"
+            if (validBoundaryBefore) {
+                var matched: MentionMatch? = null
+                // 1) Try multi-word agent display names (e.g. @Chief of Staff)
+                for (name in sortedMultiWord) {
+                    val end = i + 1 + name.length
+                    if (end <= text.length &&
+                        text.regionMatches(i + 1, name, 0, name.length, ignoreCase = true)
+                    ) {
+                        val validAfter = end == text.length || !text[end].isLetterOrDigit()
+                        if (validAfter) {
+                            matched = MentionMatch(i, end, name)
+                            break
+                        }
+                    }
+                }
+                // 2) Try canonical @handle or @all / @everyone
+                if (matched == null) {
+                    val m = MENTION_TOKEN_REGEX.matchAt(text, i)
+                    if (m != null) {
+                        val handle = m.groupValues[1].lowercase()
+                        if (handle in knownKeys || handle == "all" || handle == "everyone") {
+                            matched = MentionMatch(m.range.first, m.range.last + 1, handle)
+                        }
+                    }
+                }
+                if (matched != null) {
+                    results += matched
+                    i = matched.end
+                    continue
+                }
+            }
+        }
+        i++
+    }
+    return results
+}
+
+fun AnnotatedString.Builder.appendTextWithMentions(
+    text: String,
+    mentionAccents: Map<String, Color>,
+    defaultAccent: Color,
+    isDark: Boolean,
+) {
+    val matches = findMentionMatches(text, mentionAccents.keys)
+    if (matches.isEmpty()) {
+        append(text)
+        return
+    }
+    var cursor = 0
+    matches.forEach { match ->
+        if (match.start > cursor) {
+            append(text.substring(cursor, match.start))
+        }
+        val tint = mentionAccents[match.key] ?: defaultAccent
+        withStyle(
+            SpanStyle(
+                color = tint,
+                fontWeight = FontWeight.SemiBold,
+                background = tint.copy(alpha = if (isDark) 0.18f else 0.14f),
+            ),
+        ) {
+            append(text.substring(match.start, match.end))
+        }
+        cursor = match.end
+    }
+    if (cursor < text.length) {
+        append(text.substring(cursor))
+    }
+}
+
+fun buildMentionAnnotatedString(
+    text: String,
+    mentionAccents: Map<String, Color>,
+    defaultAccent: Color,
+    isDark: Boolean,
+): AnnotatedString = buildAnnotatedString {
+    appendTextWithMentions(
+        text = text,
+        mentionAccents = mentionAccents,
+        defaultAccent = defaultAccent,
+        isDark = isDark,
+    )
+}
+
+class MentionHighlightTransformation(
+    private val mentionAccents: Map<String, Color>,
+    private val defaultAccent: Color,
+    private val isDark: Boolean,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val raw = text.text
+        if (raw.isEmpty() || '@' !in raw) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
+        return TransformedText(
+            buildMentionAnnotatedString(
+                text = raw,
+                mentionAccents = mentionAccents,
+                defaultAccent = defaultAccent,
+                isDark = isDark,
+            ),
+            OffsetMapping.Identity,
+        )
+    }
+}
+
 @Composable
 fun buildInlineAnnotatedString(
     spans: List<InlineSpan>,
     codeBackground: Color = Tinta.colors.surfaceElevated,
 ): AnnotatedString {
     val colors = Tinta.colors
-    return remember(spans, colors, codeBackground) {
+    val mentionAccents = LocalMentionAccents.current
+    return remember(spans, colors, codeBackground, mentionAccents) {
         buildAnnotatedString {
             spans.forEach { span ->
                 when (span) {
-                    is InlineSpan.Text -> append(span.text)
+                    is InlineSpan.Text -> appendTextWithMentions(
+                        text = span.text,
+                        mentionAccents = mentionAccents,
+                        defaultAccent = colors.accent,
+                        isDark = colors.isDark,
+                    )
                     is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        append(span.text)
+                        appendTextWithMentions(
+                            text = span.text,
+                            mentionAccents = mentionAccents,
+                            defaultAccent = colors.accent,
+                            isDark = colors.isDark,
+                        )
                     }
                     is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(span.text)
+                        appendTextWithMentions(
+                            text = span.text,
+                            mentionAccents = mentionAccents,
+                            defaultAccent = colors.accent,
+                            isDark = colors.isDark,
+                        )
                     }
                     is InlineSpan.Code -> withStyle(
                         SpanStyle(

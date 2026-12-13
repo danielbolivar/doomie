@@ -137,16 +137,14 @@ fun UpdateBottomSheet(
                     textAlign = TextAlign.Center,
                 )
                 val sizePrefix = formatApkSize(release.apkSizeBytes)
-                Text(
-                    text = if (sizePrefix != null) {
-                        "$sizePrefix · from GitHub Releases"
-                    } else {
-                        "From GitHub Releases"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.inkMuted,
-                    textAlign = TextAlign.Center,
-                )
+                if (sizePrefix != null) {
+                    Text(
+                        text = sizePrefix,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
 
             if (release.changelogNotes.isNotEmpty()) {
@@ -317,12 +315,6 @@ fun UpdateBottomSheet(
                                 )
                             }
                         }
-                        Text(
-                            text = "Downloading from GitHub Releases",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted,
-                            textAlign = TextAlign.Center,
-                        )
                     }
 
                     UpdateDownloadState.VerifyingChecksum -> {
@@ -352,7 +344,7 @@ fun UpdateBottomSheet(
                             }
                         }
                         Text(
-                            text = "SHA-256 against the release's SHA256SUMS.txt",
+                            text = "Verifying package signature",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted,
                             textAlign = TextAlign.Center,

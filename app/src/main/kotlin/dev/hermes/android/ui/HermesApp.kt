@@ -81,7 +81,9 @@ import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.shortcuts.DoomieShortcuts
 import dev.hermes.android.ui.chat.ChatScreen
+import dev.hermes.android.ui.components.LocalServerMediaBridge
 import dev.hermes.android.ui.components.MidnightMintBuddy
+import dev.hermes.android.ui.components.ServerMediaBridge
 import dev.hermes.android.ui.components.UpdateBottomSheet
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.home.HomeScreen
@@ -567,6 +569,30 @@ fun HermesApp(
                                 popRoute()
                             }
                         } else {
+                            val serverMediaBridge = remember(route.sessionKey, session.id, session.agentProfileId) {
+                                ServerMediaBridge(
+                                    fetchText = { path, forceRefresh ->
+                                        repository.fetchServerFileText(
+                                            path = path,
+                                            profile = session.agentProfileId,
+                                            sessionId = session.id,
+                                            forceRefresh = forceRefresh,
+                                        )
+                                    },
+                                    fetchBytes = { path, forceRefresh ->
+                                        repository.fetchServerFileBytes(
+                                            path = path,
+                                            profile = session.agentProfileId,
+                                            sessionId = session.id,
+                                            forceRefresh = forceRefresh,
+                                        )
+                                    },
+                                    onWidgetPrompt = { prompt ->
+                                        repository.sendMessage(route.sessionKey, prompt)
+                                    },
+                                )
+                            }
+                            CompositionLocalProvider(LocalServerMediaBridge provides serverMediaBridge) {
                             ChatScreen(
                                 session = session,
                                 allAgents = state.agents,
@@ -655,6 +681,7 @@ fun HermesApp(
                                 },
                                 showAgentTechnicalTags = state.settings.showAgentTechnicalTags,
                             )
+                            }
                         }
                     }
 

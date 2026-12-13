@@ -12,6 +12,12 @@ sealed interface MarkdownBlock {
     ) : MarkdownBlock
     data class Quote(val spans: List<InlineSpan>) : MarkdownBlock
     data class ImageBlock(val alt: String, val url: String) : MarkdownBlock
+    data class PreviewWidget(
+        val filePath: String,
+        val title: String = "",
+        val heightDp: Int? = null,
+    ) : MarkdownBlock
+    data class MediaFile(val filePath: String) : MarkdownBlock
 }
 
 sealed interface InlineSpan {
@@ -25,10 +31,48 @@ sealed interface InlineSpan {
 object MarkdownParser {
     private val HEADING_REGEX = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$""")
     private val IMAGE_LINE_REGEX = Regex("""^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$""")
+    private val PREVIEW_DIRECTIVE_REGEX = Regex("""[`"'*_]{0,3}::preview\{([^}]+)\}[`"'*_]{0,3}""")
+    private val PREVIEW_ATTR_REGEX = Regex("""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s}]+))""")
+    private val MEDIA_DIRECTIVE_REGEX = Regex("""[`"'*_]{0,3}MEDIA:\s*([^\s`"'*\]\)]+)[`"'*_]{0,3}""")
+    private val CONTROL_TAG_REGEX = Regex("""\[\[(?:audio_as_voice|as_document)]]""", RegexOption.IGNORE_CASE)
     private val BULLET_REGEX = Regex("""^\s{0,3}[-*+•]\s+(.*)$""")
     private val NUMBERED_REGEX = Regex("""^\s{0,3}(\d+)[.)]\s+(.*)$""")
     private val QUOTE_REGEX = Regex("""^\s{0,3}>\s?(.*)$""")
     private val TABLE_SEPARATOR_REGEX = Regex("""^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$""")
+
+    private fun parsePreviewDirective(rawLine: String): MarkdownBlock.PreviewWidget? {
+        val m = PREVIEW_DIRECTIVE_REGEX.matchEntire(rawLine.trim()) ?: return null
+        val attrs = mutableMapOf<String, String>()
+        PREVIEW_ATTR_REGEX.findAll(m.groupValues[1]).forEach { am ->
+            val key = am.groupValues[1].lowercase()
+            val value = am.groupValues[2].ifEmpty { am.groupValues[3].ifEmpty { am.groupValues[4] } }
+            attrs[key] = value.trim()
+        }
+        val file = attrs["file"] ?: attrs["src"] ?: attrs["path"] ?: return null
+        if (file.isBlank()) return null
+        val title = attrs["title"].orEmpty()
+        val heightDp = attrs["height"]?.toIntOrNull()?.coerceIn(120, 1200)
+        return MarkdownBlock.PreviewWidget(filePath = file, title = title, heightDp = heightDp)
+    }
+
+    private fun extractStandaloneMediaDirectives(rawLine: String): List<MarkdownBlock.MediaFile>? {
+        val trimmed = rawLine.trim()
+        if (!trimmed.contains("MEDIA:")) return null
+        val matches = MEDIA_DIRECTIVE_REGEX.findAll(trimmed).toList()
+        if (matches.isEmpty()) return null
+        val remainder = MEDIA_DIRECTIVE_REGEX.replace(trimmed, "")
+            .replace(CONTROL_TAG_REGEX, "")
+            .trim()
+        if (remainder.isNotEmpty()) return null
+        return matches.mapNotNull { m ->
+            val path = m.groupValues[1].trim().trimEnd('.', ',', ';')
+            path.takeIf { it.isNotBlank() }?.let { MarkdownBlock.MediaFile(it) }
+        }.takeIf { it.isNotEmpty() }
+    }
+
+    private fun isDirectiveLine(rawLine: String): Boolean {
+        return parsePreviewDirective(rawLine) != null || extractStandaloneMediaDirectives(rawLine) != null
+    }
 
     fun parse(markdown: String): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
@@ -76,6 +120,22 @@ object MarkdownParser {
                     alt = imageMatch.groupValues[1].trim(),
                     url = imageMatch.groupValues[2].trim(),
                 )
+                i++
+                continue
+            }
+
+            // 2b. Hermes inline HTML widget directive ::preview{file="..."}
+            val previewWidget = parsePreviewDirective(line)
+            if (previewWidget != null) {
+                blocks += previewWidget
+                i++
+                continue
+            }
+
+            // 2c. Hermes file/image directive MEDIA:/path/to/file
+            val mediaFiles = extractStandaloneMediaDirectives(line)
+            if (mediaFiles != null) {
+                blocks += mediaFiles
                 i++
                 continue
             }
@@ -156,6 +216,7 @@ object MarkdownParser {
                 if (paragraphLines.isNotEmpty()) {
                     if (parseFenceStart(currentTrimmed) != null) break
                     if (IMAGE_LINE_REGEX.matches(current)) break
+                    if (isDirectiveLine(current)) break
                     if (HEADING_REGEX.matches(current)) break
                     if (QUOTE_REGEX.matches(current)) break
                     if (BULLET_REGEX.matches(current)) break
@@ -166,9 +227,29 @@ object MarkdownParser {
                 i++
             }
             if (paragraphLines.isNotEmpty()) {
-                blocks += MarkdownBlock.Paragraph(
-                    spans = parseInline(paragraphLines.joinToString("\n")),
-                )
+                val rawParagraph = paragraphLines.joinToString("\n")
+                val inlineDirectives = mutableListOf<MarkdownBlock>()
+                var cleanedParagraph = CONTROL_TAG_REGEX.replace(rawParagraph, "")
+                PREVIEW_DIRECTIVE_REGEX.findAll(cleanedParagraph).forEach { pm ->
+                    parsePreviewDirective(pm.value)?.let { inlineDirectives += it }
+                }
+                if (inlineDirectives.isNotEmpty()) {
+                    cleanedParagraph = PREVIEW_DIRECTIVE_REGEX.replace(cleanedParagraph, "")
+                }
+                MEDIA_DIRECTIVE_REGEX.findAll(cleanedParagraph).forEach { mm ->
+                    val path = mm.groupValues[1].trim().trimEnd('.', ',', ';')
+                    if (path.isNotBlank()) inlineDirectives += MarkdownBlock.MediaFile(path)
+                }
+                if (cleanedParagraph.contains("MEDIA:")) {
+                    cleanedParagraph = MEDIA_DIRECTIVE_REGEX.replace(cleanedParagraph, "")
+                }
+                val finalParagraph = cleanedParagraph.trim()
+                if (finalParagraph.isNotEmpty()) {
+                    blocks += MarkdownBlock.Paragraph(
+                        spans = parseInline(finalParagraph),
+                    )
+                }
+                blocks += inlineDirectives
             }
         }
 

@@ -104,6 +104,8 @@ import dev.hermes.android.core.model.HermesRoutine
 import dev.hermes.android.core.model.RoutineRunRecord
 import dev.hermes.android.core.model.RoutineStatus
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
+import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.MintHaptics
@@ -314,6 +316,15 @@ fun RoutinesListContent(
         },
         modifier = modifier.fillMaxSize(),
     ) {
+        val routinesElasticState = rememberTintaElasticOverscrollState(
+            allowTop = false,
+            allowBottom = true,
+            maxBottomDisp = 50.dp,
+        )
+        TintaElasticOverscrollContainer(
+            state = routinesElasticState,
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -425,6 +436,7 @@ fun RoutinesListContent(
                     )
                 }
             }
+        }
         }
     }
 }

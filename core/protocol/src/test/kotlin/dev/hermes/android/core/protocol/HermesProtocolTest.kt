@@ -1674,6 +1674,58 @@ class HermesProtocolTest {
         gateway.close()
     }
 
+    @Test
+    fun `GroupRoomEventDto decodes Hermes object actor, member replies, user messages, and passed turns`() {
+        val memberRaw = """
+            {
+              "seq": 3,
+              "event_id": "dmessage:abc123",
+              "kind": "message.member",
+              "actor": {"display_name": "Chief of Staff", "id": "default", "kind": "member", "profile": "default"},
+              "payload": {"member_id": "default", "text": "Hello Daniel! Ready to coordinate."},
+              "created_at": 1797139954.17
+            }
+        """.trimIndent()
+        val memberEv = HermesJson.decodeFromString<GroupRoomEventDto>(memberRaw).toDomain()
+        assertEquals(3L, memberEv.seq)
+        assertEquals("message.member", memberEv.kind)
+        assertEquals("default", memberEv.actor)
+        assertEquals("member", memberEv.actorKind)
+        assertEquals("Chief of Staff", memberEv.actorDisplayName)
+        assertEquals("Hello Daniel! Ready to coordinate.", memberEv.text)
+        assertFalse(memberEv.passed)
+
+        val userRaw = """
+            {
+              "seq": 2,
+              "event_id": "user:xyz",
+              "kind": "message.user",
+              "actor": {"id": "desktop", "kind": "user"},
+              "payload": {"text": "Hello agents!"},
+              "created_at": 1797139949.61
+            }
+        """.trimIndent()
+        val userEv = HermesJson.decodeFromString<GroupRoomEventDto>(userRaw).toDomain()
+        assertEquals("desktop", userEv.actor)
+        assertEquals("user", userEv.actorKind)
+        assertEquals("Hello agents!", userEv.text)
+
+        val passedRaw = """
+            {
+              "seq": 13,
+              "event_id": "dterminal:pass1",
+              "kind": "turn.settled",
+              "actor": {"id": "install:09f8ca7b", "kind": "gateway"},
+              "payload": {"member_id": "builder", "passed": true},
+              "created_at": 1797140325.0
+            }
+        """.trimIndent()
+        val passedEv = HermesJson.decodeFromString<GroupRoomEventDto>(passedRaw).toDomain()
+        assertEquals("turn.settled", passedEv.kind)
+        assertEquals("builder", passedEv.actor)
+        assertTrue(passedEv.passed)
+    }
+
     private fun attemptWatermarks(): Boolean = true
 }
 

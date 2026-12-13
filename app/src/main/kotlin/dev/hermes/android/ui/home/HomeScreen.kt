@@ -166,6 +166,8 @@ import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
+import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
+import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.routines.CreateOrEditRoutineScreen
 import dev.hermes.android.ui.routines.RoutinesListContent
@@ -247,7 +249,6 @@ fun HomeScreen(
         }
     }
     var lastHapticPage by remember { mutableIntStateOf(initialPageIndex) }
-    var pullSearchPx by remember { mutableFloatStateOf(0f) }
 
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -259,13 +260,26 @@ fun HomeScreen(
     var showCreateProjectSheet by remember { mutableStateOf(false) }
     var showCreateRoutineSheet by remember { mutableStateOf(false) }
 
+    val homeElasticState = rememberTintaElasticOverscrollState(
+        allowTop = true,
+        allowBottom = true,
+        maxTopDisp = 66.dp,
+        maxBottomDisp = 52.dp,
+        topThresholdDisp = 42.dp,
+        onTopThresholdCrossed = { MintHaptics.thresholdPop(view) },
+        onTopThresholdRelease = {
+            searchScope = if (activeFilter == HomeFilter.ROUTINES) HomeFilter.ALL else activeFilter
+            searchOpen = true
+        },
+    )
+
     LaunchedEffect(pagerState.currentPage, filters) {
         val currentFilter = filters.getOrElse(pagerState.currentPage) { HomeFilter.ALL }
         onFilterChanged(currentFilter)
         if (pagerState.currentPage != lastHapticPage) {
             lastHapticPage = pagerState.currentPage
             showAddSheet = false
-            pullSearchPx = 0f
+            homeElasticState.resetImmediate()
             MintHaptics.tick(view)
         }
         if (currentFilter == HomeFilter.ROUTINES) {
@@ -292,7 +306,6 @@ fun HomeScreen(
     val fallbackListStates = remember {
         HomeFilter.entries.associateWith { LazyListState() }
     }
-    val pullSearchThresholdPx = with(LocalDensity.current) { 74.dp.toPx() }
     val hasFullScreenOverlay = searchOpen ||
         showCreateAgentSheet ||
         showCreateGroupSheet ||
@@ -405,73 +418,13 @@ fun HomeScreen(
                 val pageItems = remember(visibleItems, pageFilter) {
                     sortHomeItems(items = visibleItems, filter = pageFilter, query = "")
                 }
-                val pullToSearchConnection = remember(pageListState, pageFilter, pullSearchThresholdPx) {
-                    var crossed = false
-                    object : NestedScrollConnection {
-                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                            if (source == NestedScrollSource.UserInput && available.y < 0f && pullSearchPx > 0f) {
-                                val previous = pullSearchPx
-                                val next = (previous + available.y * 0.65f).coerceAtLeast(0f)
-                                pullSearchPx = next
-                                if (next < pullSearchThresholdPx * 0.7f) crossed = false
-                                return Offset(0f, (next - previous) / 0.65f)
-                            }
-                            return Offset.Zero
-                        }
-
-                        override fun onPostScroll(
-                            consumed: Offset,
-                            available: Offset,
-                            source: NestedScrollSource,
-                        ): Offset {
-                            val atTop = pageListState.firstVisibleItemIndex == 0 &&
-                                pageListState.firstVisibleItemScrollOffset == 0
-                            if (source == NestedScrollSource.UserInput && atTop && available.y > 0f) {
-                                val next = (pullSearchPx + available.y * 0.65f).coerceAtMost(pullSearchThresholdPx * 1.35f)
-                                if (!crossed && next >= pullSearchThresholdPx) {
-                                    crossed = true
-                                    MintHaptics.thresholdPop(view)
-                                }
-                                pullSearchPx = next
-                                return Offset(0f, available.y)
-                            }
-                            return Offset.Zero
-                        }
-
-                        override suspend fun onPreFling(available: Velocity): Velocity {
-                            if (pullSearchPx > 0f) {
-                                val shouldOpenSearch = pullSearchPx >= pullSearchThresholdPx
-                                pullSearchPx = 0f
-                                crossed = false
-                                if (shouldOpenSearch) {
-                                    searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
-                                    searchOpen = true
-                                    return available
-                                }
-                            }
-                            return Velocity.Zero
-                        }
-
-                        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                            if (pullSearchPx > 0f) {
-                                val shouldOpenSearch = pullSearchPx >= pullSearchThresholdPx
-                                pullSearchPx = 0f
-                                crossed = false
-                                if (shouldOpenSearch) {
-                                    searchScope = if (pageFilter == HomeFilter.ROUTINES) HomeFilter.ALL else pageFilter
-                                    searchOpen = true
-                                }
-                            }
-                            return Velocity.Zero
-                        }
-                    }
-                }
-
+                TintaElasticOverscrollContainer(
+                    state = homeElasticState,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 LazyColumn(
                     state = pageListState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(pullToSearchConnection),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 2.dp, bottom = 112.dp),
                 ) {
                         if (isOfflineBannerVisible) {
@@ -649,41 +602,51 @@ fun HomeScreen(
                             }
                         }
                 }
+                }
             }
         }
 
-        // Subtle pull-to-search Spotlight hint pill while pulling down at top
-        AnimatedVisibility(
-            visible = !searchOpen && pullSearchPx > pullSearchThresholdPx * 0.25f,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(120)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = 60.dp),
-        ) {
-            val ready = pullSearchPx >= pullSearchThresholdPx
-            Surface(
-                shape = CircleShape,
-                color = if (ready) colors.primary else colors.surfaceElevated,
-                shadowElevation = 4.dp,
+        // Elastic pull-to-search Spotlight hint pill emerging inside the opened top space
+        val topPullPx = homeElasticState.topPullDispPx
+        val pullProgress = (topPullPx / homeElasticState.topThresholdDispPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        if (!searchOpen && pullProgress > 0.14f) {
+            val ready = homeElasticState.isTopThresholdReached
+            val pillAlpha = ((pullProgress - 0.14f) / 0.55f).coerceIn(0f, 1f)
+            val pillScale = 0.86f + 0.14f * pullProgress
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 60.dp)
+                    .graphicsLayer {
+                        alpha = pillAlpha
+                        scaleX = pillScale
+                        scaleY = pillScale
+                        translationY = (topPullPx * 0.18f - 6f).coerceIn(-6f, 12f)
+                    },
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Surface(
+                    shape = CircleShape,
+                    color = if (ready) colors.primary else colors.surfaceElevated,
+                    shadowElevation = 4.dp,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = if (ready) colors.onPrimary else colors.inkSecondary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = if (ready) "Release to search" else "Pull to search",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = if (ready) colors.onPrimary else colors.inkSecondary,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = if (ready) colors.onPrimary else colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (ready) "Release to search" else "Pull to search",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (ready) colors.onPrimary else colors.inkSecondary,
+                        )
+                    }
                 }
             }
         }

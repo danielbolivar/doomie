@@ -1916,14 +1916,14 @@ class HermesRepository(
 
                 val targetGroupId = activeSession.groupId
                 if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
+                    markGroupOptimisticallyWorking(targetGroupId, clean, mentions)
                     gateway.sendGroupMessage(
                         roomId = targetGroupId,
                         text = clean,
                         mentions = mentions,
                         eventId = userMsg.id,
                     )
-                    refreshGroupSessionInternal(targetGroupId)
-                    ensureGroupBackstopPolling(targetGroupId)
+                    ensureGroupBackstopPolling(targetGroupId, justSent = true)
                 } else {
                     try {
                         gateway.submitPrompt(
@@ -2031,12 +2031,14 @@ class HermesRepository(
                 }
                 val targetGroupId = activeSession.groupId
                 if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
+                    markGroupOptimisticallyWorking(targetGroupId, queued.text, queued.mentions)
                     gateway.sendGroupMessage(
                         roomId = targetGroupId,
                         text = queued.text,
                         mentions = queued.mentions,
                         eventId = queued.messageId,
                     )
+                    ensureGroupBackstopPolling(targetGroupId, justSent = true)
                 } else {
                     gateway.submitPrompt(
                         sessionId = activeSession.id,
@@ -2427,24 +2429,96 @@ class HermesRepository(
         scope.launch(ioDispatcher) {
             val isWorking = refreshGroupSessionInternal(groupId)
             if (isWorking) {
-                ensureGroupBackstopPolling(groupId)
+                ensureGroupBackstopPolling(groupId, justSent = false)
             }
         }
     }
 
-    private fun ensureGroupBackstopPolling(groupId: String) {
+    private fun markGroupOptimisticallyWorking(
+        groupId: String,
+        text: String,
+        explicitMentions: List<String>,
+    ) {
+        val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
+        val mentionRegex = Regex("@([A-Za-z0-9][A-Za-z0-9._:-]*)")
+        val extractedHandles = mentionRegex.findAll(text)
+            .map { it.groupValues[1].lowercase() }
+            .toSet()
+        val hasEveryone = "all" in extractedHandles || "everyone" in extractedHandles
+        val explicitLower = explicitMentions.map { it.lowercase() }.toSet()
+
+        _state.update { st ->
+            val cur = st.sessions[sessionKey] ?: return@update st
+            val targeted = if (hasEveryone || (extractedHandles.isEmpty() && explicitLower.isEmpty())) {
+                cur.groupMembers.map { it.agentId.lowercase() }.toSet()
+            } else {
+                cur.groupMembers
+                    .filter { m ->
+                        val idL = m.agentId.lowercase()
+                        val nameL = m.displayName.lowercase()
+                        idL in extractedHandles ||
+                            idL in explicitLower ||
+                            nameL in extractedHandles ||
+                            text.contains("@${m.displayName}", ignoreCase = true)
+                    }
+                    .map { it.agentId.lowercase() }
+                    .toSet()
+                    .ifEmpty { cur.groupMembers.map { it.agentId.lowercase() }.toSet() }
+            }
+            val nextMembers = cur.groupMembers.map { m ->
+                if (m.agentId.lowercase() in targeted && m.mood == BuddyMood.IDLE) {
+                    m.copy(mood = BuddyMood.THINKING)
+                } else {
+                    m
+                }
+            }
+            st.copy(
+                sessions = st.sessions + (
+                    sessionKey to cur.copy(
+                        isStreaming = true,
+                        activeMood = BuddyMood.THINKING,
+                        groupMembers = nextMembers,
+                    )
+                ),
+            )
+        }
+    }
+
+    private fun ensureGroupBackstopPolling(groupId: String, justSent: Boolean = false) {
         val existing = activeGroupPollJobs[groupId]
-        if (existing != null && existing.isActive) return
+        if (existing != null && existing.isActive) {
+            if (!justSent) return
+            existing.cancel()
+        }
+        val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
+        val baselineSeq = _state.value.sessions[sessionKey]?.lastSeq ?: 0L
         val job = scope.launch(ioDispatcher) {
             try {
-                repeat(45) {
-                    delay(2200L)
+                if (justSent) {
+                    delay(350L)
+                }
+                var seenWorking = false
+                var idleStreak = 0
+                repeat(110) { attempt ->
+                    if (attempt > 0) delay(850L)
                     if (_state.value.connectionState !is ConnectionState.Connected) return@launch
-                    val stillWorking = refreshGroupSessionInternal(groupId)
-                    if (!stillWorking) return@launch
+                    val curSeqBefore = _state.value.sessions[sessionKey]?.lastSeq ?: baselineSeq
+                    val preserveGrace = justSent && !seenWorking && attempt < 3 && curSeqBefore <= baselineSeq
+                    val stillWorking = refreshGroupSessionInternal(
+                        groupId = groupId,
+                        preserveOptimisticIfEmpty = preserveGrace,
+                    )
+                    if (stillWorking) {
+                        seenWorking = true
+                        idleStreak = 0
+                    } else if (!preserveGrace) {
+                        idleStreak++
+                        // Require 3 consecutive idle polls (~2.5s) so brief handoffs between
+                        // sequential/parallel member turns never stop polling prematurely.
+                        if (idleStreak >= 3) return@launch
+                    }
                 }
                 // Safety timeout: never leave a group stuck streaming indefinitely
-                val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
                 _state.update { st ->
                     val cur = st.sessions[sessionKey] ?: return@update st
                     if (!cur.isStreaming && cur.groupMembers.none { it.mood != BuddyMood.IDLE }) return@update st
@@ -2460,16 +2534,24 @@ class HermesRepository(
                     )
                 }
             } finally {
-                activeGroupPollJobs.remove(groupId)
+                if (activeGroupPollJobs[groupId] === coroutineContext[Job]) {
+                    activeGroupPollJobs.remove(groupId)
+                }
             }
         }
         activeGroupPollJobs[groupId] = job
     }
 
-    private suspend fun refreshGroupSessionInternal(groupId: String): Boolean {
+    private suspend fun refreshGroupSessionInternal(
+        groupId: String,
+        preserveOptimisticIfEmpty: Boolean = false,
+    ): Boolean {
         val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
         val existing = _state.value.sessions[sessionKey]
-        val sinceSeq = existing?.lastSeq?.takeIf { it > 0L }
+        // Only use incremental sinceSeq if we already hold server-synced messages;
+        // self-heals automatically if an earlier fetch couldn't decode events.
+        val hasSyncedMessages = existing?.messages?.any { it.seq > 0L } == true
+        val sinceSeq = if (hasSyncedMessages) existing?.lastSeq?.takeIf { it > 0L } else null
 
         val groupStateEl = runCatching { gateway.getGroupState(groupId) }.getOrNull()
         val logEvents = runCatching { gateway.getGroupLog(groupId, sinceSeq = sinceSeq) }
@@ -2507,16 +2589,30 @@ class HermesRepository(
         val currentAgents = _state.value.agents
         val incomingMsgs = logEvents.mapNotNull { ev ->
             val kindLower = ev.kind.trim().lowercase()
-            if (ev.text.isBlank()) return@mapNotNull null
             if (kindLower.startsWith("room.") && kindLower != "room.system") return@mapNotNull null
+            if (kindLower == "turn.tools" || kindLower == "authority.claimed") return@mapNotNull null
+
+            val isPassedSilent = kindLower == "turn.settled" && ev.passed && ev.actor.isNotBlank()
+            if (kindLower == "turn.settled" && !isPassedSilent) return@mapNotNull null
+
+            val resolvedText = if (isPassedSilent) "[SILENT]" else ev.text
+            if (resolvedText.isBlank()) return@mapNotNull null
+
             val matchedAgent = currentAgents.firstOrNull {
                 it.id.equals(ev.actor, ignoreCase = true) ||
-                    it.displayName.equals(ev.actor, ignoreCase = true)
+                    it.displayName.equals(ev.actor, ignoreCase = true) ||
+                    (ev.actorDisplayName.isNotBlank() && it.displayName.equals(ev.actorDisplayName, ignoreCase = true))
             }
             val isUser = kindLower == "message.user" ||
+                ev.actorKind.equals("user", ignoreCase = true) ||
                 ev.actor.equals("user", ignoreCase = true) ||
-                ev.actor.equals("human", ignoreCase = true)
-            val isSystem = kindLower == "system" || kindLower == "room.system"
+                ev.actor.equals("human", ignoreCase = true) ||
+                ev.actor.equals("desktop", ignoreCase = true)
+            val isSystem = kindLower == "system" || kindLower == "room.system" ||
+                ev.actorKind.equals("system", ignoreCase = true)
+            val resolvedSenderName = matchedAgent?.displayName
+                ?: ev.actorDisplayName.takeIf { it.isNotBlank() }
+                ?: ev.actor.replaceFirstChar { it.uppercase() }
             ChatMessage(
                 id = ev.eventId.ifBlank { "ge-${ev.seq}" },
                 author = when {
@@ -2524,10 +2620,10 @@ class HermesRepository(
                     isSystem -> MessageAuthor.SYSTEM
                     else -> MessageAuthor.AGENT
                 },
-                senderId = ev.actor,
-                senderName = matchedAgent?.displayName ?: ev.actor.replaceFirstChar { it.uppercase() },
+                senderId = matchedAgent?.id ?: ev.actor,
+                senderName = resolvedSenderName,
                 senderAccentHex = matchedAgent?.accentHex ?: 0xFF60A5FA,
-                text = ev.text,
+                text = resolvedText,
                 timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatMessageTimestamp(ev.createdAt)
                     .ifBlank { dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()) },
                 seq = ev.seq,
@@ -2535,7 +2631,7 @@ class HermesRepository(
         }
 
         val groupObj = _state.value.groups.firstOrNull { it.id == groupId }
-        val resolvedMembers = parsedMembers.ifEmpty {
+        val serverMembers = parsedMembers.ifEmpty {
             groupObj?.memberStatuses.orEmpty().map { m ->
                 val act = memberActivity[m.agentId.lowercase()]
                 val liveMood = moodFromGroupActivity(act?.first, act?.second)
@@ -2554,9 +2650,21 @@ class HermesRepository(
                 }
             }
         }
-        val effectiveWorking = isWorking || resolvedMembers.any {
+        val serverWorking = isWorking || serverMembers.any {
             it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
         }
+        val keepOptimistic = preserveOptimisticIfEmpty && !serverWorking &&
+            incomingMsgs.none { it.author == MessageAuthor.AGENT }
+        val resolvedMembers = if (keepOptimistic && existing != null && existing.groupMembers.any { it.mood != BuddyMood.IDLE }) {
+            val prevMoods = existing.groupMembers.associateBy({ it.agentId.lowercase() }, { it.mood })
+            serverMembers.map { m ->
+                val prev = prevMoods[m.agentId.lowercase()]
+                if (prev != null && prev != BuddyMood.IDLE) m.copy(mood = prev) else m
+            }
+        } else {
+            serverMembers
+        }
+        val effectiveWorking = serverWorking || keepOptimistic
 
         var toPersist: ChatSession? = null
         _state.update { st ->
@@ -2582,6 +2690,12 @@ class HermesRepository(
                 .sortedWith(compareBy<ChatMessage> { if (it.seq > 0L) 0 else 1 }.thenBy { it.seq })
             val maxSeq = maxOf(base.lastSeq, logEvents.maxOfOrNull { it.seq } ?: 0L)
             val resolvedSubtitle = "${resolvedMembers.size} agents"
+            val latestPreviewMsg = mergedMsgs.lastOrNull { msg ->
+                val trimmed = msg.text.trim()
+                trimmed.isNotEmpty() &&
+                    !trimmed.equals("[SILENT]", ignoreCase = true) &&
+                    !trimmed.equals("NO_REPLY", ignoreCase = true)
+            }
             val next = base.copy(
                 messages = mergedMsgs,
                 groupMembers = resolvedMembers,
@@ -2604,6 +2718,10 @@ class HermesRepository(
                             isActive = effectiveWorking,
                             memberStatuses = resolvedMembers.ifEmpty { g.memberStatuses },
                             latestSeq = maxOf(g.latestSeq, maxSeq),
+                            lastPreview = latestPreviewMsg?.let { m ->
+                                if (m.author == MessageAuthor.AGENT) "${m.senderName}: ${m.text.take(80)}"
+                                else m.text.take(80)
+                            } ?: g.lastPreview,
                         )
                     } else {
                         g
@@ -2613,7 +2731,7 @@ class HermesRepository(
             )
         }
         toPersist?.let { persistSessionAsync(sessionKey, it) }
-        return effectiveWorking
+        return serverWorking
     }
 
     fun createGroup(name: String, memberIds: List<String>, context: String? = null) {
@@ -2800,6 +2918,67 @@ class HermesRepository(
             }.onFailure { err ->
                 showToast(err.message ?: "Failed to update project")
             }
+        }
+    }
+
+    private val serverTextFileCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val serverBinaryFileCache = java.util.concurrent.ConcurrentHashMap<String, Pair<ByteArray, String>>()
+
+    suspend fun fetchServerFileText(
+        path: String,
+        profile: String? = null,
+        sessionId: String? = null,
+        forceRefresh: Boolean = false,
+    ): Result<String> = withContext(ioDispatcher) {
+        val cleanPath = path.trim()
+        if (cleanPath.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty file path"))
+        val cacheKey = "${profile.orEmpty()}|$cleanPath"
+        if (!forceRefresh) {
+            serverTextFileCache[cacheKey]?.let { return@withContext Result.success(it) }
+        }
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return@withContext Result.failure(IllegalStateException("Not connected"))
+        val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+        runCatching {
+            val text = httpClient.readServerFileText(
+                baseUrl = serverUrl,
+                path = cleanPath,
+                profile = profile,
+                sessionId = sessionId,
+                bearerToken = token,
+            )
+            if (serverTextFileCache.size >= 32) serverTextFileCache.clear()
+            serverTextFileCache[cacheKey] = text
+            text
+        }
+    }
+
+    suspend fun fetchServerFileBytes(
+        path: String,
+        profile: String? = null,
+        sessionId: String? = null,
+        forceRefresh: Boolean = false,
+    ): Result<Pair<ByteArray, String>> = withContext(ioDispatcher) {
+        val cleanPath = path.trim()
+        if (cleanPath.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty file path"))
+        val cacheKey = "${profile.orEmpty()}|$cleanPath"
+        if (!forceRefresh) {
+            serverBinaryFileCache[cacheKey]?.let { return@withContext Result.success(it) }
+        }
+        val serverUrl = _state.value.settings.serverUrl
+        if (serverUrl.isBlank()) return@withContext Result.failure(IllegalStateException("Not connected"))
+        val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+        runCatching {
+            val data = httpClient.downloadServerFileBytes(
+                baseUrl = serverUrl,
+                path = cleanPath,
+                profile = profile,
+                sessionId = sessionId,
+                bearerToken = token,
+            )
+            if (serverBinaryFileCache.size >= 24) serverBinaryFileCache.clear()
+            serverBinaryFileCache[cacheKey] = data
+            data
         }
     }
 
@@ -3786,14 +3965,14 @@ class HermesRepository(
                 }
                 val targetGroupId = activeSession.groupId
                 if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
+                    markGroupOptimisticallyWorking(targetGroupId, transcript, emptyList())
                     gateway.sendGroupMessage(
                         roomId = targetGroupId,
                         text = transcript,
                         mentions = emptyList(),
                         eventId = msgId,
                     )
-                    refreshGroupSessionInternal(targetGroupId)
-                    ensureGroupBackstopPolling(targetGroupId)
+                    ensureGroupBackstopPolling(targetGroupId, justSent = true)
                 } else {
                     try {
                         gateway.submitPrompt(

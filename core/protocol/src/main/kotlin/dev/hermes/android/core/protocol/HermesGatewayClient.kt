@@ -573,24 +573,41 @@ class HermesGatewayClient(
     suspend fun getGroupLog(
         roomId: String,
         sinceSeq: Long? = null,
-        limit: Int = 50,
+        limit: Int = 100,
     ): List<GroupRoomEvent> {
-        val result = callRpc(
-            method = "groups.log",
-            params = buildJsonObject {
-                put("room_id", roomId)
-                if (sinceSeq != null) put("since_seq", sinceSeq)
-                put("limit", limit)
-            },
-        )
-        val array = when (result) {
-            is JsonArray -> result
-            is JsonObject -> (result["events"] ?: result["log"]) as? JsonArray ?: JsonArray(emptyList())
-            else -> JsonArray(emptyList())
+        val collected = mutableListOf<GroupRoomEvent>()
+        var cursor: Long? = sinceSeq
+        repeat(4) {
+            val result = callRpc(
+                method = "groups.log",
+                params = buildJsonObject {
+                    put("room_id", roomId)
+                    if (cursor != null) put("since_seq", cursor!!)
+                    put("limit", limit)
+                },
+            )
+            val array = when (result) {
+                is JsonArray -> result
+                is JsonObject -> (result["events"] ?: result["log"]) as? JsonArray ?: JsonArray(emptyList())
+                else -> JsonArray(emptyList())
+            }
+            val page = array.mapNotNull { elem ->
+                runCatching { HermesJson.decodeFromJsonElement<GroupRoomEventDto>(elem).toDomain() }.getOrNull()
+            }
+            collected += page
+            val hasMore = (result as? JsonObject)?.get("has_more")?.let {
+                (it as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() == true
+            } ?: false
+            val nextCursor = (result as? JsonObject)?.get("cursor")?.let {
+                (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+            } ?: page.maxOfOrNull { it.seq }
+            val currentCursor = cursor
+            if (!hasMore || nextCursor == null || (currentCursor != null && nextCursor <= currentCursor)) {
+                return collected
+            }
+            cursor = nextCursor
         }
-        return array.mapNotNull { elem ->
-            runCatching { HermesJson.decodeFromJsonElement<GroupRoomEventDto>(elem).toDomain() }.getOrNull()
-        }
+        return collected
     }
 
     suspend fun sendGroupMessage(

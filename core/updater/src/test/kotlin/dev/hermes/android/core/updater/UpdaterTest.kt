@@ -263,4 +263,39 @@ class UpdaterTest {
         ApkInstaller.resetInstallStatus()
         assertEquals(ApkInstallStatus.Idle, ApkInstaller.installStatus.value)
     }
+
+    @Test
+    fun `parseChangelogNotes cleans markdown and conventional prefixes while parseHtmlReleaseNotes extracts bullets`() {
+        val raw = """
+            ## What's new in v0.5.3
+            - feat(ux): elastic overscroll on Home, Chat, Projects & Routines
+            - fix(groups): decode object actors so group replies render live
+            - **Full Changelog**: https://github.com/danielbolivar/doomie/compare/v0.5.2...v0.5.3
+        """.trimIndent()
+        val notes = GitHubReleaseUpdater.parseChangelogNotes(raw)
+        assertEquals(
+            listOf(
+                "Elastic overscroll on Home, Chat, Projects & Routines",
+                "Decode object actors so group replies render live",
+            ),
+            notes,
+        )
+
+        val html = """
+            <div class="markdown-body my-3">
+              <ul>
+                <li>Fixed <code>group chats</code> replies &amp; chorus indicator</li>
+                <li>Styled @mention highlights in composer &amp; messages</li>
+              </ul>
+            </div>
+        """.trimIndent()
+        val htmlNotes = GitHubReleaseUpdater.parseHtmlReleaseNotes(html)
+        assertEquals(
+            listOf(
+                "Fixed group chats replies & chorus indicator",
+                "Styled @mention highlights in composer & messages",
+            ),
+            htmlNotes,
+        )
+    }
 }

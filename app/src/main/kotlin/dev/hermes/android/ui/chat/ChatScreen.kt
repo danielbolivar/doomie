@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -231,11 +232,16 @@ import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AudioWaveformBar
 import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
+import dev.hermes.android.ui.components.LocalMentionAccents
+import dev.hermes.android.ui.components.MentionHighlightTransformation
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.RollingCounterText
+import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
+import dev.hermes.android.ui.components.buildMentionAnnotatedString
 import dev.hermes.android.ui.components.rememberCoilImageModel
+import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.theme.DoomieBlue
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
@@ -415,17 +421,39 @@ fun ChatScreen(
         }
     }
     var showFloatingDatePill by remember(session.id) { mutableStateOf(false) }
-    val floatingDateLabel by remember(timelineItems) {
+    val floatingDateState by remember(timelineItems) {
         derivedStateOf {
-            val idx = listState.firstVisibleItemIndex.coerceIn(0, (timelineItems.size - 1).coerceAtLeast(0))
-            timelineItems.getOrNull(idx)?.let { extractDayDividerLabel(it.primaryTimestampLabel) }
+            if (timelineItems.size < 4 || !listState.canScrollBackward) {
+                return@derivedStateOf Pair<String?, Boolean>(null, false)
+            }
+            val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, (timelineItems.size - 1).coerceAtLeast(0))
+            val currentLabel = timelineItems.getOrNull(firstIdx)?.let {
+                extractDayDividerLabel(it.primaryTimestampLabel)
+            } ?: return@derivedStateOf Pair<String?, Boolean>(null, false)
+
+            // Find the first item belonging to this day group (where the inline date chip is rendered)
+            var dividerItemIndex = firstIdx
+            while (dividerItemIndex > 0) {
+                val prevLabel = extractDayDividerLabel(timelineItems[dividerItemIndex - 1].primaryTimestampLabel)
+                if (prevLabel != currentLabel) break
+                dividerItemIndex--
+            }
+            // If that inline date chip is currently visible on screen, never show a duplicate floating pill
+            val dividerVisibleInfo = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == dividerItemIndex }
+            val inlineDividerVisible = dividerVisibleInfo != null && dividerVisibleInfo.offset >= -16
+            Pair(currentLabel, !inlineDividerVisible)
         }
     }
-    LaunchedEffect(listState.isScrollInProgress, timelineItems.size) {
-        if (listState.isScrollInProgress && timelineItems.size >= 4) {
+    val floatingDateLabel = floatingDateState.first
+    val canShowFloatingDate = floatingDateState.second
+    LaunchedEffect(listState.isScrollInProgress, canShowFloatingDate) {
+        if (listState.isScrollInProgress && canShowFloatingDate) {
             showFloatingDatePill = true
+        } else if (!canShowFloatingDate) {
+            showFloatingDatePill = false
         } else if (showFloatingDatePill) {
-            delay(800L)
+            delay(750L)
             showFloatingDatePill = false
         }
     }
@@ -730,6 +758,45 @@ fun ChatScreen(
         renderedStatusText = statusText
     }
 
+    // Smooth scroll + gentle haptic when a new interactive selection (Clarify) or Approval arrives
+    LaunchedEffect(session.pendingClarify?.requestId) {
+        val reqId = session.pendingClarify?.requestId ?: return@LaunchedEffect
+        if (reqId.isNotBlank() && initialPositioned) {
+            MintHaptics.tick(view)
+            withFrameNanos { }
+            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            if (stickToBottom || !listState.canScrollForward) {
+                listState.animateScrollToItem(lastIdx)
+            }
+        }
+    }
+
+    // Build @mention accent map (handle + displayName -> agent's buddy color)
+    val mentionAccents = remember(session.groupMembers, allAgents, colors.accent) {
+        buildMap<String, Color> {
+            allAgents.forEach { ag ->
+                val c = Color(ag.accentHex)
+                put(ag.id.lowercase(), c)
+                if (ag.displayName.isNotBlank()) put(ag.displayName.lowercase(), c)
+            }
+            session.groupMembers.forEach { m ->
+                val matched = allAgents.firstOrNull { it.id.equals(m.agentId, ignoreCase = true) }
+                val c = Color(matched?.accentHex ?: m.accentHex)
+                put(m.agentId.lowercase(), c)
+                if (m.displayName.isNotBlank()) put(m.displayName.lowercase(), c)
+            }
+            put("all", colors.accent)
+            put("everyone", colors.accent)
+        }
+    }
+    val mentionVisualTransformation = remember(mentionAccents, colors.accent, colors.isDark) {
+        MentionHighlightTransformation(
+            mentionAccents = mentionAccents,
+            defaultAccent = colors.accent,
+            isDark = colors.isDark,
+        )
+    }
+
     // Inline @mention detection for group chats (cursor-aware)
     val mentionQuery = remember(draftField, session.kind) {
         if (session.kind != HomeItemKind.GROUP) {
@@ -762,7 +829,13 @@ fun ChatScreen(
         } else {
             if (beforeCursor.isEmpty() || beforeCursor.endsWith(" ")) beforeCursor else "$beforeCursor "
         }
-        val inserted = "@${member.displayName} "
+        // Hermes routes group mentions by canonical @handle (no spaces); use displayName when it matches handle
+        val canonicalTag = if (member.displayName.equals(member.agentId, ignoreCase = true)) {
+            member.displayName
+        } else {
+            member.agentId
+        }
+        val inserted = "@$canonicalTag "
         val suffix = if (afterCursor.startsWith(" ")) afterCursor.drop(1) else afterCursor
         val nextText = "$prefix$inserted$suffix"
         val nextCursor = prefix.length + inserted.length
@@ -776,6 +849,7 @@ fun ChatScreen(
         }
     }
 
+    CompositionLocalProvider(LocalMentionAccents provides mentionAccents) {
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = colors.bg,
@@ -1039,10 +1113,13 @@ fun ChatScreen(
                                 HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
                             }
                             val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
+                            val memberAccent = Color(mentionAgent?.accentHex ?: member.accentHex)
+                            val rowInteraction = remember { MutableInteractionSource() }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .tactilePress(rowInteraction, 0.985f)
+                                    .clickable(interactionSource = rowInteraction, indication = null) {
                                         MintHaptics.tap(view)
                                         insertMention(member)
                                     }
@@ -1053,7 +1130,7 @@ fun ChatScreen(
                                 AgentAvatar(
                                     mood = member.mood,
                                     size = 24.dp,
-                                    accentColor = Color(mentionAgent?.accentHex ?: member.accentHex),
+                                    accentColor = memberAccent,
                                     avatarDataUrl = mentionAgent?.avatarDataUrl,
                                     buddyShape = mentionAgent?.buddyShape ?: member.buddyShape,
                                     animationSeed = member.agentId,
@@ -1062,11 +1139,20 @@ fun ChatScreen(
                                     text = member.displayName,
                                     style = MaterialTheme.typography.titleSmall,
                                     color = colors.ink,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "@${member.agentId}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = memberAccent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(memberAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
                         }
@@ -1496,6 +1582,7 @@ fun ChatScreen(
                                     value = draftField,
                                     onValueChange = { draftField = it },
                                     maxLines = 4,
+                                    visualTransformation = mentionVisualTransformation,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = colors.ink,
                                         fontSize = 15.sp,
@@ -1783,11 +1870,21 @@ fun ChatScreen(
             }
         },
     ) { innerPadding ->
+        val chatElasticState = rememberTintaElasticOverscrollState(
+            allowTop = true,
+            allowBottom = true,
+            maxTopDisp = 46.dp,
+            maxBottomDisp = 46.dp,
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            TintaElasticOverscrollContainer(
+                state = chatElasticState,
+                modifier = Modifier.fillMaxSize(),
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -2175,43 +2272,48 @@ fun ChatScreen(
                             session.groupMembers.firstOrNull { it.agentId == mid }?.displayName
                                 ?: approvalAgent?.displayName
                         } ?: session.title
-                        ApprovalCard(
-                            approval = approval,
-                            agentName = approvalAgentName,
-                            agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF60A5FA),
-                            agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
-                            animationSeed = approvalAgent?.id ?: session.agentProfileId,
-                            onChoose = { choice ->
-                                if (choice == ApprovalChoice.DENY) {
-                                    MintHaptics.reject(view)
-                                } else {
-                                    MintHaptics.confirm(view)
-                                }
-                                onRespondApproval(choice)
-                            },
-                        )
+                        SmoothCardEntrance(key = approval.requestId) {
+                            ApprovalCard(
+                                approval = approval,
+                                agentName = approvalAgentName,
+                                agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF60A5FA),
+                                agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
+                                animationSeed = approvalAgent?.id ?: session.agentProfileId,
+                                onChoose = { choice ->
+                                    if (choice == ApprovalChoice.DENY) {
+                                        MintHaptics.reject(view)
+                                    } else {
+                                        MintHaptics.confirm(view)
+                                    }
+                                    onRespondApproval(choice)
+                                },
+                            )
+                        }
                     }
                 }
 
                 session.pendingClarify?.let { clarify ->
                     item(key = "clarify-${clarify.requestId}") {
-                        ClarifyCard(
-                            clarify = clarify,
-                            agentName = session.title,
-                            agentAccent = agentAccent,
-                            agentShape = activeAgentShape,
-                            animationSeed = activeAgent?.id ?: session.agentProfileId,
-                            onLockAnswer = { questionId, answer ->
-                                MintHaptics.tap(view)
-                                onLockClarifyAnswer(clarify.requestId, questionId, answer)
-                            },
-                            onSubmitAnswers = { answers ->
-                                MintHaptics.confirm(view)
-                                onRespondClarify(clarify.requestId, answers)
-                            },
-                        )
+                        SmoothCardEntrance(key = clarify.requestId) {
+                            ClarifyCard(
+                                clarify = clarify,
+                                agentName = session.title,
+                                agentAccent = agentAccent,
+                                agentShape = activeAgentShape,
+                                animationSeed = activeAgent?.id ?: session.agentProfileId,
+                                onLockAnswer = { questionId, answer ->
+                                    MintHaptics.tap(view)
+                                    onLockClarifyAnswer(clarify.requestId, questionId, answer)
+                                },
+                                onSubmitAnswers = { answers ->
+                                    MintHaptics.confirm(view)
+                                    onRespondClarify(clarify.requestId, answers)
+                                },
+                            )
+                        }
                     }
                 }
+            }
             }
 
             // Subtle bottom edge dissolve right above composer
@@ -2224,7 +2326,7 @@ fun ChatScreen(
 
             // Discreet sticky floating date pill while scrolling long conversations
             AnimatedVisibility(
-                visible = showFloatingDatePill && !floatingDateLabel.isNullOrBlank() && !showCopiedFeedback,
+                visible = showFloatingDatePill && canShowFloatingDate && !floatingDateLabel.isNullOrBlank() && !showCopiedFeedback,
                 enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 2 },
                 exit = fadeOut(tween(240)) + slideOutVertically(tween(220)) { -it / 2 },
                 modifier = Modifier
@@ -2581,6 +2683,7 @@ fun ChatScreen(
     }
 
     // Group Management is rendered full-screen inside the outer Box above
+    }
 }
 
 @Composable
@@ -3430,15 +3533,33 @@ private fun ChatMessageRow(
                                 )
                             }
                             if (parsedQuote.second.isNotBlank()) {
+                                val mentionAccents = LocalMentionAccents.current
+                                val styledReply = remember(parsedQuote.second, mentionAccents, colors.accent, colors.isDark) {
+                                    buildMentionAnnotatedString(
+                                        text = parsedQuote.second,
+                                        mentionAccents = mentionAccents,
+                                        defaultAccent = colors.accent,
+                                        isDark = colors.isDark,
+                                    )
+                                }
                                 Text(
-                                    text = parsedQuote.second,
+                                    text = styledReply,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.onUserBubble,
                                 )
                             }
                         } else {
+                            val mentionAccents = LocalMentionAccents.current
+                            val styledMsg = remember(message.text, mentionAccents, colors.accent, colors.isDark) {
+                                buildMentionAnnotatedString(
+                                    text = message.text,
+                                    mentionAccents = mentionAccents,
+                                    defaultAccent = colors.accent,
+                                    isDark = colors.isDark,
+                                )
+                            }
                             Text(
-                                text = message.text,
+                                text = styledMsg,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.onUserBubble,
                             )
@@ -3627,10 +3748,12 @@ private fun EditorialMessagePopover(
     val density = LocalDensity.current
     val linkTint = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
     val marginPx = with(density) { 12.dp.roundToPx() }
-    val gapPx = with(density) { 12.dp.roundToPx() }
-    val topSafePx = with(density) { 56.dp.roundToPx() }
+    val gapPx = with(density) { 10.dp.roundToPx() }
+    val fingerGapPx = with(density) { 24.dp.roundToPx() }
+    val topSafePx = with(density) { 64.dp.roundToPx() }
+    val bottomSafePx = with(density) { 20.dp.roundToPx() }
 
-    val positionProvider = remember(pressPositionPx, marginPx, gapPx, topSafePx) {
+    val positionProvider = remember(pressPositionPx, marginPx, gapPx, fingerGapPx, topSafePx, bottomSafePx) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -3643,13 +3766,24 @@ private fun EditorialMessagePopover(
                 val maxX = (windowSize.width - popupContentSize.width - marginPx)
                     .coerceAtLeast(marginPx)
                 val x = (fingerX - popupContentSize.width / 2).coerceIn(marginPx, maxX)
-                val aboveY = fingerY - popupContentSize.height - gapPx
-                val maxY = (windowSize.height - popupContentSize.height - marginPx)
+                val maxY = (windowSize.height - popupContentSize.height - bottomSafePx)
                     .coerceAtLeast(topSafePx)
-                val y = if (aboveY >= topSafePx) {
-                    aboveY
-                } else {
-                    (fingerY + gapPx).coerceIn(topSafePx, maxY)
+
+                // Always clear the entire message bubble vertically so the popover NEVER overlaps the message text.
+                val aboveBubbleY = anchorBounds.top - popupContentSize.height - gapPx
+                val belowBubbleY = anchorBounds.bottom + gapPx
+                val y = when {
+                    aboveBubbleY >= topSafePx -> aboveBubbleY
+                    belowBubbleY + popupContentSize.height <= windowSize.height - bottomSafePx -> belowBubbleY
+                    else -> {
+                        // Only for very tall multi-screen messages: clear the pressed line cleanly
+                        val aboveFingerY = fingerY - popupContentSize.height - fingerGapPx
+                        if (aboveFingerY >= topSafePx) {
+                            aboveFingerY
+                        } else {
+                            (fingerY + fingerGapPx).coerceIn(topSafePx, maxY)
+                        }
+                    }
                 }
                 return IntOffset(x, y)
             }
@@ -3987,8 +4121,9 @@ private fun MessageSelectOverlay(
                 val dataProvider = activeMenuDataProvider
                 if (dataProvider != null && latestHasSelection) {
                     val marginPx = with(density) { 12.dp.roundToPx() }
-                    val gapPx = with(density) { 10.dp.roundToPx() }
-                    val positionProvider = remember(dataProvider, marginPx, gapPx) {
+                    val gapAbovePx = with(density) { 14.dp.roundToPx() }
+                    val gapBelowHandlesPx = with(density) { 32.dp.roundToPx() }
+                    val positionProvider = remember(dataProvider, marginPx, gapAbovePx, gapBelowHandlesPx) {
                         object : PopupPositionProvider {
                             override fun calculatePosition(
                                 anchorBounds: IntRect,
@@ -4010,14 +4145,14 @@ private fun MessageSelectOverlay(
                                 val maxX = (windowSize.width - popupContentSize.width - marginPx)
                                     .coerceAtLeast(marginPx)
                                 val x = (centerX - popupContentSize.width / 2).coerceIn(marginPx, maxX)
-                                val aboveY = windowTop - popupContentSize.height - gapPx
+                                val aboveY = windowTop - popupContentSize.height - gapAbovePx
                                 val minY = anchorBounds.top + marginPx
                                 val maxY = (windowSize.height - popupContentSize.height - marginPx)
                                     .coerceAtLeast(minY)
                                 val y = if (aboveY >= minY) {
                                     aboveY
                                 } else {
-                                    (windowBottom + gapPx).coerceIn(minY, maxY)
+                                    (windowBottom + gapBelowHandlesPx).coerceIn(minY, maxY)
                                 }
                                 return IntOffset(x, y)
                             }
@@ -4779,6 +4914,44 @@ private fun DetailRow(label: String, value: String) {
     }
 }
 
+@Composable
+private fun SmoothCardEntrance(
+    key: Any,
+    content: @Composable () -> Unit,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val slideStartPx = with(density) { 22.dp.toPx() }
+    val progress = remember(key, reducedMotion) {
+        Animatable(if (reducedMotion) 1f else 0f)
+    }
+    LaunchedEffect(key, reducedMotion) {
+        if (!reducedMotion && progress.value < 1f) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val p = progress.value
+                alpha = p.coerceIn(0f, 1f)
+                translationY = (1f - p) * slideStartPx
+                val s = 0.96f + 0.04f * p
+                scaleX = s
+                scaleY = s
+            },
+    ) {
+        content()
+    }
+}
+
 /**
  * Opción 1 · Editorial Radio (Pure Monochrome Contrast — Zero Boxes, Zero Amber Chrome).
  * Integrates directly onto the chat canvas with 0.75dp hairlines and high-contrast monochrome indicators.
@@ -4808,6 +4981,12 @@ private fun ClarifyCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
             .padding(vertical = 4.dp)
             .testTag("clarify_card"),
         verticalArrangement = Arrangement.spacedBy(12.dp),

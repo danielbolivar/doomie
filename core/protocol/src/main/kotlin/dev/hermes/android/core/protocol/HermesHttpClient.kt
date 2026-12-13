@@ -918,6 +918,117 @@ class HermesHttpClient(
         }
     }
 
+    suspend fun readServerFileText(
+        baseUrl: String,
+        path: String,
+        profile: String? = null,
+        sessionId: String? = null,
+        bearerToken: String? = null,
+    ): String {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val query = buildFsQuery(path = path, profile = profile, sessionId = sessionId)
+        val primary = runCatching {
+            val response = executeAuthenticatedRaw(bearerToken) { token ->
+                httpClient.get("$cleanBase/api/fs/read-text?$query") {
+                    if (!token.isNullOrBlank()) {
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }
+                }
+            }
+            val obj = HermesJson.parseToJsonElement(response.bodyAsText()) as? JsonObject
+            (obj?.get("text") as? JsonPrimitive)?.contentOrNull
+                ?: error("Missing text field in /api/fs/read-text response")
+        }
+        if (primary.isSuccess) return primary.getOrThrow()
+
+        val fallbackResp = executeAuthenticatedRaw(bearerToken) { token ->
+            httpClient.get("$cleanBase/api/fs/download?$query") {
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+        }
+        return fallbackResp.bodyAsText()
+    }
+
+    suspend fun downloadServerFileBytes(
+        baseUrl: String,
+        path: String,
+        profile: String? = null,
+        sessionId: String? = null,
+        bearerToken: String? = null,
+    ): Pair<ByteArray, String> {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val query = buildFsQuery(path = path, profile = profile, sessionId = sessionId)
+        val response = executeAuthenticatedRaw(bearerToken) { token ->
+            httpClient.get("$cleanBase/api/fs/download?$query") {
+                if (!token.isNullOrBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+        }
+        val bytes = response.body<ByteArray>()
+        val mime = response.headers[HttpHeaders.ContentType]
+            ?.substringBefore(';')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("application/octet-stream", ignoreCase = true) }
+            ?: guessMimeTypeFromPath(path)
+        return bytes to mime
+    }
+
+    private fun buildFsQuery(
+        path: String,
+        profile: String?,
+        sessionId: String?,
+    ): String = buildList {
+        add("path=${PkceHelper.encodeQueryParam(path)}")
+        if (!profile.isNullOrBlank()) add("profile=${PkceHelper.encodeQueryParam(profile)}")
+        if (!sessionId.isNullOrBlank()) add("session_id=${PkceHelper.encodeQueryParam(sessionId)}")
+    }.joinToString("&")
+
+    private fun guessMimeTypeFromPath(path: String): String {
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
+            "svg" -> "image/svg+xml"
+            "html", "htm" -> "text/html"
+            "pdf" -> "application/pdf"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "ogg" -> "audio/ogg"
+            "m4a" -> "audio/mp4"
+            "mp4" -> "video/mp4"
+            "json" -> "application/json"
+            "csv" -> "text/csv"
+            "txt", "md", "log" -> "text/plain"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private suspend inline fun executeAuthenticatedRaw(
+        explicitBearerToken: String?,
+        crossinline request: suspend (token: String?) -> HttpResponse,
+    ): HttpResponse {
+        val initialToken = explicitBearerToken?.takeIf { it.isNotBlank() }
+            ?: tokenProvider?.currentAccessToken()?.takeIf { it.isNotBlank() }
+        var response = request(initialToken)
+        if (response.status == HttpStatusCode.Unauthorized && tokenProvider != null) {
+            val rotatedToken = tokenProvider.refreshAccessToken()?.takeIf { it.isNotBlank() }
+            if (rotatedToken != null) {
+                response = request(rotatedToken)
+            }
+        }
+        if (!response.status.isSuccess()) {
+            val bodyText = runCatching { response.bodyAsText() }.getOrDefault("")
+            throw IllegalStateException("HTTP ${response.status.value}: $bodyText".trim())
+        }
+        return response
+    }
+
     private suspend inline fun <reified T> executeAuthenticated(
         explicitBearerToken: String?,
         crossinline request: suspend (token: String?) -> HttpResponse,

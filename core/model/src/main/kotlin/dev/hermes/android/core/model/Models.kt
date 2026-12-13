@@ -273,6 +273,9 @@ data class GroupRoomEvent(
     val text: String,
     val createdAt: String,
     val mentions: List<String> = emptyList(),
+    val actorKind: String = "",
+    val actorDisplayName: String = "",
+    val passed: Boolean = false,
 )
 
 @Serializable

@@ -636,7 +636,7 @@ data class GroupRoomEventDto(
     @JsonNames("event_id", "eventId", "id")
     val eventId: String = "",
     val kind: String = "message",
-    val actor: String = "",
+    val actor: JsonElement? = null,
     val payload: JsonObject? = null,
     val text: String? = null,
     @JsonNames("created_at", "createdAt")
@@ -653,14 +653,42 @@ data class GroupRoomEventDto(
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .orEmpty()
         }
+        val payloadMemberId = (payload?.get("member_id") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val passed = (payload?.get("passed") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() == true
+        var actorId = ""
+        var actorKind = ""
+        var actorDisplayName = ""
+        when (actor) {
+            is JsonPrimitive -> {
+                actorId = actor.contentOrNull?.trim().orEmpty()
+            }
+            is JsonObject -> {
+                actorKind = (actor["kind"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                actorDisplayName = (actor["display_name"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?: (actor["displayName"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?: (actor["name"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?: ""
+                actorId = (actor["profile"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (actor["member_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (actor["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: ""
+            }
+            else -> Unit
+        }
+        if ((actorId.isBlank() || actorKind.equals("gateway", ignoreCase = true)) && payloadMemberId.isNotBlank()) {
+            actorId = payloadMemberId
+        }
         return GroupRoomEvent(
             seq = seq,
             eventId = eventId.ifBlank { "ev-$seq" },
             kind = kind,
-            actor = actor,
+            actor = actorId,
             text = resolvedText,
             createdAt = createdAt ?: "",
             mentions = resolvedMentions,
+            actorKind = actorKind,
+            actorDisplayName = actorDisplayName,
+            passed = passed,
         )
     }
 }
