@@ -50,6 +50,7 @@ data class StoredSettings(
     val showKanban: Boolean = true,
     val showRoutines: Boolean = true,
     val showAgentTechnicalTags: Boolean = false,
+    val universalSearchEnabled: Boolean = true,
 ) {
     fun isAgentNotificationsAllowed(agentId: String?, defaultAgentId: String): Boolean {
         if (!privateNotificationsEnabled) return false
@@ -98,6 +99,7 @@ class PreferencesStore(
         val SHOW_KANBAN = booleanPreferencesKey("show_kanban")
         val SHOW_ROUTINES = booleanPreferencesKey("show_routines")
         val SHOW_AGENT_TECHNICAL_TAGS = booleanPreferencesKey("show_agent_technical_tags")
+        val UNIVERSAL_SEARCH_ENABLED = booleanPreferencesKey("universal_search_enabled")
 
         // Legacy keys stripped unconditionally during reads/writes
         val LEGACY_BEARER_TOKEN = stringPreferencesKey("bearer_token")
@@ -187,6 +189,7 @@ class PreferencesStore(
             showKanban = prefs[Keys.SHOW_KANBAN] ?: true,
             showRoutines = prefs[Keys.SHOW_ROUTINES] ?: true,
             showAgentTechnicalTags = prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] ?: false,
+            universalSearchEnabled = prefs[Keys.UNIVERSAL_SEARCH_ENABLED] ?: true,
         )
     }
 
@@ -371,6 +374,13 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] = enabled
+        }
+    }
+
+    suspend fun setUniversalSearchEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.UNIVERSAL_SEARCH_ENABLED] = enabled
         }
     }
 

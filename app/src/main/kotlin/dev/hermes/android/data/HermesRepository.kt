@@ -3652,6 +3652,10 @@ class HermesRepository(
         scope.launch(ioDispatcher) { prefs.setShowAgentTechnicalTags(enabled) }
     }
 
+    fun setUniversalSearchEnabled(enabled: Boolean) {
+        scope.launch(ioDispatcher) { prefs.setUniversalSearchEnabled(enabled) }
+    }
+
     fun setNotificationScope(scopeMode: NotificationScope) {
         scope.launch(ioDispatcher) {
             prefs.setNotificationScope(scopeMode)
@@ -3742,12 +3746,14 @@ class HermesRepository(
             )
             val nextSeq = session.lastSeq + 1L
             val isGroup = session.kind == HomeItemKind.GROUP && session.groupId != null
+            val wasStreamingAtRecord = session.isStreaming && !isGroup
             val voiceMsg = ChatMessage(
                 id = msgId,
                 author = MessageAuthor.USER,
                 text = "",
                 timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
                 seq = nextSeq,
+                isSteer = wasStreamingAtRecord,
                 voiceNote = voiceData,
             )
 
@@ -3787,7 +3793,9 @@ class HermesRepository(
                 return@launch
             }
 
-            // Update bubble with transcript and kick off agent streaming
+            // Update bubble with transcript and kick off agent streaming or live voice steer
+            val stillStreamingNow = _state.value.sessions[sessionKey]?.isStreaming == true && !isGroup
+            val shouldDispatchAsSteer = wasStreamingAtRecord && stillStreamingNow
             var sessionToDispatch: ChatSession? = null
             _state.update { st ->
                 val cur = st.sessions[sessionKey] ?: return@update st
@@ -3795,6 +3803,7 @@ class HermesRepository(
                     if (m.id == msgId) {
                         m.copy(
                             text = transcript,
+                            isSteer = shouldDispatchAsSteer,
                             voiceNote = m.voiceNote?.copy(
                                 isTranscribing = false,
                                 transcript = transcript,
@@ -3807,7 +3816,7 @@ class HermesRepository(
                 val updated = cur.copy(
                     messages = updatedMsgs,
                     isStreaming = true,
-                    activeMood = BuddyMood.THINKING,
+                    activeMood = if (shouldDispatchAsSteer) cur.activeMood else BuddyMood.THINKING,
                 )
                 sessionToDispatch = updated
                 st.copy(sessions = st.sessions + (sessionKey to updated))
@@ -3832,6 +3841,8 @@ class HermesRepository(
                         eventId = msgId,
                     )
                     ensureGroupBackstopPolling(targetGroupId, justSent = true)
+                } else if (shouldDispatchAsSteer) {
+                    gateway.steerSession(activeSession.id, transcript)
                 } else {
                     try {
                         gateway.submitPrompt(

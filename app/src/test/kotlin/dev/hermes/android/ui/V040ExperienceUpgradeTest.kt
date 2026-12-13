@@ -168,6 +168,9 @@ class V040ExperienceUpgradeTest {
             }
         }
 
+        composeRule.onNodeWithTag("settings_row_notifications").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("notif_scope_default").performScrollTo().performClick()
         assertEquals(NotificationScope.DEFAULT_ONLY, selectedScope)
 

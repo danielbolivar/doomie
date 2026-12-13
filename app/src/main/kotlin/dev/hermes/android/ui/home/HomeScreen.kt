@@ -65,6 +65,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -96,6 +97,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -183,6 +186,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+data class UniversalSearchAction(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val keywords: String,
+    val badge: String? = null,
+    val isToggle: Boolean = false,
+    val checked: Boolean = false,
+    val dismissOnInvoke: Boolean = true,
+    val onInvoke: () -> Unit,
+)
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -196,6 +211,8 @@ fun HomeScreen(
     showGroups: Boolean = true,
     showProjects: Boolean = true,
     showRoutines: Boolean = true,
+    universalSearchEnabled: Boolean = true,
+    universalSearchActions: List<UniversalSearchAction> = emptyList(),
     initialFilter: HomeFilter = HomeFilter.ALL,
     onFilterChanged: (HomeFilter) -> Unit = {},
     listStates: Map<HomeFilter, LazyListState> = emptyMap(),
@@ -843,6 +860,9 @@ fun HomeScreen(
             FocusedSearchOverlay(
                 items = visibleItems,
                 agents = agents,
+                routines = if (showRoutines) routines else emptyList(),
+                universalSearchEnabled = universalSearchEnabled,
+                universalSearchActions = if (universalSearchEnabled) universalSearchActions else emptyList(),
                 query = searchQuery,
                 scope = searchScope,
                 showGroups = showGroups,
@@ -857,6 +877,11 @@ fun HomeScreen(
                     MintHaptics.tap(view)
                     searchOpen = false
                     searchQuery = ""
+                },
+                onOpenRoutine = { routine ->
+                    searchOpen = false
+                    searchQuery = ""
+                    onOpenRoutine(routine)
                 },
                 onOpenItem = { item ->
                     MintHaptics.tap(view)
@@ -2041,6 +2066,9 @@ private fun HomeChatRow(
 private fun FocusedSearchOverlay(
     items: List<HomeListItem>,
     agents: List<AgentProfile>,
+    routines: List<HermesRoutine> = emptyList(),
+    universalSearchEnabled: Boolean = true,
+    universalSearchActions: List<UniversalSearchAction> = emptyList(),
     query: String,
     scope: HomeFilter,
     showGroups: Boolean = true,
@@ -2049,23 +2077,52 @@ private fun FocusedSearchOverlay(
     onQueryChange: (String) -> Unit,
     onScopeChange: (HomeFilter) -> Unit,
     onClose: () -> Unit,
+    onOpenRoutine: (HermesRoutine) -> Unit = {},
     onOpenItem: (HomeListItem) -> Unit,
 ) {
+    val view = LocalView.current
     val colors = Tinta.colors
     val focusRequester = remember { FocusRequester() }
+    val cleanQuery = query.trim()
     val filtered = remember(items, scope, query) {
         sortHomeItems(items = items, filter = scope, query = query)
+    }
+    val matchedActions = remember(universalSearchEnabled, universalSearchActions, cleanQuery, scope) {
+        if (!universalSearchEnabled || cleanQuery.isEmpty() || scope != HomeFilter.ALL) {
+            emptyList()
+        } else {
+            val tokens = cleanQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            universalSearchActions.filter { act ->
+                val haystack = "${act.title} ${act.subtitle} ${act.keywords}".lowercase()
+                tokens.all { it in haystack }
+            }
+        }
+    }
+    val matchedRoutines = remember(universalSearchEnabled, routines, cleanQuery, scope) {
+        if (!universalSearchEnabled || cleanQuery.isEmpty() || (scope != HomeFilter.ALL && scope != HomeFilter.ROUTINES)) {
+            emptyList()
+        } else {
+            val tokens = cleanQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            routines.filter { r ->
+                val haystack = "${r.name} ${r.prompt} ${r.scheduleDisplay} ${r.agentProfileId}".lowercase()
+                tokens.all { it in haystack }
+            }
+        }
     }
     val quickItems = remember(items) {
         val pinned = items.filter { it.isPinned }
         (pinned + items.filterNot { it.isPinned }).take(6)
     }
-    val scopes = remember(showGroups, showProjects) {
+    val quickSettings = remember(universalSearchEnabled, universalSearchActions) {
+        if (!universalSearchEnabled) emptyList() else universalSearchActions.take(4)
+    }
+    val scopes = remember(showGroups, showProjects, universalSearchEnabled, routines) {
         buildList {
             add(HomeFilter.ALL to "All")
             add(HomeFilter.AGENTS to "Agents")
             if (showGroups) add(HomeFilter.GROUPS to "Groups")
             if (showProjects) add(HomeFilter.PROJECTS to "Projects")
+            if (universalSearchEnabled && routines.isNotEmpty()) add(HomeFilter.ROUTINES to "Routines")
         }
     }
 
@@ -2116,7 +2173,11 @@ private fun FocusedSearchOverlay(
                 ) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search agents, groups, projects…",
+                            text = if (universalSearchEnabled) {
+                                "Search chats, routines, settings…"
+                            } else {
+                                "Search agents, groups, projects…"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkMuted,
                             maxLines = 1,
@@ -2280,20 +2341,56 @@ private fun FocusedSearchOverlay(
                         }
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
+                if (quickSettings.isNotEmpty()) {
                     Text(
-                        text = "Type a name, topic, or message snippet",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Quick settings",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.6.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
                         color = colors.inkMuted,
                     )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(MintShapes.md))
+                            .background(colors.surface),
+                    ) {
+                        quickSettings.forEachIndexed { idx, act ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    thickness = 0.75.dp,
+                                    color = colors.hairline,
+                                )
+                            }
+                            UniversalSearchActionRow(
+                                action = act,
+                                highlightQuery = "",
+                                onClick = {
+                                    MintHaptics.tap(view)
+                                    act.onInvoke()
+                                    if (act.dismissOnInvoke) onClose()
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Type a name, topic, or message snippet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkMuted,
+                        )
+                    }
                 }
             }
-        } else if (filtered.isEmpty()) {
+        } else if (filtered.isEmpty() && matchedActions.isEmpty() && matchedRoutines.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2322,29 +2419,233 @@ private fun FocusedSearchOverlay(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
-                itemsIndexed(filtered, key = { _, item -> "search:${item.key}" }) { index, item ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 82.dp, end = 20.dp),
-                            thickness = 0.75.dp,
-                            color = colors.hairline,
+                if (matchedActions.isNotEmpty()) {
+                    item(key = "search-section-settings") {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.6.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         )
                     }
-                    HomeChatRow(
-                        item = item,
-                        avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
-                            agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
-                        } else {
-                            null
-                        },
-                        offline = offline,
-                        highlightQuery = query,
-                        onClick = { onOpenItem(item) },
-                        onLongClick = {},
-                        onTogglePin = null,
-                        onMarkAsRead = null,
-                    )
+                    itemsIndexed(matchedActions, key = { _, act -> "search-act:${act.id}" }) { index, act ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        UniversalSearchActionRow(
+                            action = act,
+                            highlightQuery = cleanQuery,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            onClick = {
+                                MintHaptics.tap(view)
+                                act.onInvoke()
+                                if (act.dismissOnInvoke) onClose()
+                            },
+                        )
+                    }
                 }
+
+                if (matchedRoutines.isNotEmpty()) {
+                    item(key = "search-section-routines") {
+                        Text(
+                            text = "Routines",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.6.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(matchedRoutines, key = { _, r -> "search-routine:${r.id}" }) { index, routine ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    MintHaptics.tap(view)
+                                    onOpenRoutine(routine)
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .testTag("search_routine_${routine.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Repeat,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = highlightMatch(routine.name, cleanQuery, colors.accent, colors.ink),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = routine.scheduleDisplay.ifBlank { routine.schedule },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (filtered.isNotEmpty()) {
+                    if (matchedActions.isNotEmpty() || matchedRoutines.isNotEmpty()) {
+                        item(key = "search-section-chats") {
+                            Text(
+                                text = "Conversations",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    letterSpacing = 0.6.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkMuted,
+                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                            )
+                        }
+                    }
+                    itemsIndexed(filtered, key = { _, item -> "search:${item.key}" }) { index, item ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 82.dp, end = 20.dp),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        HomeChatRow(
+                            item = item,
+                            avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
+                                agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                            } else {
+                                null
+                            },
+                            offline = offline,
+                            highlightQuery = query,
+                            onClick = { onOpenItem(item) },
+                            onLongClick = {},
+                            onTogglePin = null,
+                            onMarkAsRead = null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UniversalSearchActionRow(
+    action: UniversalSearchAction,
+    highlightQuery: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 54.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp)
+            .testTag("universal_search_action_${action.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(colors.surfaceElevated),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Settings,
+                contentDescription = null,
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = highlightMatch(action.title, highlightQuery, colors.accent, colors.ink),
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = action.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        when {
+            action.isToggle -> {
+                Switch(
+                    checked = action.checked,
+                    onCheckedChange = { onClick() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.onPrimary,
+                        checkedTrackColor = colors.primary,
+                        checkedBorderColor = Color.Transparent,
+                        uncheckedThumbColor = colors.inkSecondary,
+                        uncheckedTrackColor = colors.surfaceElevated,
+                        uncheckedBorderColor = colors.hairlineStrong,
+                    ),
+                )
+            }
+            !action.badge.isNullOrBlank() -> {
+                Text(
+                    text = action.badge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

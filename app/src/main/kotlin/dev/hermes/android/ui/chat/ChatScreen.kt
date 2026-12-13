@@ -1571,7 +1571,7 @@ fun ChatScreen(
                             ) {
                                 if (draft.isEmpty()) {
                                     Text(
-                                        text = if (session.isStreaming) "Steer or wait…" else "Message ${session.title}",
+                                        text = if (session.isStreaming) "Steer or hold mic…" else "Message ${session.title}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.inkMuted,
                                         maxLines = 1,
@@ -1596,7 +1596,36 @@ fun ChatScreen(
                             }
                         }
 
-                        // Right action button slot: Mic stays mounted throughout hold gesture so pointerInput never cancels!
+                        // V1 Companion Stop (Monochrome Tinta) sits cleanly to the left of Mic/Steer while streaming
+                        AnimatedVisibility(
+                            visible = session.isStreaming && !isHoldingVoice && !isLockedDictating,
+                            enter = fadeIn(tween(150)) + scaleIn(tween(160), initialScale = 0.85f),
+                            exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f),
+                        ) {
+                            val stopInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .tactilePress(stopInteraction, 0.90f)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceElevated)
+                                    .clickable(interactionSource = stopInteraction, indication = null) {
+                                        MintHaptics.reject(view)
+                                        onStop()
+                                    }
+                                    .testTag("stop_streaming_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = "Stop",
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+
+                        // Right action button slot: Mic stays mounted throughout hold gesture so Voice Steer works mid-stream!
                         when {
                             isLockedDictating -> {
                                 val doneInteraction = remember { MutableInteractionSource() }
@@ -1652,30 +1681,6 @@ fun ChatScreen(
                                         text = "Steer",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.onPrimary,
-                                    )
-                                }
-                            }
-
-                            !isHoldingVoice && session.isStreaming -> {
-                                val stopInteraction = remember { MutableInteractionSource() }
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .tactilePress(stopInteraction, 0.90f)
-                                        .clip(CircleShape)
-                                        .background(colors.primary)
-                                        .clickable(interactionSource = stopInteraction, indication = null) {
-                                            MintHaptics.reject(view)
-                                            onStop()
-                                        }
-                                        .testTag("stop_streaming_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Stop,
-                                        contentDescription = "Stop",
-                                        tint = colors.onPrimary,
-                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
@@ -2993,20 +2998,24 @@ private fun AnimatedHeaderStatusText(
         return
     }
 
+    var measuredWidthPx by remember(text) { mutableFloatStateOf(0f) }
     val transition = rememberInfiniteTransition(label = "header-status-shimmer")
-    val shimmerX by transition.animateFloat(
-        initialValue = -120f,
-        targetValue = 360f,
+    val shimmerPhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1700, easing = LinearEasing),
+            animation = tween(durationMillis = 1850, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "header-shimmer-x",
+        label = "header-shimmer-phase",
     )
+    val effectiveWidth = measuredWidthPx.coerceAtLeast(240f)
+    val bandHalf = (effectiveWidth * 0.28f).coerceIn(84f, 240f)
+    val centerX = -bandHalf + (effectiveWidth + bandHalf * 2f) * shimmerPhase
     val brush = Brush.linearGradient(
         colors = listOf(colors.inkMuted, colors.ink, colors.inkMuted),
-        start = Offset(shimmerX - 90f, 0f),
-        end = Offset(shimmerX + 90f, 0f),
+        start = Offset(centerX - bandHalf, 0f),
+        end = Offset(centerX + bandHalf, 0f),
     )
 
     Text(
@@ -3017,6 +3026,10 @@ private fun AnimatedHeaderStatusText(
         ),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layout ->
+            val w = layout.size.width.toFloat()
+            if (w > 0f) measuredWidthPx = w
+        },
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
@@ -3047,21 +3060,22 @@ private fun C1ThinkingInline(
         )
         value
     }
-    val shimmerX = if (reducedMotion) {
+    val shimmerPhase = if (reducedMotion) {
         0f
     } else {
         val transition = rememberInfiniteTransition(label = "c1-thinking-shimmer")
         val value by transition.animateFloat(
-            initialValue = -100f,
-            targetValue = 340f,
+            initialValue = 0f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1650, easing = LinearEasing),
+                animation = tween(durationMillis = 1850, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
-            label = "c1-shimmer-x",
+            label = "c1-shimmer-phase",
         )
         value
     }
+    var labelWidthPx by remember(label) { mutableFloatStateOf(0f) }
 
     val isUsingTool = label.startsWith("Using ", ignoreCase = true)
     val accentDot = if (colors.isDark) DoomieBlue else Color(0xFF2563EB)
@@ -3102,14 +3116,21 @@ private fun C1ThinkingInline(
                 color = colors.inkMuted,
             )
         } else {
+            val effectiveWidth = labelWidthPx.coerceAtLeast(240f)
+            val bandHalf = (effectiveWidth * 0.28f).coerceIn(84f, 260f)
+            val centerX = -bandHalf + (effectiveWidth + bandHalf * 2f) * shimmerPhase
             val brush = Brush.linearGradient(
                 colors = listOf(colors.inkMuted, colors.ink, colors.inkMuted),
-                start = Offset(shimmerX - 80f, 0f),
-                end = Offset(shimmerX + 80f, 0f),
+                start = Offset(centerX - bandHalf, 0f),
+                end = Offset(centerX + bandHalf, 0f),
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium.copy(brush = brush),
+                onTextLayout = { layout ->
+                    val w = layout.size.width.toFloat()
+                    if (w > 0f) labelWidthPx = w
+                },
             )
         }
     }

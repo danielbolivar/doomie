@@ -87,11 +87,13 @@ import dev.hermes.android.ui.components.ServerMediaBridge
 import dev.hermes.android.ui.components.UpdateBottomSheet
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.home.HomeScreen
+import dev.hermes.android.ui.home.UniversalSearchAction
 import dev.hermes.android.ui.project.KanbanTaskDetailScreen
 import dev.hermes.android.ui.project.ProjectScreen
 import dev.hermes.android.ui.routines.RoutineDetailScreen
 import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
+import dev.hermes.android.ui.settings.SettingsSection
 import dev.hermes.android.ui.theme.LocalReducedMotion
 import dev.hermes.android.ui.theme.LocalAnimatedVisibilityScope
 import dev.hermes.android.ui.theme.LocalSharedTransitionScope
@@ -111,7 +113,7 @@ sealed interface ScreenRoute {
     data class RoutineDetail(val routineId: String) : ScreenRoute
     data class KanbanTaskDetail(val projectId: String, val taskId: String) : ScreenRoute
     data class Chat(val sessionKey: String) : ScreenRoute
-    data object Settings : ScreenRoute
+    data class Settings(val initialSection: SettingsSection = SettingsSection.ROOT) : ScreenRoute
     data object QrScanner : ScreenRoute
 }
 
@@ -396,6 +398,163 @@ fun HermesApp(
                         val canPinShortcuts = remember(context) {
                             DoomieShortcuts.isPinShortcutSupported(context)
                         }
+                        val universalSearchActions = remember(
+                            state.settings,
+                            state.connectionState,
+                            state.availableUpdate,
+                        ) {
+                            if (!state.settings.universalSearchEnabled) {
+                                emptyList()
+                            } else {
+                                val s = state.settings
+                                val themeLabel = when (s.themeMode) {
+                                    dev.hermes.android.core.model.ThemeMode.SYSTEM -> "Auto"
+                                    dev.hermes.android.core.model.ThemeMode.DARK -> "Dark"
+                                    dev.hermes.android.core.model.ThemeMode.LIGHT -> "Light"
+                                }
+                                listOf(
+                                    UniversalSearchAction(
+                                        id = "appearance",
+                                        title = "Appearance",
+                                        subtitle = "Tap to cycle Auto / Dark / Light",
+                                        keywords = "theme dark light auto appearance tema oscuro claro modo",
+                                        badge = themeLabel,
+                                        dismissOnInvoke = false,
+                                        onInvoke = {
+                                            val next = when (s.themeMode) {
+                                                dev.hermes.android.core.model.ThemeMode.SYSTEM -> dev.hermes.android.core.model.ThemeMode.DARK
+                                                dev.hermes.android.core.model.ThemeMode.DARK -> dev.hermes.android.core.model.ThemeMode.LIGHT
+                                                dev.hermes.android.core.model.ThemeMode.LIGHT -> dev.hermes.android.core.model.ThemeMode.SYSTEM
+                                            }
+                                            repository.setThemeMode(next)
+                                        },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "notifications_toggle",
+                                        title = "Private notifications",
+                                        subtitle = if (s.privateNotificationsEnabled) "Enabled · Tap to mute" else "Muted · Tap to enable",
+                                        keywords = "notifications alerts mute notificaciones alertas silencio",
+                                        isToggle = true,
+                                        checked = s.privateNotificationsEnabled,
+                                        dismissOnInvoke = false,
+                                        onInvoke = { repository.togglePrivateNotifications(!s.privateNotificationsEnabled) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "notifications_sync",
+                                        title = "Notifications & sync",
+                                        subtitle = "Agent filters, Quiet or Live background sync",
+                                        keywords = "notifications sync quiet live background agents notificaciones sincronizar",
+                                        onInvoke = { pushRoute(ScreenRoute.Settings(SettingsSection.NOTIFICATIONS)) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "voice_stt",
+                                        title = "Voice & Parakeet v3",
+                                        subtitle = if (s.sttEngineMode == dev.hermes.android.core.model.SttEngineMode.ON_DEVICE_PARAKEET) {
+                                            "On-device Parakeet v3"
+                                        } else {
+                                            "Hermes server transcription"
+                                        },
+                                        keywords = "voice speech stt parakeet offline audio transcripcion voz microfono",
+                                        onInvoke = { pushRoute(ScreenRoute.Settings(SettingsSection.VOICE)) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "universal_search",
+                                        title = "Universal search",
+                                        subtitle = "Include settings & actions in Search",
+                                        keywords = "universal search spotlight buscar configuracion ajustes",
+                                        isToggle = true,
+                                        checked = s.universalSearchEnabled,
+                                        dismissOnInvoke = false,
+                                        onInvoke = { repository.setUniversalSearchEnabled(!s.universalSearchEnabled) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "module_groups",
+                                        title = "Group chats module",
+                                        subtitle = "Show Groups tab and multi-agent rooms",
+                                        keywords = "groups group chats workspace grupos salas",
+                                        isToggle = true,
+                                        checked = s.showGroups,
+                                        dismissOnInvoke = false,
+                                        onInvoke = { repository.setShowGroups(!s.showGroups) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "module_projects",
+                                        title = "Projects module",
+                                        subtitle = "Show Projects tab and workspace chats",
+                                        keywords = "projects workspace proyectos",
+                                        isToggle = true,
+                                        checked = s.showProjects,
+                                        dismissOnInvoke = false,
+                                        onInvoke = { repository.setShowProjects(!s.showProjects) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "module_kanban",
+                                        title = "Kanban boards",
+                                        subtitle = "Show Board view inside projects",
+                                        keywords = "kanban board tablero tareas projects",
+                                        isToggle = true,
+                                        checked = s.showKanban,
+                                        dismissOnInvoke = false,
+                                        onInvoke = { repository.setShowKanban(!s.showKanban) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "module_routines",
+                                        title = "Routines module",
+                                        subtitle = "Show Routines tab and scheduled jobs",
+                                        keywords = "routines cron schedule rutinas programadas",
+                                        isToggle = true,
+                                        checked = s.showRoutines,
+                                        dismissOnInvoke = false,
+                                        onInvoke = { repository.setShowRoutines(!s.showRoutines) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "module_agent_tags",
+                                        title = "Agent technical tags",
+                                        subtitle = "Show @id, model and skill count in profiles",
+                                        keywords = "agent technical tags model skills etiquetas modelo",
+                                        isToggle = true,
+                                        checked = s.showAgentTechnicalTags,
+                                        dismissOnInvoke = false,
+                                        onInvoke = { repository.setShowAgentTechnicalTags(!s.showAgentTechnicalTags) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "phone_capabilities",
+                                        title = "Phone capabilities",
+                                        subtitle = "${s.enabledCapabilities.size} of 4 active · Alarms, timers, reminders, calendar",
+                                        keywords = "phone capabilities alarms timers reminders calendar alarmas temporizador calendario",
+                                        onInvoke = { pushRoute(ScreenRoute.Settings(SettingsSection.CAPABILITIES)) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "connection",
+                                        title = "Server connection",
+                                        subtitle = s.serverUrl.ifBlank { "Pair a Hermes server" },
+                                        keywords = "server connection connect qr host disconnect servidor conectar",
+                                        onInvoke = { pushRoute(ScreenRoute.Connect) },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "updates",
+                                        title = if (state.availableUpdate != null) "Install update ${state.availableUpdate!!.versionTag}" else "Check for updates",
+                                        subtitle = "Doomie v${dev.hermes.android.BuildConfig.VERSION_NAME}",
+                                        keywords = "update version changelog upgrade actualizar",
+                                        onInvoke = {
+                                            if (state.availableUpdate != null) {
+                                                showUpdateSheet = true
+                                            } else {
+                                                repository.checkForUpdates(force = true)
+                                                pushRoute(ScreenRoute.Settings())
+                                            }
+                                        },
+                                    ),
+                                    UniversalSearchAction(
+                                        id = "open_settings",
+                                        title = "Open Settings",
+                                        subtitle = "Connection, appearance, voice, workspace",
+                                        keywords = "settings preferences configuracion ajustes",
+                                        onInvoke = { pushRoute(ScreenRoute.Settings()) },
+                                    ),
+                                )
+                            }
+                        }
                         HomeScreen(
                             items = homeItems,
                             agents = state.agents,
@@ -407,6 +566,8 @@ fun HermesApp(
                             showGroups = state.settings.showGroups,
                             showProjects = state.settings.showProjects,
                             showRoutines = state.settings.showRoutines,
+                            universalSearchEnabled = state.settings.universalSearchEnabled,
+                            universalSearchActions = universalSearchActions,
                             initialFilter = activeHomeFilter,
                             onFilterChanged = { activeHomeFilter = it },
                             listStates = homeListStates,
@@ -437,7 +598,7 @@ fun HermesApp(
                             onCreateGroup = repository::createGroup,
                             onCreateProject = repository::createProject,
                             onCreateAgent = repository::createAgentProfile,
-                            onOpenSettings = { pushRoute(ScreenRoute.Settings) },
+                            onOpenSettings = { pushRoute(ScreenRoute.Settings()) },
                             onOpenUpdateSheet = { showUpdateSheet = true },
                         )
                     }
@@ -496,7 +657,7 @@ fun HermesApp(
                                 onUpdateProject = { name, desc ->
                                     repository.updateProject(project.id, name, desc)
                                 },
-                                onOpenSettings = { pushRoute(ScreenRoute.Settings) },
+                                onOpenSettings = { pushRoute(ScreenRoute.Settings()) },
                             )
                         }
                     }
@@ -682,7 +843,7 @@ fun HermesApp(
                         }
                     }
 
-                    ScreenRoute.Settings -> {
+                    is ScreenRoute.Settings -> {
                         SettingsConnectScreen(
                             settings = state.settings,
                             connectionState = state.connectionState,
@@ -690,6 +851,7 @@ fun HermesApp(
                             updateStatusMessage = state.updateStatusMessage,
                             agents = state.agents,
                             defaultAgentId = state.defaultTalkAgent.id,
+                            initialSection = route.initialSection,
                             onBack = ::popRoute,
                             onOpenConnect = { pushRoute(ScreenRoute.Connect) },
                             onOpenQrScanner = { pushRoute(ScreenRoute.QrScanner) },
@@ -720,6 +882,7 @@ fun HermesApp(
                             onSetShowKanban = repository::setShowKanban,
                             onSetShowRoutines = repository::setShowRoutines,
                             onSetShowAgentTechnicalTags = repository::setShowAgentTechnicalTags,
+                            onSetUniversalSearchEnabled = repository::setUniversalSearchEnabled,
                             onCheckUpdates = { repository.checkForUpdates(force = true) },
                             onOpenUpdateSheet = { showUpdateSheet = true },
                         )

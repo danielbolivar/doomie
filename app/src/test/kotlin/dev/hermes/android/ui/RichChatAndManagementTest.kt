@@ -196,13 +196,11 @@ class RichChatAndManagementTest {
 
         composeRule.onNodeWithText("Demo Mode", substring = true, ignoreCase = true).assertDoesNotExist()
         composeRule.onNodeWithText("Doomie v", substring = true).assertExists()
-        composeRule.onNodeWithTag("theme_mode_system").assertExists()
-        composeRule.onNodeWithTag("theme_mode_dark").assertExists()
-        composeRule.onNodeWithTag("theme_mode_light").assertExists()
-        composeRule.onAllNodesWithText("Private notifications").onFirst().assertExists()
-        composeRule.onNodeWithTag("settings_private_notifications_switch").assertExists()
-        composeRule.onNodeWithText("Phone capabilities").assertExists()
-        composeRule.onNodeWithTag("settings_phone_capabilities_toggle").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_row_appearance").assertExists()
+        composeRule.onNodeWithTag("settings_row_notifications").assertExists()
+        composeRule.onNodeWithTag("settings_row_voice").assertExists()
+        composeRule.onNodeWithTag("settings_row_workspace").assertExists()
+        composeRule.onNodeWithTag("settings_row_capabilities").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("cap_alarms_switch").performScrollTo().assertExists()
         composeRule.onNodeWithTag("cap_timers_switch").performScrollTo().assertExists()
@@ -433,6 +431,9 @@ class RichChatAndManagementTest {
                 )
             }
         }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_row_voice").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("stt_mode_server").performScrollTo().assertExists()
