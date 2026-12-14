@@ -1319,15 +1319,19 @@ private fun AppearanceSubpageContent(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            MidnightMintBuddy(
-                                mood = BuddyMood.IDLE,
-                                size = 40.dp,
-                                accentColor = Color(option.bodyHex),
-                                visorColor = Color(option.visorHex),
-                                shape = BuddyShape.CLASSIC,
-                                animationSeed = "icon-${option.name}",
-                                showDisc = false,
-                            )
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                dev.hermes.android.ui.components.LocalGlobalBuddyVisorColor provides null,
+                            ) {
+                                MidnightMintBuddy(
+                                    mood = BuddyMood.IDLE,
+                                    size = 40.dp,
+                                    accentColor = Color(option.bodyHex),
+                                    visorColor = Color(option.visorHex),
+                                    shape = BuddyShape.CLASSIC,
+                                    animationSeed = "icon-${option.name}",
+                                    showDisc = false,
+                                )
+                            }
                         }
                         Text(
                             text = optionLabel,

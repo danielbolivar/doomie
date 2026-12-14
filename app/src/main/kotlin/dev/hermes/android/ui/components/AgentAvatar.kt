@@ -46,12 +46,12 @@ val AgentAccentSwatches: List<Long> = listOf(
 )
 
 val BuddyVisorSwatches: List<Long> = listOf(
-    0xFF09090B, // Obsidian (Default canonical dark visor)
+    0xFFF4EFE6, // Cream (Default warm visor)
     0xFFFFFFFF, // Paper
+    0xFF09090B, // Obsidian
     0xFF1E293B, // Slate
     0xFF172554, // Midnight
     0xFF271C19, // Espresso
-    0xFFF4EFE6, // Cream
 )
 
 private val avatarBitmapCache = LruCache<String, ImageBitmap>(48)

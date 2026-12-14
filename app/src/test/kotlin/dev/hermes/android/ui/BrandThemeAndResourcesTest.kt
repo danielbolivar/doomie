@@ -204,8 +204,8 @@ class BrandThemeAndResourcesTest {
             0xFF09090B.toInt() in foundColors,
         )
         assertTrue(
-            "Expected #F7F7F5 paper visor in B1 ic_launcher_foreground",
-            0xFFF7F7F5.toInt() in foundColors,
+            "Expected #F4EFE6 cream visor in B1 ic_launcher_foreground",
+            0xFFF4EFE6.toInt() in foundColors,
         )
         assertTrue(
             "Expected zero gradient/blur/shadow tags in ic_launcher_foreground",
@@ -225,7 +225,7 @@ class BrandThemeAndResourcesTest {
         candidateFiles.forEach { file ->
             val content = file.readText()
             assertTrue("Expected #09090B in ${file.path}", content.contains("#09090B", ignoreCase = true))
-            assertTrue("Expected #F7F7F5 in ${file.path}", content.contains("#F7F7F5", ignoreCase = true))
+            assertTrue("Expected #F4EFE6 in ${file.path}", content.contains("#F4EFE6", ignoreCase = true))
             assertFalse("Unexpected gradient in ${file.path}", content.contains("gradient", ignoreCase = true))
             assertFalse("Unexpected blur in ${file.path}", content.contains("blur", ignoreCase = true))
             assertFalse("Unexpected shadow in ${file.path}", content.contains("shadow", ignoreCase = true))

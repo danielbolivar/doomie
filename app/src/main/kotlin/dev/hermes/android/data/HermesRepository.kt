@@ -3330,8 +3330,11 @@ class HermesRepository(
 
         _state.update { st ->
             val cur = st.sessions[sessionKey] ?: return@update st
+            // Only mark specific @mentioned members optimistically; for unmentioned / @all messages,
+            // wait for the server's real member_activity so we don't falsely claim every member is
+            // writing at once before the orchestrator schedules them one by one.
             val targeted = if (hasEveryone || (extractedHandles.isEmpty() && explicitLower.isEmpty())) {
-                cur.groupMembers.map { it.agentId.lowercase() }.toSet()
+                emptySet()
             } else {
                 cur.groupMembers
                     .filter { m ->
@@ -3344,13 +3347,16 @@ class HermesRepository(
                     }
                     .map { it.agentId.lowercase() }
                     .toSet()
-                    .ifEmpty { cur.groupMembers.map { it.agentId.lowercase() }.toSet() }
             }
-            val nextMembers = cur.groupMembers.map { m ->
-                if (m.agentId.lowercase() in targeted && m.mood == BuddyMood.IDLE) {
-                    m.copy(mood = BuddyMood.THINKING)
-                } else {
-                    m
+            val nextMembers = if (targeted.isEmpty()) {
+                cur.groupMembers
+            } else {
+                cur.groupMembers.map { m ->
+                    if (m.agentId.lowercase() in targeted && m.mood == BuddyMood.IDLE) {
+                        m.copy(mood = BuddyMood.THINKING)
+                    } else {
+                        m
+                    }
                 }
             }
             st.copy(

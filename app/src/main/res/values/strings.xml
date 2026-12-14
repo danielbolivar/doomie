@@ -741,6 +741,13 @@
     <string name="chat_members_writing_two">%1$s &amp; %2$s are writing…</string>
     <string name="chat_members_writing_three">%1$s, %2$s &amp; %3$s are writing…</string>
     <string name="chat_members_writing_many">%1$s, %2$s &amp; %3$d others are writing…</string>
+    <string name="chat_member_using_tool_suffix">is using %1$s</string>
+    <string name="chat_member_working_suffix">is working</string>
+    <string name="chat_member_writing_suffix">is writing</string>
+    <string name="chat_member_thinking_suffix">is thinking</string>
+    <string name="chat_members_pair_names">%1$s &amp; %2$s</string>
+    <string name="chat_members_writing_suffix">are writing</string>
+    <string name="chat_members_writing_count">%1$d agents writing</string>
     <string name="chat_date_today">Today</string>
     <string name="chat_date_yesterday">Yesterday</string>
     <string name="media_page_indicator">%1$d / %2$d</string>

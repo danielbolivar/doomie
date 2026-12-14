@@ -204,7 +204,7 @@ data class SensitivePromptRequest(
     val fieldLabel: String = "Secret",
 )
 
-const val DEFAULT_BUDDY_VISOR_HEX: Long = 0xFF09090BL
+const val DEFAULT_BUDDY_VISOR_HEX: Long = 0xFFF4EFE6L
 
 @Serializable
 data class AgentProfile(

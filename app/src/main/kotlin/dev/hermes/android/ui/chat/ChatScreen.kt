@@ -2318,7 +2318,10 @@ fun ChatScreen(
                                         Popup(
                                             popupPositionProvider = sendPopupPos,
                                             onDismissRequest = { showSendOptionsMenu = false },
-                                            properties = PopupProperties(focusable = true),
+                                            properties = PopupProperties(
+                                                focusable = false,
+                                                dismissOnClickOutside = true,
+                                            ),
                                         ) {
                                             Column(
                                                 modifier = Modifier
@@ -8382,37 +8385,32 @@ private fun GroupLiveChorusIndicator(
         ).value
     }
 
-    val label = remember(activeMembers, fallbackToolLabel, context) {
+    val (namesPrefix, actionSuffix) = remember(activeMembers, fallbackToolLabel, context) {
         when (activeMembers.size) {
-            0 -> fallbackToolLabel?.let { context.getString(R.string.chat_status_using_tool, it) }
-                ?: context.getString(R.string.chat_status_thinking)
+            0 -> "" to (
+                fallbackToolLabel?.let { context.getString(R.string.chat_status_using_tool, it) }
+                    ?: context.getString(R.string.chat_status_thinking).trimEnd('…', '.')
+                )
             1 -> {
                 val m = activeMembers[0]
-                when (m.mood) {
+                val action = when (m.mood) {
                     BuddyMood.USING_TOOL -> fallbackToolLabel?.let {
-                        context.getString(R.string.chat_member_using_tool, m.displayName, it)
-                    } ?: context.getString(R.string.chat_member_working, m.displayName)
-                    BuddyMood.SPEAKING -> context.getString(R.string.chat_member_writing, m.displayName)
-                    else -> context.getString(R.string.chat_member_thinking, m.displayName)
+                        context.getString(R.string.chat_member_using_tool_suffix, it)
+                    } ?: context.getString(R.string.chat_member_working_suffix)
+                    BuddyMood.SPEAKING -> context.getString(R.string.chat_member_writing_suffix)
+                    else -> context.getString(R.string.chat_member_thinking_suffix)
                 }
+                m.displayName to action
             }
-            2 -> context.getString(
-                R.string.chat_members_writing_two,
-                activeMembers[0].displayName,
-                activeMembers[1].displayName,
-            )
-            3 -> context.getString(
-                R.string.chat_members_writing_three,
-                activeMembers[0].displayName,
-                activeMembers[1].displayName,
-                activeMembers[2].displayName,
-            )
-            else -> context.getString(
-                R.string.chat_members_writing_many,
-                activeMembers[0].displayName,
-                activeMembers[1].displayName,
-                activeMembers.size - 2,
-            )
+            2 -> {
+                val pairNames = context.getString(
+                    R.string.chat_members_pair_names,
+                    activeMembers[0].displayName,
+                    activeMembers[1].displayName,
+                )
+                pairNames to context.getString(R.string.chat_members_writing_suffix)
+            }
+            else -> "" to context.getString(R.string.chat_members_writing_count, activeMembers.size)
         }
     }
 
@@ -8465,7 +8463,6 @@ private fun GroupLiveChorusIndicator(
                             mood = member.mood,
                             size = avatarSize,
                             accentColor = Color(agent?.accentHex ?: member.accentHex),
-                            visorColor = Color(agent?.visorHex ?: member.visorHex),
                             avatarDataUrl = agent?.avatarDataUrl,
                             buddyShape = agent?.buddyShape ?: member.buddyShape,
                             animationSeed = member.agentId,
@@ -8482,16 +8479,26 @@ private fun GroupLiveChorusIndicator(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                if (namesPrefix.isNotBlank()) {
+                    Text(
+                        text = namesPrefix,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
                 Text(
-                    text = label,
+                    text = actionSuffix,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                     color = colors.inkSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    softWrap = false,
                 )
+                Spacer(modifier = Modifier.width(2.dp))
                 // Rhythmic 3-dot Tinta wave in Electric Sky Blue
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(3.5.dp),
