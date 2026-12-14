@@ -131,6 +131,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -358,7 +359,7 @@ fun SettingsConnectScreen(
                 R.string.settings_sync_live
             },
         )
-        "$scopeText · $syncText"
+        "$scopeText ·\u00A0$syncText"
     }
     val sttSummary = if (settings.sttEngineMode == SttEngineMode.ON_DEVICE_PARAKEET) {
         when (parakeetModelState) {
@@ -2503,30 +2504,20 @@ private fun tintaSwitchColors() = SwitchDefaults.colors(
 )
 
 /**
- * Borderless I1 vector badge of the active Doomie app icon on a soft surfaceElevated cushion
- * so Paper pops in Light mode and Obsidian pops in Dark mode without any visible border.
+ * Flat monochrome Doomie mascot directly on a soft surfaceElevated tile (`#202026` Dark /
+ * `#E6E6EC` Light) — zero nested inner box or black-on-gray border, matching all Settings row icons.
  */
 @Composable
 fun DoomieB1Badge(
     size: Dp = 34.dp,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val colors = Tinta.colors
-    val activeIcon = remember(context) { DoomieAppIconManager.currentIcon(context) }
-    // In Dark Tinta, adapt the light Paper icon to a refined dark-surface ink colorway so it never glares as a pure-white hotspot
-    val effectiveIcon = if (colors.isDark && activeIcon == DoomieAppIcon.PAPER) {
-        DoomieAppIcon.OBSIDIAN
-    } else {
-        activeIcon
-    }
-    val bg = Color(effectiveIcon.bgHex)
-    val bodyColor = Color(effectiveIcon.bodyHex)
-    val visorColor = Color(effectiveIcon.visorHex)
-    val eyeColor = Color(effectiveIcon.eyeHex)
-    val accentEar = bodyColor.copy(alpha = 0.72f)
-    val innerSize = (size - 6.dp).coerceAtLeast(24.dp)
-    val badgeShape = RoundedCornerShape(innerSize * 0.27f)
+    val bodyColor = colors.ink
+    val visorColor = colors.surfaceElevated
+    val eyeColor = colors.ink
+    val accentEar = colors.ink.copy(alpha = 0.72f)
+    val innerSize = (size - 8.dp).coerceAtLeast(22.dp)
     Box(
         modifier = modifier
             .size(size)
@@ -2535,71 +2526,71 @@ fun DoomieB1Badge(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(
-            modifier = Modifier
-                .size(innerSize)
-                .clip(badgeShape),
+            modifier = Modifier.size(innerSize),
         ) {
             val w = this.size.width
             val h = this.size.height
-            val s = minOf(w, h) / 108f
+            val s = minOf(w, h) / 76f
+            val ox = (w - 76f * s) / 2f
+            val oy = (h - 76f * s) / 2f
 
-            drawRect(color = bg, topLeft = Offset.Zero, size = this.size)
+            translate(left = ox - 16f * s, top = oy - 16f * s) {
+                rotate(degrees = -10f, pivot = Offset(31f * s, 58.5f * s)) {
+                    drawOval(color = accentEar, topLeft = Offset(26.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+                }
+                rotate(degrees = 10f, pivot = Offset(77f * s, 58.5f * s)) {
+                    drawOval(color = accentEar, topLeft = Offset(72.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+                }
 
-            rotate(degrees = -10f, pivot = Offset(31f * s, 58.5f * s)) {
-                drawOval(color = accentEar, topLeft = Offset(26.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+                drawLine(
+                    color = accentEar,
+                    start = Offset(54f * s, 40.5f * s),
+                    end = Offset(54f * s, 31.5f * s),
+                    strokeWidth = 3.1f * s,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(color = bodyColor, radius = 3.8f * s, center = Offset(54f * s, 28.5f * s))
+
+                val body = Path().apply {
+                    moveTo(54f * s, 39f * s)
+                    cubicTo(68.8f * s, 39f * s, 76f * s, 46.6f * s, 76f * s, 60f * s)
+                    cubicTo(76f * s, 72.8f * s, 67.4f * s, 81.4f * s, 54f * s, 81.4f * s)
+                    cubicTo(40.6f * s, 81.4f * s, 32f * s, 72.8f * s, 32f * s, 60f * s)
+                    cubicTo(32f * s, 46.6f * s, 39.2f * s, 39f * s, 54f * s, 39f * s)
+                    close()
+                }
+                drawPath(body, color = bodyColor)
+
+                drawRoundRect(
+                    color = visorColor,
+                    topLeft = Offset(36.2f * s, 49.4f * s),
+                    size = Size(35.6f * s, 21.6f * s),
+                    cornerRadius = CornerRadius(10.8f * s, 10.8f * s),
+                )
+
+                drawRoundRect(
+                    color = eyeColor,
+                    topLeft = Offset(44.2f * s, 55f * s),
+                    size = Size(5.0f * s, 8.0f * s),
+                    cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
+                )
+                drawRoundRect(
+                    color = eyeColor,
+                    topLeft = Offset(58.8f * s, 55f * s),
+                    size = Size(5.0f * s, 8.0f * s),
+                    cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
+                )
+
+                val smile = Path().apply {
+                    moveTo(50.6f * s, 65.4f * s)
+                    quadraticTo(54f * s, 68.4f * s, 57.4f * s, 65.4f * s)
+                }
+                drawPath(
+                    path = smile,
+                    color = eyeColor,
+                    style = Stroke(width = 2.1f * s, cap = StrokeCap.Round),
+                )
             }
-            rotate(degrees = 10f, pivot = Offset(77f * s, 58.5f * s)) {
-                drawOval(color = accentEar, topLeft = Offset(72.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
-            }
-
-            drawLine(
-                color = accentEar,
-                start = Offset(54f * s, 40.5f * s),
-                end = Offset(54f * s, 31.5f * s),
-                strokeWidth = 3.1f * s,
-                cap = StrokeCap.Round,
-            )
-            drawCircle(color = bodyColor, radius = 3.8f * s, center = Offset(54f * s, 28.5f * s))
-
-            val body = Path().apply {
-                moveTo(54f * s, 39f * s)
-                cubicTo(68.8f * s, 39f * s, 76f * s, 46.6f * s, 76f * s, 60f * s)
-                cubicTo(76f * s, 72.8f * s, 67.4f * s, 81.4f * s, 54f * s, 81.4f * s)
-                cubicTo(40.6f * s, 81.4f * s, 32f * s, 72.8f * s, 32f * s, 60f * s)
-                cubicTo(32f * s, 46.6f * s, 39.2f * s, 39f * s, 54f * s, 39f * s)
-                close()
-            }
-            drawPath(body, color = bodyColor)
-
-            drawRoundRect(
-                color = visorColor,
-                topLeft = Offset(36.2f * s, 49.4f * s),
-                size = Size(35.6f * s, 21.6f * s),
-                cornerRadius = CornerRadius(10.8f * s, 10.8f * s),
-            )
-
-            drawRoundRect(
-                color = eyeColor,
-                topLeft = Offset(44.2f * s, 55f * s),
-                size = Size(5.0f * s, 8.0f * s),
-                cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
-            )
-            drawRoundRect(
-                color = eyeColor,
-                topLeft = Offset(58.8f * s, 55f * s),
-                size = Size(5.0f * s, 8.0f * s),
-                cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
-            )
-
-            val smile = Path().apply {
-                moveTo(50.6f * s, 65.4f * s)
-                quadraticTo(54f * s, 68.4f * s, 57.4f * s, 65.4f * s)
-            }
-            drawPath(
-                path = smile,
-                color = eyeColor,
-                style = Stroke(width = 2.1f * s, cap = StrokeCap.Round),
-            )
         }
     }
 }

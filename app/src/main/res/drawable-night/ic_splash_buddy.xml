@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Minimalist Monochrome Doomie Buddy Splash Emblem (Dark Theme: #FAFAFA on #09090B) -->
+    <group
+        android:scaleX="0.56"
+        android:scaleY="0.56"
+        android:translateX="20.4"
+        android:translateY="21.2">
+
+        <!-- Side oval ears -->
+        <path
+            android:fillColor="#B8FAFAFA"
+            android:pathData="M25,54.5 A7.5,11.5 0 1,0 25,77.5 A7.5,11.5 0 1,0 25,54.5 Z" />
+        <path
+            android:fillColor="#B8FAFAFA"
+            android:pathData="M95,54.5 A7.5,11.5 0 1,0 95,77.5 A7.5,11.5 0 1,0 95,54.5 Z" />
+
+        <!-- Top antenna stem & tip -->
+        <path
+            android:pathData="M60,33 L60,20"
+            android:strokeColor="#B8FAFAFA"
+            android:strokeLineCap="round"
+            android:strokeWidth="3.2" />
+        <path
+            android:fillColor="#FAFAFA"
+            android:pathData="M60,11.3 A5.2,5.2 0 1,0 60,21.7 A5.2,5.2 0 1,0 60,11.3 Z" />
+
+        <!-- Matte paper-white body -->
+        <path
+            android:fillColor="#FAFAFA"
+            android:pathData="M60,31 C85,31 97,44 97,67 C97,89 82,103 60,103 C38,103 23,89 23,67 C23,44 35,31 60,31 Z" />
+
+        <!-- Ink black visor cutout matching Dark Tinta splash background -->
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M49.5,50 L70.5,50 A17.5,17.5 0 0,1 70.5,85 L49.5,85 A17.5,17.5 0 0,1 49.5,50 Z" />
+
+        <!-- Pill eyes & smile -->
+        <path
+            android:fillColor="#FAFAFA"
+            android:pathData="M48,59 A4,4 0 0,1 52,63 L52,67 A4,4 0 0,1 44,67 L44,63 A4,4 0 0,1 48,59 Z" />
+        <path
+            android:fillColor="#FAFAFA"
+            android:pathData="M72,59 A4,4 0 0,1 76,63 L76,67 A4,4 0 0,1 68,67 L68,63 A4,4 0 0,1 72,59 Z" />
+        <path
+            android:pathData="M55.5,77 Q60,80.2 64.5,77"
+            android:strokeColor="#FAFAFA"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.3" />
+    </group>
+</vector>

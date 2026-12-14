@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Doomie Preview Monochrome Gear Buddy Splash Emblem (Light Theme: #09090B on #FFFFFF) -->
+    <group
+        android:scaleX="0.56"
+        android:scaleY="0.56"
+        android:translateX="20.4"
+        android:translateY="21.2">
+
+        <path
+            android:fillColor="#B809090B"
+            android:pathData="M25,54.5 A7.5,11.5 0 1,0 25,77.5 A7.5,11.5 0 1,0 25,54.5 Z" />
+        <path
+            android:fillColor="#B809090B"
+            android:pathData="M95,54.5 A7.5,11.5 0 1,0 95,77.5 A7.5,11.5 0 1,0 95,54.5 Z" />
+        <path
+            android:pathData="M60,33 L60,20"
+            android:strokeColor="#B809090B"
+            android:strokeLineCap="round"
+            android:strokeWidth="3.2" />
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M60,11.3 A5.2,5.2 0 1,0 60,21.7 A5.2,5.2 0 1,0 60,11.3 Z" />
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M60,31 C85,31 97,44 97,67 C97,89 82,103 60,103 C38,103 23,89 23,67 C23,44 35,31 60,31 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M49.5,50 L70.5,50 A17.5,17.5 0 0,1 70.5,85 L49.5,85 A17.5,17.5 0 0,1 49.5,50 Z" />
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M48,59 A4,4 0 0,1 52,63 L52,67 A4,4 0 0,1 44,67 L44,63 A4,4 0 0,1 48,59 Z" />
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M72,59 A4,4 0 0,1 76,63 L76,67 A4,4 0 0,1 68,67 L68,63 A4,4 0 0,1 72,59 Z" />
+        <path
+            android:pathData="M55.5,77 Q60,80.2 64.5,77"
+            android:strokeColor="#09090B"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.3" />
+    </group>
+
+    <!-- Monochrome Preview Gear Badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M70.5,60.3 A10.2,10.2 0 1,0 70.5,80.7 A10.2,10.2 0 1,0 70.5,60.3 Z" />
+    <path
+        android:fillColor="#09090B"
+        android:pathData="M70.5,62.1 A8.4,8.4 0 1,0 70.5,78.9 A8.4,8.4 0 1,0 70.5,62.1 Z" />
+    <group
+        android:translateX="70.5"
+        android:translateY="70.5">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M-0.5,-5.5 L0.5,-5.5 A1.0,1.0 0 0,1 1.5,-4.5 L1.5,4.5 A1.0,1.0 0 0,1 0.5,5.5 L-0.5,5.5 A1.0,1.0 0 0,1 -1.5,4.5 L-1.5,-4.5 A1.0,1.0 0 0,1 -0.5,-5.5 Z" />
+        <group android:rotation="60">
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M-0.5,-5.5 L0.5,-5.5 A1.0,1.0 0 0,1 1.5,-4.5 L1.5,4.5 A1.0,1.0 0 0,1 0.5,5.5 L-0.5,5.5 A1.0,1.0 0 0,1 -1.5,4.5 L-1.5,-4.5 A1.0,1.0 0 0,1 -0.5,-5.5 Z" />
+        </group>
+        <group android:rotation="120">
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M-0.5,-5.5 L0.5,-5.5 A1.0,1.0 0 0,1 1.5,-4.5 L1.5,4.5 A1.0,1.0 0 0,1 0.5,5.5 L-0.5,5.5 A1.0,1.0 0 0,1 -1.5,4.5 L-1.5,-4.5 A1.0,1.0 0 0,1 -0.5,-5.5 Z" />
+        </group>
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M0,-3.9 A3.9,3.9 0 1,0 0,3.9 A3.9,3.9 0 1,0 0,-3.9 Z" />
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M0,-2.1 L1.82,-1.05 L1.82,1.05 L0,2.1 L-1.82,1.05 L-1.82,-1.05 Z" />
+    </group>
+</vector>

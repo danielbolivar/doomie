@@ -281,14 +281,19 @@ data class AppUiState(
         val groupItems = groups.map { g ->
             val key = PinnedEntry.keyFor(HomeItemKind.GROUP, g.id)
             val live = sessions[key]
-            val firstAgent = agents.firstOrNull { it.id == g.memberIds.getOrNull(0) }
-            val secondAgent = agents.firstOrNull { it.id == g.memberIds.getOrNull(1) }
-            val firstColor = firstAgent?.accentHex ?: 0xFF60A5FA
-            val secondColor = secondAgent?.accentHex ?: 0xFFA78BFA
-            val firstVisor = firstAgent?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
-            val secondVisor = secondAgent?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
-            val firstShape = firstAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(0) ?: g.id)
-            val secondShape = secondAgent?.buddyShape ?: BuddyShape.defaultFor(g.memberIds.getOrNull(1) ?: "${g.id}:2")
+            val duo = dev.hermes.android.core.model.resolveGroupDuo(
+                groupTitle = g.name,
+                memberIds = g.memberIds,
+                memberStatuses = live?.groupMembers.orEmpty().ifEmpty { g.memberStatuses },
+                allAgents = agents,
+                seedId = g.id,
+            )
+            val firstColor = duo.primaryAccentHex
+            val secondColor = duo.secondaryAccentHex
+            val firstVisor = duo.primaryVisorHex
+            val secondVisor = duo.secondaryVisorHex
+            val firstShape = duo.primaryShape
+            val secondShape = duo.secondaryShape
             val hasApproval = live?.pendingApproval != null ||
                 live?.pendingClarify != null ||
                 live?.pendingSensitivePrompt != null ||

@@ -50,6 +50,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -63,6 +67,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -87,6 +92,77 @@ import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.TintaColors
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+
+private val CALLOUT_PREFIX_REGEX = Regex(
+    pattern = """^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*\n?""",
+    option = RegexOption.IGNORE_CASE,
+)
+
+internal const val INLINE_CODE_BG_TAG = "doomie_inline_code_bg"
+
+@Composable
+private fun InlineCodeAwareText(
+    text: AnnotatedString,
+    style: TextStyle,
+    color: Color,
+    codeBackground: Color,
+    modifier: Modifier = Modifier,
+    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+) {
+    val codeRanges = remember(text) { text.getStringAnnotations(INLINE_CODE_BG_TAG, 0, text.length) }
+    if (codeRanges.isEmpty()) {
+        Text(
+            text = text,
+            inlineContent = inlineContent,
+            style = style,
+            color = color,
+            modifier = modifier,
+        )
+        return
+    }
+    var textLayout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text = text,
+        inlineContent = inlineContent,
+        style = style,
+        color = color,
+        onTextLayout = { textLayout = it },
+        modifier = modifier.drawBehind {
+            val layout = textLayout ?: return@drawBehind
+            val totalLen = layout.layoutInput.text.length
+            if (totalLen == 0) return@drawBehind
+            val padX = 2.5.dp.toPx()
+            val insetY = 1.75.dp.toPx()
+            val corner = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
+            codeRanges.forEach { range ->
+                val safeStart = range.start.coerceIn(0, totalLen - 1)
+                val safeEnd = (range.end - 1).coerceIn(safeStart, totalLen - 1)
+                val firstLine = layout.getLineForOffset(safeStart)
+                val lastLine = layout.getLineForOffset(safeEnd)
+                for (line in firstLine..lastLine) {
+                    val lineStartOffset = maxOf(safeStart, layout.getLineStart(line))
+                    val lineEndOffset = minOf(safeEnd, (layout.getLineEnd(line, visibleEnd = true) - 1).coerceAtLeast(lineStartOffset))
+                    val startBox = layout.getBoundingBox(lineStartOffset)
+                    val endBox = layout.getBoundingBox(lineEndOffset)
+                    val left = (minOf(startBox.left, endBox.left) - padX).coerceAtLeast(0f)
+                    val right = (maxOf(startBox.right, endBox.right) + padX).coerceAtMost(size.width)
+                    val rawTop = layout.getLineTop(line)
+                    val rawBottom = layout.getLineBottom(line)
+                    val top = rawTop + insetY
+                    val bottom = (rawBottom - insetY).coerceAtLeast(top + 2f)
+                    if (right > left + 1f) {
+                        drawRoundRect(
+                            color = codeBackground,
+                            topLeft = Offset(left, top),
+                            size = Size(right - left, bottom - top),
+                            cornerRadius = corner,
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
 
 @Composable
 fun RichMarkdown(
@@ -123,7 +199,7 @@ fun RichMarkdown(
                         2 -> MaterialTheme.typography.titleMedium
                         else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                     }
-                    Text(
+                    InlineCodeAwareText(
                         text = buildInlineAnnotatedString(
                             spans = block.spans,
                             codeBackground = inlineCodeBackground,
@@ -136,11 +212,12 @@ fun RichMarkdown(
                         inlineContent = inlineContent,
                         style = style,
                         color = textColor,
+                        codeBackground = inlineCodeBackground,
                     )
                 }
 
                 is MarkdownBlock.Paragraph -> {
-                    Text(
+                    InlineCodeAwareText(
                         text = buildInlineAnnotatedString(
                             spans = block.spans,
                             codeBackground = inlineCodeBackground,
@@ -153,6 +230,7 @@ fun RichMarkdown(
                         inlineContent = inlineContent,
                         style = MaterialTheme.typography.bodyLarge,
                         color = textColor,
+                        codeBackground = inlineCodeBackground,
                     )
                 }
 
@@ -206,7 +284,7 @@ fun RichMarkdown(
                                         )
                                     }
                                 }
-                                Text(
+                                InlineCodeAwareText(
                                     text = buildInlineAnnotatedString(
                                         spans = displaySpans,
                                         codeBackground = inlineCodeBackground,
@@ -219,6 +297,7 @@ fun RichMarkdown(
                                     inlineContent = inlineContent,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = if (taskChecked) mutedTextColor else textColor,
+                                    codeBackground = inlineCodeBackground,
                                     modifier = Modifier.weight(1f, fill = !compactBlockSpacing),
                                 )
                             }
@@ -252,7 +331,7 @@ fun RichMarkdown(
                                             .size(17.dp),
                                     )
                                 }
-                                Text(
+                                InlineCodeAwareText(
                                     text = buildInlineAnnotatedString(
                                         spans = item.spans,
                                         codeBackground = inlineCodeBackground,
@@ -267,6 +346,7 @@ fun RichMarkdown(
                                         textDecoration = if (item.checked) TextDecoration.LineThrough else null,
                                     ),
                                     color = if (item.checked) mutedTextColor else textColor,
+                                    codeBackground = inlineCodeBackground,
                                     modifier = Modifier.weight(1f, fill = !compactBlockSpacing),
                                 )
                             }
@@ -303,7 +383,7 @@ fun RichMarkdown(
                                         fontWeight = FontWeight.Medium,
                                     )
                                 }
-                                Text(
+                                InlineCodeAwareText(
                                     text = buildInlineAnnotatedString(
                                         spans = itemSpans,
                                         codeBackground = inlineCodeBackground,
@@ -316,6 +396,7 @@ fun RichMarkdown(
                                     inlineContent = inlineContent,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = textColor,
+                                    codeBackground = inlineCodeBackground,
                                     modifier = Modifier.weight(1f, fill = !compactBlockSpacing),
                                 )
                             }
@@ -325,8 +406,9 @@ fun RichMarkdown(
 
                 is MarkdownBlock.Quote -> {
                     val firstSpanText = (block.spans.firstOrNull() as? InlineSpan.Text)?.text.orEmpty()
-                    val calloutMatch = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*\n?""", RegexOption.IGNORE_CASE)
-                        .find(firstSpanText)
+                    val calloutMatch = remember(firstSpanText) {
+                        CALLOUT_PREFIX_REGEX.find(firstSpanText)
+                    }
                     val calloutKind = calloutMatch?.groupValues?.get(1)?.uppercase()
                     val calloutBarColor = when (calloutKind) {
                         "NOTE", "TIP", "IMPORTANT" -> linkColor
@@ -374,7 +456,7 @@ fun RichMarkdown(
                                 )
                             }
                             if (displayQuoteSpans.isNotEmpty()) {
-                                Text(
+                                InlineCodeAwareText(
                                     text = buildInlineAnnotatedString(
                                         spans = displayQuoteSpans,
                                         codeBackground = inlineCodeBackground,
@@ -387,6 +469,7 @@ fun RichMarkdown(
                                     inlineContent = inlineContent,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = secondaryTextColor,
+                                    codeBackground = inlineCodeBackground,
                                 )
                             }
                         }
@@ -752,7 +835,7 @@ private fun TableCell(
     mutedColor: Color = Tinta.colors.inkMuted,
     linkColor: Color = Tinta.colors.accent,
 ) {
-    Text(
+    InlineCodeAwareText(
         text = buildInlineAnnotatedString(
             spans = spans,
             codeBackground = codeBackground,
@@ -762,6 +845,7 @@ private fun TableCell(
         ),
         style = style,
         color = color,
+        codeBackground = codeBackground,
         modifier = Modifier
             .width(columnWidth)
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1339,7 +1423,7 @@ fun buildInlineAnnotatedString(
         }
 
         val base = buildAnnotatedString {
-            spans.forEach { span ->
+            spans.forEachIndexed { spanIndex, span ->
                 when (span) {
                     is InlineSpan.Text -> appendSegmentWithMentionsAndAttachments(span.text)
                     is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
@@ -1373,17 +1457,38 @@ fun buildInlineAnnotatedString(
                                 onMentionAgentClick = onMentionAgentClick,
                             )
                         } else {
+                            val nextFirstChar = when (val nextSpan = spans.getOrNull(spanIndex + 1)) {
+                                is InlineSpan.Text -> nextSpan.text.firstOrNull()
+                                is InlineSpan.Bold -> nextSpan.text.firstOrNull()
+                                is InlineSpan.Italic -> nextSpan.text.firstOrNull()
+                                is InlineSpan.Strikethrough -> nextSpan.text.firstOrNull()
+                                is InlineSpan.Link -> nextSpan.label.firstOrNull()
+                                else -> null
+                            }
+                            val followedByPunctuation = nextFirstChar != null && nextFirstChar in ":.,;!?)]}"
+                            val prevLastChar = when (val prevSpan = spans.getOrNull(spanIndex - 1)) {
+                                is InlineSpan.Text -> prevSpan.text.lastOrNull()
+                                is InlineSpan.Bold -> prevSpan.text.lastOrNull()
+                                is InlineSpan.Italic -> prevSpan.text.lastOrNull()
+                                is InlineSpan.Strikethrough -> prevSpan.text.lastOrNull()
+                                is InlineSpan.Link -> prevSpan.label.lastOrNull()
+                                else -> null
+                            }
+                            val precededByOpenDelim = prevLastChar != null && prevLastChar in "([{"
+                            pushStringAnnotation(tag = INLINE_CODE_BG_TAG, annotation = "1")
                             withStyle(
                                 SpanStyle(
                                     fontFamily = HermesMonoFamily,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = if (span.bold) FontWeight.SemiBold else null,
-                                    background = codeBackground,
                                     color = codeColor,
                                 ),
                             ) {
-                                append(" ${span.text} ")
+                                if (!precededByOpenDelim) append("\u200A")
+                                append(span.text)
+                                if (!followedByPunctuation) append("\u200A")
                             }
+                            pop()
                         }
                     }
                     is InlineSpan.Link -> {

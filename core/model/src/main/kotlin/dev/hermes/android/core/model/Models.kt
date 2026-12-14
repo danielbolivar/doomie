@@ -777,3 +777,99 @@ fun sortHomeItems(
         )
         .toList()
 }
+
+data class ResolvedGroupDuo(
+    val primaryAccentHex: Long,
+    val secondaryAccentHex: Long,
+    val primaryVisorHex: Long,
+    val secondaryVisorHex: Long,
+    val primaryShape: BuddyShape,
+    val secondaryShape: BuddyShape,
+    val primaryMood: BuddyMood,
+    val secondaryMood: BuddyMood,
+)
+
+/**
+ * Resolves the two featured Buddies for a Group's [GroupDuoBuddy] avatar consistently across
+ * Home, Chat header, Empty Chat, and Group Manage screens.
+ *
+ * - Matches each member against [allAgents] case-insensitively by `id` or `displayName` so real
+ *   silhouettes (e.g. `BuddyShape.CAT` for Winpos) are never lost.
+ * - If a member's name or id matches [groupTitle], prioritizes that namesake Buddy as `primary`
+ *   so the group's signature silhouette is always prominently displayed.
+ */
+fun resolveGroupDuo(
+    groupTitle: String,
+    memberIds: List<String>,
+    memberStatuses: List<GroupMemberStatus>,
+    allAgents: List<AgentProfile>,
+    fallbackMood: BuddyMood = BuddyMood.IDLE,
+    seedId: String = "",
+): ResolvedGroupDuo {
+    val agentsById = allAgents.associateBy { it.id.lowercase() }
+    val agentsByName = allAgents.associateBy { it.displayName.trim().lowercase() }
+
+    data class MemberEntry(
+        val id: String,
+        val status: GroupMemberStatus?,
+        val agent: AgentProfile?,
+    )
+
+    val combinedIds = buildList<String> {
+        memberStatuses.forEach { st ->
+            if (st.agentId.isNotBlank() && none { it.equals(st.agentId, ignoreCase = true) }) {
+                add(st.agentId)
+            }
+        }
+        memberIds.forEach { id ->
+            if (id.isNotBlank() && none { it.equals(id, ignoreCase = true) }) {
+                add(id)
+            }
+        }
+    }
+    val statusById = memberStatuses.associateBy { it.agentId.lowercase() }
+    val entries = combinedIds.map { rawId ->
+        val key = rawId.lowercase()
+        val st = statusById[key]
+        val agent = agentsById[key]
+            ?: st?.displayName?.trim()?.lowercase()?.let { agentsByName[it] }
+            ?: agentsByName[key]
+        MemberEntry(id = rawId, status = st, agent = agent)
+    }
+
+    val normalizedTitle = groupTitle.trim().lowercase()
+    val namesakeIdx = if (normalizedTitle.isNotEmpty()) {
+        entries.indexOfFirst { entry ->
+            entry.id.lowercase() == normalizedTitle ||
+                entry.agent?.displayName?.trim()?.lowercase() == normalizedTitle ||
+                entry.status?.displayName?.trim()?.lowercase() == normalizedTitle
+        }
+    } else {
+        -1
+    }
+    val ordered = if (namesakeIdx > 0) {
+        buildList {
+            add(entries[namesakeIdx])
+            entries.forEachIndexed { idx, entry -> if (idx != namesakeIdx) add(entry) }
+        }
+    } else {
+        entries
+    }
+
+    val first = ordered.getOrNull(0)
+    val second = ordered.getOrNull(1)
+    return ResolvedGroupDuo(
+        primaryAccentHex = first?.agent?.accentHex ?: first?.status?.accentHex ?: 0xFF60A5FA,
+        secondaryAccentHex = second?.agent?.accentHex ?: second?.status?.accentHex ?: 0xFFA78BFA,
+        primaryVisorHex = first?.agent?.visorHex ?: first?.status?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX,
+        secondaryVisorHex = second?.agent?.visorHex ?: second?.status?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX,
+        primaryShape = first?.agent?.buddyShape
+            ?: first?.status?.buddyShape
+            ?: BuddyShape.defaultFor(first?.id ?: seedId.ifBlank { groupTitle }),
+        secondaryShape = second?.agent?.buddyShape
+            ?: second?.status?.buddyShape
+            ?: BuddyShape.defaultFor(second?.id ?: "${seedId.ifBlank { groupTitle }}:2"),
+        primaryMood = first?.status?.mood ?: fallbackMood,
+        secondaryMood = second?.status?.mood ?: BuddyMood.IDLE,
+    )
+}

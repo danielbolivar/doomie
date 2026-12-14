@@ -409,6 +409,7 @@ fun ChangelogScreen(
                         itemsIndexed(
                             items = entries,
                             key = { _, item -> item.tagName },
+                            contentType = { _, _ -> "changelog_entry" },
                         ) { _, entry ->
                             val entryVer = remember(entry.tagName) { SemVer.parse(entry.tagName) }
                             val isInstalled = installedVer != null && entryVer != null && entryVer == installedVer
@@ -416,16 +417,24 @@ fun ChangelogScreen(
                             val dateLabel = remember(entry.publishedAtIso, use24HourClock) {
                                 TimestampFormat.formatDateAndTime(entry.publishedAtIso, use24Hour = use24HourClock)
                             }
-                            val renderedBody = remember(entry.bodyMarkdown) {
-                                protectSlashTokensForWrap(entry.bodyMarkdown)
+                            val renderedBody = remember(entry.bodyMarkdown, entry.tagName) {
+                                protectSlashTokensForWrap(
+                                    stripRedundantChangelogLead(entry.bodyMarkdown, entry.tagName),
+                                )
+                            }
+                            val statusText = when {
+                                isInstalled -> stringResource(R.string.changelog_installed_badge)
+                                isNewer -> stringResource(R.string.changelog_new_badge)
+                                !isPreviewBuild && entry.isPreview -> stringResource(R.string.changelog_preview_pill)
+                                else -> null
                             }
 
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                                    .padding(horizontal = 20.dp, vertical = 22.dp)
                                     .testTag("changelog_entry_${entry.tagName}"),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -436,6 +445,7 @@ fun ChangelogScreen(
                                         val linkInteraction = remember { MutableInteractionSource() }
                                         Row(
                                             modifier = Modifier
+                                                .weight(1f, fill = false)
                                                 .tactilePress(linkInteraction, 0.96f)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable(
@@ -459,6 +469,8 @@ fun ChangelogScreen(
                                                 text = entry.tagName,
                                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                                 color = colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                             Icon(
                                                 imageVector = Icons.Rounded.NorthEast,
@@ -472,56 +484,43 @@ fun ChangelogScreen(
                                             text = entry.tagName,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = colors.ink,
-                                        )
-                                    }
-                                    if (entry.isPreview) {
-                                        Text(
-                                            text = stringResource(R.string.changelog_preview_pill),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 11.sp,
-                                            ),
-                                            color = colors.inkMuted,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.surface)
-                                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                    if (isInstalled) {
-                                        Text(
-                                            text = stringResource(R.string.changelog_installed_badge),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 11.sp,
-                                            ),
-                                            color = colors.accent,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.accent.copy(alpha = 0.14f))
-                                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                    } else if (isNewer) {
-                                        Text(
-                                            text = stringResource(R.string.changelog_new_badge),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 11.sp,
-                                            ),
-                                            color = colors.onPrimary,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.primary)
-                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                     }
                                     Spacer(Modifier.weight(1f))
-                                    if (dateLabel.isNotBlank()) {
-                                        Text(
-                                            text = dateLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.inkDim,
-                                        )
+                                    if (!statusText.isNullOrBlank() || dateLabel.isNotBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (!statusText.isNullOrBlank()) {
+                                                Text(
+                                                    text = statusText,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.Medium,
+                                                    ),
+                                                    color = if (isInstalled || isNewer) colors.accent else colors.inkMuted,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            if (!statusText.isNullOrBlank() && dateLabel.isNotBlank()) {
+                                                Text(
+                                                    text = "·",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.inkDim,
+                                                )
+                                            }
+                                            if (dateLabel.isNotBlank()) {
+                                                Text(
+                                                    text = dateLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.inkDim,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -571,6 +570,35 @@ private val SLASH_COMMAND_WRAP_REGEX = Regex("(?<=\\s|^|\\(|`|\\*)/([A-Za-z0-9_-
  */
 internal fun protectSlashTokensForWrap(markdown: String): String =
     SLASH_COMMAND_WRAP_REGEX.replace(markdown) { m -> "/\u2060${m.groupValues[1]}" }
+
+private val REDUNDANT_WHATS_NEW_HEADING_REGEX = Regex(
+    pattern = """^\s*#{1,3}\s+What'?s\s+new\s+in\s+v?[^\n]+\n+""",
+    option = RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Strips redundant leading release heading/lead lines (e.g. `## What's new in v1.0.0-preview.1`
+ * or `Doomie v1.0.0-preview.1 — ...`) when the entry row header already displays the version tag,
+ * keeping the Changelog scannable and calm without repeating version/Preview 3–4× at the top.
+ */
+internal fun stripRedundantChangelogLead(markdown: String, tagName: String): String {
+    var cleaned = REDUNDANT_WHATS_NEW_HEADING_REGEX.replaceFirst(markdown.trimStart(), "").trimStart()
+    val normalizedTag = tagName.trim().removePrefix("v")
+    if (normalizedTag.isNotEmpty()) {
+        val firstLineEnd = cleaned.indexOf('\n')
+        val firstLine = if (firstLineEnd >= 0) cleaned.substring(0, firstLineEnd) else cleaned
+        val strippedFirst = firstLine.trim()
+        val mentionsTag = strippedFirst.contains(normalizedTag, ignoreCase = true)
+        val looksLikeBanner = !strippedFirst.startsWith("-") &&
+            !strippedFirst.startsWith("*") &&
+            !strippedFirst.startsWith("•") &&
+            strippedFirst.startsWith("Doomie", ignoreCase = true)
+        if (mentionsTag && looksLikeBanner && firstLineEnd >= 0) {
+            cleaned = cleaned.substring(firstLineEnd + 1).trimStart()
+        }
+    }
+    return cleaned.ifBlank { markdown }
+}
 
 /**
  * `C4` Side-by-Side Preview footer:

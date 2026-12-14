@@ -673,7 +673,7 @@ fun ChatScreen(
         } else if (!canShowFloatingDate) {
             showFloatingDatePill = false
         } else if (showFloatingDatePill) {
-            delay(750L)
+            delay(450L)
             showFloatingDatePill = false
         }
     }
@@ -685,9 +685,16 @@ fun ChatScreen(
     }
     var initialPositioned by remember(session.id) { mutableStateOf(savedScrollPosition != null) }
 
-    val isAtBottom by remember {
-        derivedStateOf { !listState.canScrollForward }
+    val canScrollForward by remember {
+        derivedStateOf { listState.canScrollForward }
     }
+    val canScrollBackward by remember {
+        derivedStateOf { listState.canScrollBackward }
+    }
+    val hasAnyListItems by remember {
+        derivedStateOf { listState.layoutInfo.totalItemsCount > 0 }
+    }
+    val isAtBottom = !canScrollForward
 
     // Ensure first open without a saved position or search focus lands cleanly at the absolute bottom
     LaunchedEffect(session.id) {
@@ -1579,20 +1586,26 @@ fun ChatScreen(
                                     modifier = Modifier.testTag("chat_header_buddy"),
                                 )
                                 HomeItemKind.GROUP -> {
-                                    val firstMember = session.groupMembers.getOrNull(0)
-                                    val secondMember = session.groupMembers.getOrNull(1)
-                                    val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
-                                    val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
+                                    val duo = remember(session.title, session.groupMembers, allAgents, effectiveMood, session.groupId, session.targetId) {
+                                        dev.hermes.android.core.model.resolveGroupDuo(
+                                            groupTitle = session.title,
+                                            memberIds = session.groupMembers.map { it.agentId },
+                                            memberStatuses = session.groupMembers,
+                                            allAgents = allAgents,
+                                            fallbackMood = effectiveMood,
+                                            seedId = session.groupId ?: session.targetId,
+                                        )
+                                    }
                                     GroupDuoBuddy(
-                                        primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF60A5FA),
-                                        secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
+                                        primaryAccent = Color(duo.primaryAccentHex),
+                                        secondaryAccent = Color(duo.secondaryAccentHex),
                                         size = 38.dp,
-                                        primaryMood = firstMember?.mood ?: effectiveMood,
-                                        secondaryMood = secondMember?.mood ?: BuddyMood.IDLE,
-                                        primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
-                                        secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
-                                        primaryVisorColor = Color(firstAgent?.visorHex ?: firstMember?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX),
-                                        secondaryVisorColor = Color(secondAgent?.visorHex ?: secondMember?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX),
+                                        primaryMood = duo.primaryMood,
+                                        secondaryMood = duo.secondaryMood,
+                                        primaryShape = duo.primaryShape,
+                                        secondaryShape = duo.secondaryShape,
+                                        primaryVisorColor = Color(duo.primaryVisorHex),
+                                        secondaryVisorColor = Color(duo.secondaryVisorHex),
                                         animationSeed = session.groupId ?: session.targetId,
                                     )
                                 }
@@ -2972,18 +2985,23 @@ fun ChatScreen(
                                         interactiveBoop = true,
                                     )
                                     HomeItemKind.GROUP -> {
-                                        val firstMember = session.groupMembers.getOrNull(0)
-                                        val secondMember = session.groupMembers.getOrNull(1)
-                                        val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
-                                        val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
+                                        val duo = remember(session.title, session.groupMembers, allAgents, session.groupId, session.targetId) {
+                                            dev.hermes.android.core.model.resolveGroupDuo(
+                                                groupTitle = session.title,
+                                                memberIds = session.groupMembers.map { it.agentId },
+                                                memberStatuses = session.groupMembers,
+                                                allAgents = allAgents,
+                                                seedId = session.groupId ?: session.targetId,
+                                            )
+                                        }
                                         GroupDuoBuddy(
-                                            primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF60A5FA),
-                                            secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
-                                            primaryVisorColor = Color(firstAgent?.visorHex ?: firstMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
-                                            secondaryVisorColor = Color(secondAgent?.visorHex ?: secondMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
+                                            primaryAccent = Color(duo.primaryAccentHex),
+                                            secondaryAccent = Color(duo.secondaryAccentHex),
+                                            primaryVisorColor = Color(duo.primaryVisorHex),
+                                            secondaryVisorColor = Color(duo.secondaryVisorHex),
                                             size = 104.dp,
-                                            primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
-                                            secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
+                                            primaryShape = duo.primaryShape,
+                                            secondaryShape = duo.secondaryShape,
                                             animationSeed = session.groupId ?: session.targetId,
                                         )
                                     }
@@ -3011,7 +3029,16 @@ fun ChatScreen(
                     }
                 }
 
-                itemsIndexed(timelineItems, key = { _, item -> item.itemKey }) { _, timelineItem ->
+                itemsIndexed(
+                    items = timelineItems,
+                    key = { _, item -> item.itemKey },
+                    contentType = { _, item ->
+                        when (item) {
+                            is ChatTimelineItem.SilentReceiptGroup -> "silent_group"
+                            is ChatTimelineItem.MessageItem -> if (item.message.author == MessageAuthor.USER) "user_msg" else "agent_msg"
+                        }
+                    },
+                ) { _, timelineItem ->
                     when (timelineItem) {
                         is ChatTimelineItem.SilentReceiptGroup -> {
                             val firstMsg = timelineItem.messages.first()
@@ -3112,8 +3139,12 @@ fun ChatScreen(
                             val index = timelineItem.messageIndex
                             val msg = timelineItem.message
                             val prev = session.messages.getOrNull(index - 1)
-                            val currentDay = extractDayDividerLabel(msg.timestampLabel, todayDateLabel, yesterdayDateLabel)
-                            val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
+                            val currentDay = remember(msg.timestampLabel, todayDateLabel, yesterdayDateLabel) {
+                                extractDayDividerLabel(msg.timestampLabel, todayDateLabel, yesterdayDateLabel)
+                            }
+                            val prevDay = remember(prev?.timestampLabel, todayDateLabel, yesterdayDateLabel) {
+                                prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
+                            }
                             val showDayDivider = currentDay != null && (prev == null || (prevDay != null && prevDay != currentDay))
 
                             val currentSpeakerKey = msg.senderId.ifBlank { msg.senderName.ifBlank { session.agentProfileId } }
@@ -3126,13 +3157,25 @@ fun ChatScreen(
                                     (session.kind == HomeItemKind.GROUP && currentSpeakerKey != prevSpeakerKey)
                             )
 
-                            val speaker = resolveMessageSpeaker(
-                                msg = msg,
-                                session = session,
-                                allAgents = allAgents,
-                                activeAgent = activeAgent,
-                                activeAgentShape = activeAgentShape,
-                            )
+                            val speaker = remember(
+                                msg.senderId,
+                                msg.senderName,
+                                session.groupMembers,
+                                allAgents,
+                                activeAgent,
+                                activeAgentShape,
+                                session.title,
+                                session.agentProfileId,
+                                session.kind,
+                            ) {
+                                resolveMessageSpeaker(
+                                    msg = msg,
+                                    session = session,
+                                    allAgents = allAgents,
+                                    activeAgent = activeAgent,
+                                    activeAgentShape = activeAgentShape,
+                                )
+                            }
 
                             Column(
                                 modifier = Modifier
@@ -3423,43 +3466,59 @@ fun ChatScreen(
             }
             }
 
-            // Subtle bottom edge dissolve right above composer — only visible when messages extend below
-            val bottomFadeAlpha by animateFloatAsState(
-                targetValue = if (session.messages.isNotEmpty() && listState.canScrollForward) 1f else 0f,
-                animationSpec = tween(durationMillis = 160),
-                label = "chat_bottom_fade_alpha",
-            )
-            if (bottomFadeAlpha > 0.01f) {
+            // Subtle top edge dissolve right below header — visible whenever messages scroll behind the top bar (VIS-05)
+            AnimatedVisibility(
+                visible = session.messages.isNotEmpty() && canScrollBackward,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                EdgeFadeOverlay(
+                    color = colors.bg,
+                    fromBottom = false,
+                    height = 22.dp,
+                    modifier = Modifier.testTag("chat_top_edge_fade"),
+                )
+            }
+
+            // Subtle bottom edge dissolve right above composer — only mounted when messages extend below
+            AnimatedVisibility(
+                visible = session.messages.isNotEmpty() && canScrollForward,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
                 EdgeFadeOverlay(
                     color = colors.bg,
                     fromBottom = true,
                     height = 24.dp,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .graphicsLayer { alpha = bottomFadeAlpha }
-                        .testTag("chat_bottom_edge_fade"),
+                    modifier = Modifier.testTag("chat_bottom_edge_fade"),
                 )
             }
 
-            // Discreet sticky floating date pill while scrolling long conversations
+            // Discreet sticky floating date pill while scrolling long conversations (VIS-03: elevated above top scrim, quick fade)
             AnimatedVisibility(
                 visible = showFloatingDatePill && canShowFloatingDate && !floatingDateLabel.isNullOrBlank() && !showCopiedFeedback,
-                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 2 },
-                exit = fadeOut(tween(240)) + slideOutVertically(tween(220)) { -it / 2 },
+                enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { -it / 2 },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(180)) { -it / 2 },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 12.dp),
+                    .padding(top = 6.dp),
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = colors.surfaceElevated.copy(alpha = 0.94f),
-                    shadowElevation = 4.dp,
+                    color = colors.surfaceElevated.copy(alpha = 0.96f),
+                    border = BorderStroke(
+                        width = 0.75.dp,
+                        color = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.06f),
+                    ),
+                    shadowElevation = 6.dp,
                 ) {
                     Text(
                         text = floatingDateLabel.orEmpty(),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.inkSecondary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -3574,20 +3633,24 @@ fun ChatScreen(
                 }
             }
 
-            // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom
+            // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom (VIS-03: crisp elevation & halo separation)
             AnimatedVisibility(
-                visible = !isAtBottom && !clarifyVisible && listState.layoutInfo.totalItemsCount > 0,
+                visible = !isAtBottom && !clarifyVisible && hasAnyListItems,
                 enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.86f),
                 exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.86f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 22.dp),
+                    .padding(end = 16.dp, bottom = 26.dp),
             ) {
                 val jumpInteraction = remember { MutableInteractionSource() }
                 Surface(
                     shape = CircleShape,
                     color = colors.surfaceElevated,
-                    shadowElevation = 8.dp,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = colors.ink.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
+                    ),
+                    shadowElevation = 10.dp,
                     tonalElevation = 0.dp,
                     modifier = Modifier.tactilePress(jumpInteraction, 0.92f),
                 ) {
@@ -4217,18 +4280,23 @@ private fun ManageGroupFullScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val firstMember = session.groupMembers.getOrNull(0)
-                val secondMember = session.groupMembers.getOrNull(1)
-                val firstAgent = allAgents.firstOrNull { it.id == firstMember?.agentId }
-                val secondAgent = allAgents.firstOrNull { it.id == secondMember?.agentId }
+                val duo = remember(session.title, session.groupMembers, allAgents, session.groupId, session.targetId) {
+                    dev.hermes.android.core.model.resolveGroupDuo(
+                        groupTitle = session.title,
+                        memberIds = session.groupMembers.map { it.agentId },
+                        memberStatuses = session.groupMembers,
+                        allAgents = allAgents,
+                        seedId = session.groupId ?: session.targetId,
+                    )
+                }
                 GroupDuoBuddy(
-                    primaryAccent = Color(firstAgent?.accentHex ?: firstMember?.accentHex ?: 0xFF60A5FA),
-                    secondaryAccent = Color(secondAgent?.accentHex ?: secondMember?.accentHex ?: 0xFF8EC3FF),
-                    primaryVisorColor = Color(firstAgent?.visorHex ?: firstMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
-                    secondaryVisorColor = Color(secondAgent?.visorHex ?: secondMember?.visorHex ?: DEFAULT_BUDDY_VISOR_HEX),
+                    primaryAccent = Color(duo.primaryAccentHex),
+                    secondaryAccent = Color(duo.secondaryAccentHex),
+                    primaryVisorColor = Color(duo.primaryVisorHex),
+                    secondaryVisorColor = Color(duo.secondaryVisorHex),
                     size = 64.dp,
-                    primaryShape = firstAgent?.buddyShape ?: firstMember?.buddyShape ?: BuddyShape.CLASSIC,
-                    secondaryShape = secondAgent?.buddyShape ?: secondMember?.buddyShape ?: BuddyShape.CIRCLE,
+                    primaryShape = duo.primaryShape,
+                    secondaryShape = duo.secondaryShape,
                     animationSeed = session.groupId ?: session.targetId,
                 )
 

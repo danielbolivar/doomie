@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
@@ -275,6 +276,9 @@ fun MidnightMintBuddy(
         val workProgress = anim.workEnterProgress.value
         val workStyle = anim.workingStyle
         val workTimeSec = anim.workClockSec()
+        val thinkStyle = anim.thinkingStyle
+        val thinkTimeSec = anim.thinkClockSec()
+        val isThinkingActive = mood == BuddyMood.THINKING && boopPose == null
         val idleMicroMode = anim.idleMicroMode
         val idlePhaseRad = anim.idleLoopRad()
 
@@ -403,21 +407,87 @@ fun MidnightMintBuddy(
             else -> 0f
         }
 
-        val gazeX = anim.gazeX.value + workEyeScanX + (boopPose?.eyeOffsetX ?: 0f)
-        val gazeY = anim.gazeY.value + workEyeScanY + (boopPose?.eyeOffsetY ?: 0f)
+        // Subtle prop-free THINKING style overlays (5 additive introspective modes + classic)
+        val thinkExtraBobY = if (isThinkingActive) {
+            when (thinkStyle) {
+                BuddyThinkingStyle.CLASSIC_THINKING -> 0f
+                BuddyThinkingStyle.UPWARD_GAZE_DRIFT -> (-1.6f - sin(thinkTimeSec * 1.9).toFloat() * 1.1f)
+                BuddyThinkingStyle.FLOATING_THOUGHT_PUFF -> (2.8f - sin(thinkTimeSec * 2.1).toFloat() * 1.2f)
+                BuddyThinkingStyle.CURIOUS_HEAD_TILT_PERK -> (-1.4f - abs(sin(thinkTimeSec * 1.65)).toFloat() * 0.9f)
+                BuddyThinkingStyle.ANTENNA_BREATHE_GLOW -> (-1.5f - sin(thinkTimeSec * 1.6).toFloat() * 1.4f)
+                BuddyThinkingStyle.COZY_SQUINT_BLINK -> (0.8f - sin(thinkTimeSec * 1.8).toFloat() * 1.0f)
+            }
+        } else {
+            0f
+        }
+        val thinkExtraTiltDeg = if (isThinkingActive) {
+            when (thinkStyle) {
+                BuddyThinkingStyle.CLASSIC_THINKING -> 0f
+                BuddyThinkingStyle.UPWARD_GAZE_DRIFT -> sin(thinkTimeSec * 1.35).toFloat() * 2.4f
+                BuddyThinkingStyle.FLOATING_THOUGHT_PUFF -> sin(thinkTimeSec * 1.5).toFloat() * 1.8f
+                BuddyThinkingStyle.CURIOUS_HEAD_TILT_PERK -> sin(thinkTimeSec * 1.65).toFloat() * 6.5f
+                BuddyThinkingStyle.ANTENNA_BREATHE_GLOW -> sin(thinkTimeSec * 1.2).toFloat() * 1.4f
+                BuddyThinkingStyle.COZY_SQUINT_BLINK -> (-1.8f + sin(thinkTimeSec * 1.4).toFloat() * 1.6f)
+            }
+        } else {
+            0f
+        }
+        val thinkExtraGazeX = if (isThinkingActive) {
+            when (thinkStyle) {
+                BuddyThinkingStyle.UPWARD_GAZE_DRIFT -> sin(thinkTimeSec * 1.35).toFloat() * 3.8f
+                BuddyThinkingStyle.FLOATING_THOUGHT_PUFF -> sin(thinkTimeSec * 1.4).toFloat() * 1.2f
+                BuddyThinkingStyle.CURIOUS_HEAD_TILT_PERK -> (1.6f + sin(thinkTimeSec * 1.65).toFloat() * 1.6f)
+                BuddyThinkingStyle.ANTENNA_BREATHE_GLOW -> sin(thinkTimeSec * 1.1).toFloat() * 1.0f
+                else -> 0f
+            }
+        } else {
+            0f
+        }
+        val thinkExtraGazeY = if (isThinkingActive) {
+            when (thinkStyle) {
+                BuddyThinkingStyle.UPWARD_GAZE_DRIFT -> -2.0f
+                BuddyThinkingStyle.FLOATING_THOUGHT_PUFF -> -1.6f
+                BuddyThinkingStyle.CURIOUS_HEAD_TILT_PERK -> -1.2f
+                BuddyThinkingStyle.ANTENNA_BREATHE_GLOW -> -0.8f
+                BuddyThinkingStyle.COZY_SQUINT_BLINK -> 0.8f
+                BuddyThinkingStyle.CLASSIC_THINKING -> 0f
+            }
+        } else {
+            0f
+        }
+        val thinkExtraEarPerk = if (isThinkingActive && thinkStyle == BuddyThinkingStyle.CURIOUS_HEAD_TILT_PERK) {
+            sin(thinkTimeSec * 1.65).toFloat() * 8.5f
+        } else {
+            0f
+        }
+        val thinkAntennaPulse = if (isThinkingActive && thinkStyle == BuddyThinkingStyle.ANTENNA_BREATHE_GLOW) {
+            0.34f + 0.58f * ((sin(thinkTimeSec * 2.1).toFloat() + 1f) * 0.5f)
+        } else {
+            0f
+        }
+        val thinkCozySquintWave = if (isThinkingActive && thinkStyle == BuddyThinkingStyle.COZY_SQUINT_BLINK) {
+            sin(thinkTimeSec * 1.95).toFloat()
+        } else {
+            -1f
+        }
+
+        val gazeX = anim.gazeX.value + workEyeScanX + thinkExtraGazeX + (boopPose?.eyeOffsetX ?: 0f)
+        val gazeY = anim.gazeY.value + workEyeScanY + thinkExtraGazeY + (boopPose?.eyeOffsetY ?: 0f)
         val blinkScaleY = if (boopPose?.overrideBlink == true) 1f else anim.blinkScaleY.value
-        val leftEarDeg = anim.leftEarDeg.value + anim.idleEarTwitch.value + (boopPose?.earLDeg ?: 0f)
-        val rightEarDeg = anim.rightEarDeg.value - anim.idleEarTwitch.value * 0.7f + (boopPose?.earRDeg ?: 0f)
-        val bodyTiltDeg = anim.swayDeg() + gazeX * 0.85f + workTiltDeg + idleMicroRotDeg + (boopPose?.rotDeg ?: 0f)
+        val leftEarDeg = anim.leftEarDeg.value + anim.idleEarTwitch.value + thinkExtraEarPerk + (boopPose?.earLDeg ?: 0f)
+        val rightEarDeg = anim.rightEarDeg.value - anim.idleEarTwitch.value * 0.7f - thinkExtraEarPerk * 0.85f + (boopPose?.earRDeg ?: 0f)
+        val bodyTiltDeg = anim.swayDeg() + gazeX * 0.85f + workTiltDeg + thinkExtraTiltDeg + idleMicroRotDeg + (boopPose?.rotDeg ?: 0f)
         val totalOffsetX = boopPose?.offsetX ?: 0f
-        val bobY = anim.bobY() + anim.hopY.value + workBodyBobY + idleMicroOffsetY + (boopPose?.offsetY ?: 0f)
+        val bobY = anim.bobY() + anim.hopY.value + workBodyBobY + thinkExtraBobY + idleMicroOffsetY + (boopPose?.offsetY ?: 0f)
         val scaleX = anim.scaleX() * (boopPose?.scaleX ?: 1f)
         val scaleY = anim.scaleY() * (boopPose?.scaleY ?: 1f)
         val rawSpinX = boopPose?.spinX ?: 1f
         val clampedSpinX = if (abs(rawSpinX) < 0.06f) (if (rawSpinX >= 0f) 0.06f else -0.06f) else rawSpinX
         val showFrontFace = rawSpinX > 0.08f
-        val antennaDeg = anim.antennaDeg() + gazeX * 1.1f + (boopPose?.antennaDeg ?: 0f)
-        val antennaGlow = (boopPose?.antennaGlow ?: 0f).coerceAtLeast(
+        val antennaDeg = anim.antennaDeg() + gazeX * 1.1f + thinkExtraEarPerk * 0.9f + (boopPose?.antennaDeg ?: 0f)
+        val antennaGlow = maxOf(
+            boopPose?.antennaGlow ?: 0f,
+            thinkAntennaPulse,
             if (workProgress > 0.01f && (
                     workStyle == BuddyWorkingStyle.LAPTOP_TYPING ||
                         workStyle == BuddyWorkingStyle.LIGHTBULB_SPARK
@@ -431,8 +501,12 @@ fun MidnightMintBuddy(
         val gearDeg = anim.gearDeg()
         val speakAmp = anim.speakingAmplitude()
         val sleepZBob = anim.sleepZBob()
-        val effectiveBlushAlpha = (baseBlushAlpha + (boopPose?.blushAlphaBoost ?: 0f) + idleHumBeat * 0.08f)
-            .coerceIn(0f, 0.82f)
+        val effectiveBlushAlpha = (
+            baseBlushAlpha +
+                (boopPose?.blushAlphaBoost ?: 0f) +
+                idleHumBeat * 0.08f +
+                if (isThinkingActive && thinkStyle == BuddyThinkingStyle.COZY_SQUINT_BLINK) 0.09f else 0f
+            ).coerceIn(0f, 0.82f)
         val effectiveBlushScale = (boopPose?.blushScale ?: 1f) + idleHumBeat * 0.08f
         val blushColor = baseBlushRgb.copy(alpha = effectiveBlushAlpha)
 
@@ -583,6 +657,9 @@ fun MidnightMintBuddy(
                                         val overrideEyeStyle = when {
                                             boopPose != null && boopPose.eyeStyle != BuddyEyeStyle.DEFAULT -> boopPose.eyeStyle
                                             workProgress > 0.35f && workStyle != BuddyWorkingStyle.CLASSIC_GEAR -> BuddyEyeStyle.FOCUSED
+                                            isThinkingActive && thinkStyle == BuddyThinkingStyle.CURIOUS_HEAD_TILT_PERK -> BuddyEyeStyle.CURIOUS
+                                            isThinkingActive && thinkStyle == BuddyThinkingStyle.COZY_SQUINT_BLINK && thinkCozySquintWave > 0.15f -> BuddyEyeStyle.COZY_CLOSED
+                                            isThinkingActive && thinkStyle == BuddyThinkingStyle.ANTENNA_BREATHE_GLOW -> BuddyEyeStyle.FOCUSED
                                             mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB && sin(idlePhaseRad * 0.9) > 0.40 -> BuddyEyeStyle.HAPPY_ARC
                                             mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK && idleDrowsyWave > 0.22f -> BuddyEyeStyle.COZY_CLOSED
                                             else -> BuddyEyeStyle.DEFAULT
@@ -590,6 +667,8 @@ fun MidnightMintBuddy(
                                         val overrideMouthStyle = when {
                                             boopPose != null && boopPose.mouthStyle != BuddyMouthStyle.DEFAULT -> boopPose.mouthStyle
                                             workProgress > 0.35f && workStyle != BuddyWorkingStyle.CLASSIC_GEAR -> BuddyMouthStyle.FOCUSED
+                                            isThinkingActive && thinkStyle == BuddyThinkingStyle.COZY_SQUINT_BLINK -> BuddyMouthStyle.COZY
+                                            isThinkingActive && thinkStyle == BuddyThinkingStyle.ANTENNA_BREATHE_GLOW -> BuddyMouthStyle.FOCUSED
                                             mood == BuddyMood.IDLE && (idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB || idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK) -> BuddyMouthStyle.COZY
                                             else -> BuddyMouthStyle.DEFAULT
                                         }
@@ -644,8 +723,10 @@ fun MidnightMintBuddy(
                                 )
                             }
 
-                            // 5. Mood accessories (THINKING dots, SLEEPING z; USING_TOOL uses the 5 rotating working props below)
-                            if (mood != BuddyMood.USING_TOOL) {
+                            // 5. Mood accessories (classic THINKING dots when CLASSIC_THINKING, SLEEPING z; USING_TOOL uses rotating working props below)
+                            val showClassicMoodAccessories = mood != BuddyMood.USING_TOOL &&
+                                (mood != BuddyMood.THINKING || thinkStyle == BuddyThinkingStyle.CLASSIC_THINKING)
+                            if (showClassicMoodAccessories) {
                                 drawMoodAccessories(
                                     mood = mood,
                                     s = s,
@@ -658,6 +739,16 @@ fun MidnightMintBuddy(
                         }
                     }
                 }
+            }
+
+            // 5b. Minimalist floating 3-dot thought puff above head during FLOATING_THOUGHT_PUFF
+            if (isThinkingActive && thinkStyle == BuddyThinkingStyle.FLOATING_THOUGHT_PUFF) {
+                drawThinkingThoughtPuff(
+                    tSec = thinkTimeSec,
+                    s = s,
+                    accentColor = accentColor,
+                    highlightColor = highlightColor,
+                )
             }
 
             // 6. Rotating 5-style WORKING overlay (smooth spring enter/exit)
@@ -1469,6 +1560,8 @@ private class BuddyAnimationState(
     val workEnterProgress: State<Float>,
     val workingStyle: BuddyWorkingStyle,
     val workClockSec: () -> Float,
+    val thinkingStyle: BuddyThinkingStyle,
+    val thinkClockSec: () -> Float,
     val idleMicroMode: BuddyIdleMicroMode,
     val idleLoopRad: () -> Float,
 )
@@ -1483,7 +1576,7 @@ private fun rememberBuddyAnimationState(
     val clampedAmp = micAmplitude.coerceIn(0f, 1f)
     val timing = remember(seedKey) { computeBuddyTimingProfile(seedKey) }
 
-    // Lock ONE of all 10 WORKING styles for the entire duration of each working turn
+    // Lock ONE of all 9 WORKING styles for the entire duration of each working turn
     // (never swaps mid-turn across THINKING <-> USING_TOOL <-> SPEAKING; picks a fresh style next turn).
     val workingTurnLocker = remember(seedKey) {
         val initialIdx = abs(timing.seedInt) % BuddyWorkingStyle.entries.size
@@ -1491,8 +1584,17 @@ private fun rememberBuddyAnimationState(
     }
     var activeWorkingStyle by remember(seedKey) { mutableStateOf(workingTurnLocker.activeStyle) }
     val workEnterAnim = remember(seedKey) { Animatable(if (mood == BuddyMood.USING_TOOL) 1f else 0f) }
+
+    // Lock ONE of all 6 prop-free THINKING styles for each thinking turn (zero mid-turn swapping).
+    val thinkingTurnLocker = remember(seedKey) {
+        val initialIdx = abs(timing.seedInt xor 0x3D17) % BuddyThinkingStyle.entries.size
+        BuddyThinkingTurnLocker(initialStyle = BuddyThinkingStyle.entries[initialIdx])
+    }
+    var activeThinkingStyle by remember(seedKey) { mutableStateOf(thinkingTurnLocker.activeStyle) }
+
     LaunchedEffect(mood, reducedMotion) {
         activeWorkingStyle = workingTurnLocker.onMood(mood)
+        activeThinkingStyle = thinkingTurnLocker.onMood(mood)
         if (mood == BuddyMood.USING_TOOL) {
             if (reducedMotion) {
                 workEnterAnim.snapTo(1f)
@@ -1595,6 +1697,8 @@ private fun rememberBuddyAnimationState(
             workEnterProgress = workEnterAnim.asState(),
             workingStyle = activeWorkingStyle,
             workClockSec = { 0f },
+            thinkingStyle = activeThinkingStyle,
+            thinkClockSec = { 0f },
             idleMicroMode = BuddyIdleMicroMode.BREATHE_DOUBLE_BLINK,
             idleLoopRad = { 0f },
         )
@@ -1933,7 +2037,10 @@ private fun rememberBuddyAnimationState(
         null
     }
 
-    val workClockState = if (mood == BuddyMood.USING_TOOL || workEnterAnim.value > 0.01f) {
+    val isWorkClockActive by remember(mood, workEnterAnim) {
+        derivedStateOf { mood == BuddyMood.USING_TOOL || workEnterAnim.value > 0.01f }
+    }
+    val workClockState = if (isWorkClockActive) {
         infinite.animateFloat(
             initialValue = 0f,
             targetValue = 12f,
@@ -1942,6 +2049,24 @@ private fun rememberBuddyAnimationState(
                 repeatMode = RepeatMode.Restart,
             ),
             label = "workClockSec",
+        )
+    } else {
+        null
+    }
+
+    val thinkClockState = if (mood == BuddyMood.THINKING) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 16f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 16000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.breatheStartOffsetMs % 16000,
+                    offsetType = StartOffsetType.FastForward,
+                ),
+            ),
+            label = "thinkClockSec",
         )
     } else {
         null
@@ -2028,6 +2153,8 @@ private fun rememberBuddyAnimationState(
         workEnterProgress = workEnterAnim.asState(),
         workingStyle = activeWorkingStyle,
         workClockSec = { workClockState?.value ?: 0f },
+        thinkingStyle = activeThinkingStyle,
+        thinkClockSec = { thinkClockState?.value ?: 0f },
         idleMicroMode = activeIdleMicroMode,
         idleLoopRad = { idleLoopState?.value ?: 0f },
     )

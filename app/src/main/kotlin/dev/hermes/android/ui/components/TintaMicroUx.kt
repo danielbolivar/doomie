@@ -164,14 +164,14 @@ fun EdgeFadeOverlay(
 }
 
 /**
- * Full-bleed bottom scrim starting ~28dp above the floating Morph Dock and dissolving into
- * 100% opaque [color] behind both the dock and the system navigation/gesture bar.
+ * Full-bleed bottom scrim starting well above the floating Morph Dock and dissolving smoothly
+ * into 100% opaque [color] behind both the dock and the system navigation/gesture bar.
  * Never wrap with navigationBarsPadding() so zero ghost strip leaks underneath.
  */
 @Composable
 fun DockScrimOverlay(
     modifier: Modifier = Modifier,
-    aboveNavBarHeight: Dp = 104.dp,
+    aboveNavBarHeight: Dp = 132.dp,
     color: Color = Tinta.colors.bg,
 ) {
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -183,8 +183,9 @@ fun DockScrimOverlay(
             .background(
                 Brush.verticalGradient(
                     0.0f to Color.Transparent,
-                    0.26f to color.copy(alpha = 0.78f),
-                    0.46f to color,
+                    0.24f to color.copy(alpha = 0.68f),
+                    0.46f to color.copy(alpha = 0.96f),
+                    0.56f to color,
                     1.0f to color,
                 ),
             ),

@@ -492,6 +492,7 @@ fun HomeScreen(
                 val pageItems = remember(visibleItems, pageFilter) {
                     sortHomeItems(items = visibleItems, filter = pageFilter, query = "")
                 }
+                val agentsById = remember(agents) { agents.associateBy { it.id } }
                 TintaElasticOverscrollContainer(
                     state = homeElasticState,
                     modifier = Modifier.fillMaxSize(),
@@ -499,7 +500,7 @@ fun HomeScreen(
                 LazyColumn(
                     state = pageListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 2.dp, bottom = 136.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 156.dp),
                 ) {
                         if (isOfflineBannerVisible) {
                             item(key = "offline-banner-$pageIndex") {
@@ -738,7 +739,11 @@ fun HomeScreen(
                             }
                         }
 
-                        itemsIndexed(pageItems, key = { _, item -> "${pageFilter.name}:${item.key}" }) { _, item ->
+                        itemsIndexed(
+                            items = pageItems,
+                            key = { _, item -> "${pageFilter.name}:${item.key}" },
+                            contentType = { _, item -> item.kind },
+                        ) { _, item ->
                             val isSpotlighted = contextRowItem?.key == item.key
                             val isDimmed = contextRowItem != null && !isSpotlighted
                             Box(
@@ -754,7 +759,7 @@ fun HomeScreen(
                                 HomeChatRow(
                                     item = item,
                                     avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
-                                        agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                                        agentsById[item.targetId]?.avatarDataUrl
                                     } else {
                                         null
                                     },
@@ -2084,11 +2089,11 @@ private fun QuietTypingPreview(
     tint: Color,
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val pulse = if (reducedMotion) {
-        0.7f
+    val pulseState = if (reducedMotion) {
+        null
     } else {
         val transition = rememberInfiniteTransition(label = "home-typing-pulse")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 3f,
             animationSpec = infiniteRepeatable(
@@ -2097,7 +2102,6 @@ private fun QuietTypingPreview(
             ),
             label = "home-typing-phase",
         )
-        value
     }
 
     Row(
@@ -2105,13 +2109,20 @@ private fun QuietTypingPreview(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         for (dot in 0..2) {
-            val dist = kotlin.math.abs(pulse - dot)
-            val alpha = if (reducedMotion) 0.7f else (1f - (dist.coerceAtMost(1.2f) / 1.2f) * 0.65f)
             Box(
                 modifier = Modifier
                     .size(4.dp)
+                    .graphicsLayer {
+                        val pulse = pulseState?.value
+                        alpha = if (pulse == null) {
+                            0.7f
+                        } else {
+                            val dist = kotlin.math.abs(pulse - dot)
+                            1f - (dist.coerceAtMost(1.2f) / 1.2f) * 0.65f
+                        }
+                    }
                     .clip(CircleShape)
-                    .background(tint.copy(alpha = alpha)),
+                    .background(tint),
             )
         }
         Spacer(modifier = Modifier.width(3.dp))

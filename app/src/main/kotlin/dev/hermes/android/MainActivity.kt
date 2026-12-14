@@ -2,13 +2,18 @@ package dev.hermes.android
 
 import android.Manifest
 import android.app.Application
+import android.app.UiModeManager
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.animation.AccelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -105,6 +110,15 @@ class MainActivity : ComponentActivity() {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         splashScreen.setKeepOnScreenCondition { !viewModel.repository.state.value.isHydrated }
+        splashScreen.setOnExitAnimationListener { splashProvider ->
+            val splashView = splashProvider.view
+            splashView.animate()
+                .alpha(0f)
+                .setDuration(150L)
+                .setInterpolator(AccelerateInterpolator())
+                .withEndAction { splashProvider.remove() }
+                .start()
+        }
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -121,7 +135,21 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.SYSTEM -> systemDark
             }
             val view = LocalView.current
+            LaunchedEffect(state.settings.themeMode, state.isHydrated) {
+                if (state.isHydrated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+                    val nightMode = when (state.settings.themeMode) {
+                        ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
+                        ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
+                        ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+                    }
+                    runCatching { uiModeManager?.setApplicationNightMode(nightMode) }
+                }
+            }
             LaunchedEffect(useDark) {
+                window.setBackgroundDrawable(
+                    ColorDrawable(if (useDark) 0xFF09090B.toInt() else 0xFFFFFFFF.toInt()),
+                )
                 if (useDark) {
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -192,9 +220,45 @@ class MainActivity : ComponentActivity() {
         extractDeepLink(intent)?.let { deepLinkState.value = it }
     }
 
+    @Deprecated("Guarded against malformed OEM ActivityResult bundles")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        safeDispatchActivityResult {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
     companion object {
+        private const val TAG = "DoomieMainActivity"
+
+        /**
+         * Guards ActivityResult delivery against malformed/null OEM Bundle extras
+         * (e.g. HyperOS `ActivityThread: fail in deliverResultsIfNeeded NullPointerException:
+         * Bundle.getString on null object reference`).
+         */
+        internal fun safeDispatchActivityResult(dispatch: () -> Unit): Boolean {
+            return try {
+                dispatch()
+                true
+            } catch (e: NullPointerException) {
+                Log.w(TAG, "Ignored malformed ActivityResult delivery NPE", e)
+                false
+            } catch (e: RuntimeException) {
+                if (e.cause is NullPointerException) {
+                    Log.w(TAG, "Ignored wrapped ActivityResult delivery NPE", e)
+                    false
+                } else {
+                    throw e
+                }
+            }
+        }
+
         fun extractDeepLink(intent: Intent?): DeepLinkTarget? {
             if (intent == null) return null
+            return runCatching { extractDeepLinkUnsafe(intent) }.getOrNull()
+        }
+
+        private fun extractDeepLinkUnsafe(intent: Intent): DeepLinkTarget? {
 
             when (intent.action) {
                 Intent.ACTION_SEND -> {

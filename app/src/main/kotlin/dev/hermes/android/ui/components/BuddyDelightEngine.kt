@@ -66,6 +66,48 @@ enum class BuddyIdleMicroMode {
 }
 
 /**
+ * 6 calm, introspective, prop-free THINKING animations (1 locked per thinking turn, never
+ * repeating back-to-back): preserves the original classic thinking alongside 5 additive
+ * prop-free variations so THINKING stays unmistakably distinct from WORKING's physical props.
+ */
+enum class BuddyThinkingStyle {
+    CLASSIC_THINKING,
+    UPWARD_GAZE_DRIFT,
+    FLOATING_THOUGHT_PUFF,
+    CURIOUS_HEAD_TILT_PERK,
+    ANTENNA_BREATHE_GLOW,
+    COZY_SQUINT_BLINK,
+}
+
+/**
+ * Locks ONE [BuddyThinkingStyle] for the entire duration of each thinking turn so there is
+ * zero mid-turn swapping, while each new thinking turn picks a fresh non-repeating style.
+ */
+internal class BuddyThinkingTurnLocker(
+    initialStyle: BuddyThinkingStyle = BuddyThinkingStyle.CLASSIC_THINKING,
+    private val random: Random = Random.Default,
+) {
+    var activeStyle: BuddyThinkingStyle = initialStyle
+        private set
+    private var lastTurnStyle: BuddyThinkingStyle? = null
+    private var inThinkingTurn: Boolean = false
+
+    fun onMood(mood: dev.hermes.android.core.model.BuddyMood): BuddyThinkingStyle {
+        if (mood == dev.hermes.android.core.model.BuddyMood.THINKING) {
+            if (!inThinkingTurn) {
+                val next = BuddyDelightRandomizer.nextThinkingStyle(lastTurnStyle, random)
+                activeStyle = next
+                lastTurnStyle = next
+                inThinkingTurn = true
+            }
+        } else {
+            inThinkingTurn = false
+        }
+        return activeStyle
+    }
+}
+
+/**
  * 9 flat-Tinta WORKING animations (1 locked per working turn, never repeating back-to-back):
  * preserves the original classic spinning gear alongside 8 cute flat-Tinta working styles.
  */
@@ -140,6 +182,15 @@ object BuddyDelightRandomizer {
         random: Random = Random.Default,
     ): BuddyWorkingStyle {
         val entries = BuddyWorkingStyle.entries
+        val pool = if (last == null) entries else entries.filter { it != last }
+        return pool[random.nextInt(pool.size)]
+    }
+
+    fun nextThinkingStyle(
+        last: BuddyThinkingStyle?,
+        random: Random = Random.Default,
+    ): BuddyThinkingStyle {
+        val entries = BuddyThinkingStyle.entries
         val pool = if (last == null) entries else entries.filter { it != last }
         return pool[random.nextInt(pool.size)]
     }
@@ -991,6 +1042,32 @@ internal fun DrawScope.drawSalutePaw(
                 size = Size(11f * s, 6.4f * s),
             )
         }
+    }
+}
+
+/**
+ * Draws the prop-free minimalist floating 3-dot thought puff drifting softly above Buddy's head
+ * during [BuddyThinkingStyle.FLOATING_THOUGHT_PUFF].
+ */
+internal fun DrawScope.drawThinkingThoughtPuff(
+    tSec: Float,
+    s: Float,
+    accentColor: Color,
+    highlightColor: Color,
+) {
+    val baseXs = floatArrayOf(51.5f, 60f, 68.5f)
+    val baseRadii = floatArrayOf(2.1f, 2.7f, 2.1f)
+    val dotColors = arrayOf(highlightColor, accentColor, highlightColor)
+    for (i in 0..2) {
+        val wave = sin(tSec * 2.6 - i * 0.75).toFloat()
+        val lift = wave * 2.2f
+        val y = (if (i == 1) 5.8f else 8.4f) - lift
+        val alpha = (0.42f + 0.52f * ((wave + 1f) * 0.5f)).coerceIn(0.25f, 0.96f)
+        drawCircle(
+            color = dotColors[i].copy(alpha = alpha),
+            radius = baseRadii[i] * s,
+            center = Offset(baseXs[i] * s, y * s),
+        )
     }
 }
 

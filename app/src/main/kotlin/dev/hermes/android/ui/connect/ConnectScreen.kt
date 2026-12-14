@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -1328,11 +1329,10 @@ fun ConnectScreen(
         }
     }
 
-    // 3. Connecting progress & Step 2/3 Celebration + Optional Visor Picker sheet
+    // 3. Connecting progress (ModalBottomSheet while connecting/error) -> direct full-screen Steps 2 & 3 (FLAGGED-03)
     if (showConnectingSheet && (isConnectingFlow || connectSteps.isNotEmpty())) {
         val hasError = connectSteps.any { !it.error.isNullOrBlank() }
         val allDone = connectSteps.isNotEmpty() && connectSteps.all { it.isDone }
-        val connectingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var showVisorPickerStep by rememberSaveable(allDone) { mutableStateOf(false) }
         var celebrationBoopTick by remember { mutableIntStateOf(0) }
         var visorWinkTick by remember { mutableIntStateOf(0) }
@@ -1344,141 +1344,25 @@ fun ConnectScreen(
             }
         }
 
-        ModalBottomSheet(
-            onDismissRequest = {
-                if (!isConnectingFlow) {
-                    showConnectingSheet = false
-                }
-            },
-            sheetState = connectingSheetState,
-            containerColor = colors.bg,
-            contentColor = colors.ink,
-            shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
-        ) {
-            Column(
+        if (allDone) {
+            // Direct, borderless, full-screen onboarding Steps 2 & 3 (zero dimmed modal overlay)
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
+                    .fillMaxSize()
+                    .background(colors.bg)
+                    .systemBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .testTag("onboarding_fullscreen_complete"),
+                contentAlignment = Alignment.Center,
             ) {
-                if (!allDone) {
-                    MidnightMintBuddy(
-                        mood = if (hasError) BuddyMood.WAITING_APPROVAL else BuddyMood.THINKING,
-                        size = 92.dp,
-                        showDisc = false,
-                        interactiveBoop = true,
-                    )
-
-                    Text(
-                        text = if (hasError) {
-                            stringResource(R.string.connect_result_failed)
-                        } else {
-                            stringResource(R.string.connect_result_connecting)
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.ink,
-                    )
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        connectSteps.forEach { step ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                step.isDone -> colors.primary
-                                                !step.error.isNullOrBlank() -> colors.danger.copy(alpha = 0.14f)
-                                                else -> colors.surfaceElevated
-                                            },
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    when {
-                                        step.isDone -> Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = colors.onPrimary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        !step.error.isNullOrBlank() -> Icon(
-                                            imageVector = Icons.Rounded.ErrorOutline,
-                                            contentDescription = stringResource(R.string.connect_step_failed),
-                                            tint = colors.danger,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        step.isActive -> CircularProgressIndicator(
-                                            modifier = Modifier.size(13.dp),
-                                            strokeWidth = 2.dp,
-                                            color = colors.ink,
-                                        )
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = step.label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = if (step.isDone || step.isActive || !step.error.isNullOrBlank()) colors.ink else colors.inkMuted,
-                                    )
-                                    if (!step.error.isNullOrBlank()) {
-                                        Text(
-                                            text = step.error,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.danger,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (hasError && resolvedFeedback != null) {
-                        ConnectFeedbackBanner(
-                            feedback = resolvedFeedback.copy(isError = true),
-                            onAction = { action ->
-                                showConnectingSheet = false
-                                val retryUrl = lastAttemptedUrl?.takeIf { it.isNotBlank() }
-                                    ?: settings.serverUrl.takeIf { it.isNotBlank() }
-                                when (action) {
-                                    ErrorCtaAction.RETRY -> {
-                                        if (retryUrl != null) {
-                                            onInspectServer(retryUrl)
-                                            authTargetUrl = retryUrl
-                                            authSheetMode = AuthSheetMode.CHOOSER
-                                        } else {
-                                            showManualSheet = true
-                                        }
-                                    }
-                                    ErrorCtaAction.REAUTHENTICATE -> {
-                                        if (retryUrl != null) {
-                                            isReauthFlow = true
-                                            authTargetUrl = retryUrl
-                                            authSheetMode = AuthSheetMode.TOKEN
-                                        } else {
-                                            showManualSheet = true
-                                        }
-                                    }
-                                    ErrorCtaAction.CHECK_SERVER -> showManualSheet = true
-                                }
-                            },
-                        )
-                    }
-                }
-
-                if (allDone) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                     AnimatedContent(
                         targetState = showVisorPickerStep,
                         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
@@ -1639,7 +1523,7 @@ fun ConnectScreen(
                                 }
                             }
                         } else {
-                            // Step 3: Optional Playful Borderless Visor Picker
+                            // Step 3: Direct Full-Screen Borderless Visor Picker
                             val visorChoices = listOf(
                                 0xFFF4EFE6L to stringResource(R.string.visor_cream),
                                 0xFFFFFFFFL to stringResource(R.string.visor_paper),
@@ -1790,7 +1674,142 @@ fun ConnectScreen(
                             }
                         }
                     }
-                } else {
+                }
+            }
+        } else {
+            val connectingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = {
+                    if (!isConnectingFlow) {
+                        showConnectingSheet = false
+                    }
+                },
+                sheetState = connectingSheetState,
+                containerColor = colors.bg,
+                contentColor = colors.ink,
+                shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    MidnightMintBuddy(
+                        mood = if (hasError) BuddyMood.WAITING_APPROVAL else BuddyMood.THINKING,
+                        size = 92.dp,
+                        showDisc = false,
+                        interactiveBoop = true,
+                    )
+
+                    Text(
+                        text = if (hasError) {
+                            stringResource(R.string.connect_result_failed)
+                        } else {
+                            stringResource(R.string.connect_result_connecting)
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink,
+                    )
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        connectSteps.forEach { step ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                step.isDone -> colors.primary
+                                                !step.error.isNullOrBlank() -> colors.danger.copy(alpha = 0.14f)
+                                                else -> colors.surfaceElevated
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        step.isDone -> Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = colors.onPrimary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        !step.error.isNullOrBlank() -> Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = stringResource(R.string.connect_step_failed),
+                                            tint = colors.danger,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        step.isActive -> CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.ink,
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = step.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (step.isDone || step.isActive || !step.error.isNullOrBlank()) colors.ink else colors.inkMuted,
+                                    )
+                                    if (!step.error.isNullOrBlank()) {
+                                        Text(
+                                            text = step.error,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.danger,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasError && resolvedFeedback != null) {
+                        ConnectFeedbackBanner(
+                            feedback = resolvedFeedback.copy(isError = true),
+                            onAction = { action ->
+                                showConnectingSheet = false
+                                val retryUrl = lastAttemptedUrl?.takeIf { it.isNotBlank() }
+                                    ?: settings.serverUrl.takeIf { it.isNotBlank() }
+                                when (action) {
+                                    ErrorCtaAction.RETRY -> {
+                                        if (retryUrl != null) {
+                                            onInspectServer(retryUrl)
+                                            authTargetUrl = retryUrl
+                                            authSheetMode = AuthSheetMode.CHOOSER
+                                        } else {
+                                            showManualSheet = true
+                                        }
+                                    }
+                                    ErrorCtaAction.REAUTHENTICATE -> {
+                                        if (retryUrl != null) {
+                                            isReauthFlow = true
+                                            authTargetUrl = retryUrl
+                                            authSheetMode = AuthSheetMode.TOKEN
+                                        } else {
+                                            showManualSheet = true
+                                        }
+                                    }
+                                    ErrorCtaAction.CHECK_SERVER -> showManualSheet = true
+                                }
+                            },
+                        )
+                    }
+
                     if (hasError && !isConnectingFlow) {
                         Button(
                             onClick = {

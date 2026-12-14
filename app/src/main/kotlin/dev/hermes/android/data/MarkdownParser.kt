@@ -1,48 +1,71 @@
 package dev.hermes.android.data
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 sealed interface MarkdownBlock {
+    @Immutable
     data class Heading(val level: Int, val spans: List<InlineSpan>) : MarkdownBlock
+    @Immutable
     data class Paragraph(val spans: List<InlineSpan>) : MarkdownBlock
+    @Immutable
     data class BulletList(
         val items: List<List<InlineSpan>>,
         val indentLevels: List<Int> = List(items.size) { 0 },
     ) : MarkdownBlock {
         fun itemIndent(index: Int): Int = indentLevels.getOrElse(index) { 0 }
     }
+    @Immutable
     data class NumberedList(
         val items: List<Pair<Int, List<InlineSpan>>>,
         val indentLevels: List<Int> = List(items.size) { 0 },
     ) : MarkdownBlock {
         fun itemIndent(index: Int): Int = indentLevels.getOrElse(index) { 0 }
     }
+    @Immutable
     data class CheckListItem(
         val checked: Boolean,
         val spans: List<InlineSpan>,
         val indentLevel: Int = 0,
     )
+    @Immutable
     data class CheckList(val items: List<CheckListItem>) : MarkdownBlock
+    @Immutable
     data object ThematicBreak : MarkdownBlock
+    @Immutable
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
+    @Immutable
     data class Table(
         val headers: List<List<InlineSpan>>,
         val rows: List<List<List<InlineSpan>>>,
     ) : MarkdownBlock
+    @Immutable
     data class Quote(val spans: List<InlineSpan>) : MarkdownBlock
+    @Immutable
     data class ImageBlock(val alt: String, val url: String) : MarkdownBlock
+    @Immutable
     data class PreviewWidget(
         val filePath: String,
         val title: String = "",
         val heightDp: Int? = null,
     ) : MarkdownBlock
+    @Immutable
     data class MediaFile(val filePath: String) : MarkdownBlock
 }
 
+@Immutable
 sealed interface InlineSpan {
+    @Immutable
     data class Text(val text: String) : InlineSpan
+    @Immutable
     data class Bold(val text: String) : InlineSpan
+    @Immutable
     data class Italic(val text: String) : InlineSpan
+    @Immutable
     data class Strikethrough(val text: String) : InlineSpan
+    @Immutable
     data class Code(val text: String, val bold: Boolean = false) : InlineSpan
+    @Immutable
     data class Link(val label: String, val url: String) : InlineSpan
 }
 
@@ -103,8 +126,29 @@ object MarkdownParser {
         return parsePreviewDirective(rawLine) != null || extractStandaloneMediaDirectives(rawLine) != null
     }
 
+    private val parseCacheLock = Any()
+    private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
+            size > 160
+    }
+
     fun parse(markdown: String): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
+        if (markdown.length <= 24_000) {
+            synchronized(parseCacheLock) {
+                parseCache[markdown]?.let { return it }
+            }
+        }
+        val parsed = parseUncached(markdown)
+        if (markdown.length <= 24_000) {
+            synchronized(parseCacheLock) {
+                parseCache[markdown] = parsed
+            }
+        }
+        return parsed
+    }
+
+    private fun parseUncached(markdown: String): List<MarkdownBlock> {
 
         val lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val blocks = mutableListOf<MarkdownBlock>()

@@ -68,10 +68,31 @@ object SystemTagParser {
         "no reply needed",
     )
 
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, ParsedSystemTagHeader?>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedSystemTagHeader?>?): Boolean =
+            size > 160
+    }
+
     fun parse(rawText: String?): ParsedSystemTagHeader? {
         if (rawText.isNullOrBlank()) return null
         val trimmed = rawText.trimStart()
         if (!trimmed.startsWith("[") || trimmed.startsWith("[[")) return null
+        if (rawText.length <= 24_000) {
+            synchronized(cacheLock) {
+                if (cache.containsKey(rawText)) return cache[rawText]
+            }
+        }
+        val parsed = parseUncached(trimmed)
+        if (rawText.length <= 24_000) {
+            synchronized(cacheLock) {
+                cache[rawText] = parsed
+            }
+        }
+        return parsed
+    }
+
+    private fun parseUncached(trimmed: String): ParsedSystemTagHeader? {
 
         // 1. [Cronjob "<name>" output ...]
         CRONJOB_ENVELOPE_REGEX.matchEntire(trimmed)?.let { match ->

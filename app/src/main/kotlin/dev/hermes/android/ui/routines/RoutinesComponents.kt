@@ -678,6 +678,7 @@ fun RoutinesListContent(
             }
         }
 
+        val agentsById = remember(agents) { agents.associateBy { it.id } }
         val routinesElasticState = rememberTintaElasticOverscrollState(
             allowTop = false,
             allowBottom = true,
@@ -694,7 +695,7 @@ fun RoutinesListContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("routines_list"),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 136.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 156.dp),
             ) {
                 if (routines.isEmpty()) {
                     item(key = "routines-empty") {
@@ -776,11 +777,15 @@ fun RoutinesListContent(
                     }
                 }
 
-                itemsIndexed(filteredRoutines, key = { _, r -> r.id }) { _, routine ->
+                itemsIndexed(
+                    items = filteredRoutines,
+                    key = { _, r -> r.id },
+                    contentType = { _, _ -> "routine_row" },
+                ) { _, routine ->
                     val isSpotlighted = contextRoutineId == routine.id
                     val isDimmed = contextRoutineId != null && !isSpotlighted
                     val isTriggering = routine.id in runningRoutineIds
-                    val matchingAgent = agents.firstOrNull { it.id == routine.agentProfileId }
+                    val matchingAgent = agentsById[routine.agentProfileId]
 
                     Box(
                         modifier = Modifier
@@ -875,15 +880,10 @@ private fun RoutineRow(
 ) {
     val colors = Tinta.colors
     val interaction = remember { MutableInteractionSource() }
-    val rowAlpha by animateFloatAsState(
+    val rowAlphaState = animateFloatAsState(
         targetValue = if (isDimmed) 0.34f else 1f,
         animationSpec = tween(160),
         label = "routine-row-dim",
-    )
-    val spotlightScale by animateFloatAsState(
-        targetValue = if (isSpotlighted) 1.015f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        label = "routine-row-spotlight",
     )
     val isPaused = routine.status == RoutineStatus.PAUSED
     val isRunning = routine.status == RoutineStatus.RUNNING || isTriggering
@@ -897,7 +897,7 @@ private fun RoutineRow(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
-                alpha = rowAlpha
+                alpha = rowAlphaState.value
             }
             .background(if (isSpotlighted) colors.surface else colors.bg)
             .defaultMinSize(minHeight = MintTouch.row)
