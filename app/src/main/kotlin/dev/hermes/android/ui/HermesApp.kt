@@ -141,6 +141,7 @@ import dev.hermes.android.ui.project.KanbanTaskDetailScreen
 import dev.hermes.android.ui.project.ProjectScreen
 import dev.hermes.android.ui.routines.RoutineDetailScreen
 import dev.hermes.android.ui.routines.RoutineRunDetailScreen
+import dev.hermes.android.ui.settings.ChangelogScreen
 import dev.hermes.android.ui.settings.QrScannerScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.settings.SettingsSection
@@ -172,6 +173,7 @@ sealed interface ScreenRoute {
         val highlightQuery: String = "",
     ) : ScreenRoute
     data class Settings(val initialSection: SettingsSection = SettingsSection.ROOT) : ScreenRoute
+    data object Changelog : ScreenRoute
     data object QrScanner : ScreenRoute
 }
 
@@ -189,12 +191,14 @@ private fun encodeScreenRoute(route: ScreenRoute): String = when (route) {
         "chat:${Uri.encode(route.sessionKey)}|${Uri.encode(route.focusMessageId.orEmpty())}|${Uri.encode(route.highlightQuery)}"
     }
     is ScreenRoute.Settings -> "settings:${route.initialSection.name}"
+    ScreenRoute.Changelog -> "changelog"
 }
 
 private fun decodeScreenRoute(encoded: String): ScreenRoute? = when {
     encoded == "connect" -> ScreenRoute.Connect
     encoded == "home" -> ScreenRoute.Home
     encoded == "qr" -> ScreenRoute.QrScanner
+    encoded == "changelog" -> ScreenRoute.Changelog
     encoded.startsWith("project:") -> {
         val projectId = Uri.decode(encoded.removePrefix("project:"))
         projectId.takeIf { it.isNotEmpty() }?.let { ScreenRoute.Project(it) }
@@ -1164,6 +1168,7 @@ fun HermesApp(
                                     },
                                     showUsageMetrics = state.settings.showUsageMetrics,
                                     streamRepliesLive = state.settings.streamRepliesLive,
+                                    showSilentAcknowledgements = state.settings.showSilentAcknowledgements,
                                     initialFocusMessageId = route.focusMessageId,
                                     initialHighlightQuery = route.highlightQuery,
                                     voiceState = state.voiceState,
@@ -1245,6 +1250,11 @@ fun HermesApp(
                         onSetGlobalBuddyVisorHex = repository::setGlobalBuddyVisorHex,
                         onSetShowUsageMetrics = repository::setShowUsageMetrics,
                         onSetStreamRepliesLive = repository::setStreamRepliesLive,
+                        onSetShowSilentAcknowledgements = repository::setShowSilentAcknowledgements,
+                        onOpenChangelog = {
+                            repository.loadChangelog(force = false)
+                            pushRoute(ScreenRoute.Changelog)
+                        },
                         onSetBusySendBehavior = repository::setBusySendBehavior,
                         onSetShowGroups = repository::setShowGroups,
                         onSetShowProjects = repository::setShowProjects,
@@ -1261,6 +1271,19 @@ fun HermesApp(
                         onDownloadParakeet = { allowMetered ->
                             repository.downloadParakeetModel(allowMetered = allowMetered)
                         },
+                    )
+                }
+
+                ScreenRoute.Changelog -> {
+                    ChangelogScreen(
+                        entries = state.changelogEntries,
+                        isLoading = state.isLoadingChangelog,
+                        errorMessage = state.changelogError,
+                        availableUpdate = state.availableUpdate,
+                        onBack = ::popRoute,
+                        onRefresh = { repository.loadChangelog(force = true) },
+                        onCheckUpdates = { repository.checkForUpdates(force = true) },
+                        onOpenUpdateSheet = { showUpdateSheet = true },
                     )
                 }
 

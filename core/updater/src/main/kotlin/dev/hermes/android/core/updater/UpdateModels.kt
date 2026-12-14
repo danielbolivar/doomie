@@ -48,7 +48,18 @@ data class GitHubReleaseDto(
     val body: String = "",
     @SerialName("html_url")
     val htmlUrl: String = "",
+    @SerialName("published_at")
+    val publishedAt: String = "",
+    val draft: Boolean = false,
     val assets: List<GitHubReleaseAssetDto> = emptyList(),
+)
+
+data class ReleaseChangelogEntry(
+    val tagName: String,
+    val title: String,
+    val publishedAtIso: String,
+    val bodyMarkdown: String,
+    val htmlUrl: String,
 )
 
 data class ReleaseInfo(

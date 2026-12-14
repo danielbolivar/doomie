@@ -134,6 +134,61 @@ class GitHubReleaseUpdater(
         }
     }
 
+    suspend fun fetchReleaseHistory(
+        currentVersionName: String,
+        limit: Int = 20,
+    ): Result<List<ReleaseChangelogEntry>> {
+        return try {
+            val response: HttpResponse = client.get(
+                "https://api.github.com/repos/$owner/$repo/releases?per_page=${limit.coerceIn(1, 50)}",
+            ) {
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                header(HttpHeaders.UserAgent, "doomie-android/$currentVersionName")
+            }
+            if (!response.status.isSuccess()) {
+                return Result.failure(IllegalStateException("GitHub returned ${response.status.value}"))
+            }
+            val dtos: List<GitHubReleaseDto> = response.body()
+            val entries = dtos
+                .filterNot { it.draft }
+                .map { dto ->
+                    val cleanedBody = sanitizeReleaseBodyForChangelog(dto.body, dto.tagName)
+                    ReleaseChangelogEntry(
+                        tagName = dto.tagName,
+                        title = dto.name.ifBlank { dto.tagName },
+                        publishedAtIso = dto.publishedAt,
+                        bodyMarkdown = cleanedBody.ifBlank { "Stability improvements and bug fixes." },
+                        htmlUrl = dto.htmlUrl.ifBlank {
+                            "https://github.com/$owner/$repo/releases/tag/${dto.tagName}"
+                        },
+                    )
+                }
+            Result.success(entries)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(IllegalStateException(formatUserFacingError(err, fallback = "Could not load changelog"), err))
+        }
+    }
+
+    private fun sanitizeReleaseBodyForChangelog(rawBody: String, tagName: String): String {
+        val versionCodePattern = Regex("""(?i)\s*\((?:version\s*code|code\s*version)\s*\d+\)""")
+        val fullChangelogLine = Regex("""(?i)^\s*\*\*Full Changelog\*\*:.*$""")
+        val headingPattern = Regex("""(?i)^##\s*What's new in\s+${Regex.escape(tagName)}\s*$""")
+        val duplicateTitleLine = Regex("""(?i)^Doomie\s+${Regex.escape(tagName)}\s*$""")
+        return rawBody
+            .replace("\r\n", "\n")
+            .lines()
+            .map { line -> versionCodePattern.replace(line, "").trimEnd() }
+            .filterNot { line ->
+                val t = line.trim()
+                headingPattern.matches(t) || duplicateTitleLine.matches(t) || fullChangelogLine.matches(t)
+            }
+            .joinToString("\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+    }
+
     suspend fun downloadAndVerify(
         release: ReleaseInfo,
         updatesDir: File,

@@ -919,4 +919,17 @@
     <string name="widget_routine_running">Activa</string>
     <string name="widget_routine_paused">Pausada</string>
     <string name="widget_routine_error">Error</string>
+
+    <!-- v0.6.10: Toggle de Silencios, Mensajes entre Agentes y Pantalla de Changelog -->
+    <string name="settings_silent_replies_title">Mostrar respuestas silenciosas</string>
+    <string name="settings_silent_replies_desc">Muestra los avisos de recibido en silencio en chats y grupos</string>
+    <string name="chat_inter_agent_note_from">Nota de %1$s</string>
+    <string name="chat_inter_agent_no_reply">Sin respuesta requerida</string>
+    <string name="changelog_title">Novedades</string>
+    <string name="changelog_loading">Cargando historial de versiones…</string>
+    <string name="changelog_empty">Todavía no hay versiones publicadas</string>
+    <string name="changelog_installed_badge">Instalada</string>
+    <string name="changelog_new_badge">Nueva</string>
+    <string name="changelog_view_on_github">Ver en GitHub</string>
+    <string name="settings_open_changelog_a11y">Abrir historial de cambios</string>
 </resources>

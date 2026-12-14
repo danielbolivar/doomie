@@ -919,4 +919,17 @@
     <string name="widget_routine_running">Running</string>
     <string name="widget_routine_paused">Paused</string>
     <string name="widget_routine_error">Error</string>
+
+    <!-- v0.6.10: Silent Replies Toggle, Quiet Inter-Agent Handoffs & Changelog Screen -->
+    <string name="settings_silent_replies_title">Show silent replies</string>
+    <string name="settings_silent_replies_desc">Display silent acknowledgements inside chats and groups</string>
+    <string name="chat_inter_agent_note_from">Note from %1$s</string>
+    <string name="chat_inter_agent_no_reply">No reply needed</string>
+    <string name="changelog_title">Changelog</string>
+    <string name="changelog_loading">Loading release history…</string>
+    <string name="changelog_empty">No releases published yet</string>
+    <string name="changelog_installed_badge">Installed</string>
+    <string name="changelog_new_badge">New</string>
+    <string name="changelog_view_on_github">View on GitHub</string>
+    <string name="settings_open_changelog_a11y">Open changelog</string>
 </resources>

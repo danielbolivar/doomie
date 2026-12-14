@@ -69,6 +69,7 @@ import dev.hermes.android.core.protocol.ResumedMessageDto
 import dev.hermes.android.core.protocol.TokenProvider
 import dev.hermes.android.core.protocol.parseGroupState
 import dev.hermes.android.core.updater.GitHubReleaseUpdater
+import dev.hermes.android.core.updater.ReleaseChangelogEntry
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.UpdateCheckResult
 import dev.hermes.android.core.updater.UpdateDownloadState
@@ -169,6 +170,9 @@ data class AppUiState(
     val availableUpdate: ReleaseInfo? = null,
     val updateStatusMessage: String? = null,
     val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
+    val changelogEntries: List<ReleaseChangelogEntry> = emptyList(),
+    val isLoadingChangelog: Boolean = false,
+    val changelogError: String? = null,
     val toastMessage: String? = null,
     val inAppBanner: InAppAlertBanner? = null,
     val chatScrollPositions: Map<String, Pair<Int, Int>> = emptyMap(),
@@ -204,18 +208,29 @@ data class AppUiState(
             val livePreview = live?.messages
                 ?.lastOrNull { m ->
                     m.text.isNotBlank() &&
-                        !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text))
+                        !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text)) &&
+                        (settings.showSilentAcknowledgements || !(m.author != MessageAuthor.USER && isIntentionalSilenceText(m.text)))
                 }
                 ?.text
                 ?.takeIf { it.isNotBlank() }
-            val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
+            val liveLastRealMsg = live?.messages?.lastOrNull { m ->
+                m.text.isNotBlank() &&
+                    !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text)) &&
+                    !(m.author != MessageAuthor.USER && isIntentionalSilenceText(m.text)) &&
+                    !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.InterAgentMessageParser.parse(m.text)?.noReplyNeeded == true)
+            }
+            val liveTailIsSilentOrRelay = live?.messages?.lastOrNull()?.let { tail ->
+                (tail.author != MessageAuthor.USER && isIntentionalSilenceText(tail.text)) ||
+                    (tail.author == MessageAuthor.USER && dev.hermes.android.core.model.InterAgentMessageParser.parse(tail.text)?.noReplyNeeded == true)
+            } == true
+            val liveTimestamp = liveLastRealMsg?.timestampLabel?.takeIf { it.isNotBlank() }
             val hasConversation = a.lastSessionId != null ||
                 a.canonicalSessionId != null ||
                 !a.lastActiveIso.isNullOrBlank() ||
                 !live?.messages.isNullOrEmpty()
             val resolvedTimestamp = if (hasConversation) {
                 dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(
-                    liveTimestamp ?: a.lastActiveIso ?: a.lastUpdatedLabel,
+                    liveTimestamp ?: if (liveTailIsSilentOrRelay) "" else (a.lastActiveIso ?: a.lastUpdatedLabel),
                 )
             } else {
                 dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(a.lastUpdatedLabel)
@@ -228,16 +243,16 @@ data class AppUiState(
                 dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(it)
             }.orEmpty()
             val rawPreview = livePreview ?: serverPreview
-            val cleanPreview = if (isIntentionalSilenceText(rawPreview)) {
-                "Acknowledged silently"
+            val cleanPreview = formatHomePreviewText(rawPreview, settings.showSilentAcknowledgements)
+            val agentActivityMillis = if (liveTailIsSilentOrRelay) {
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp) ?: 0L
             } else {
-                dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(rawPreview)
+                listOfNotNull(
+                    dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(a.lastActiveIso),
+                    dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp),
+                    dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(a.lastUpdatedLabel),
+                ).maxOrNull() ?: 0L
             }
-            val agentActivityMillis = listOfNotNull(
-                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(a.lastActiveIso),
-                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp),
-                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(a.lastUpdatedLabel),
-            ).maxOrNull() ?: 0L
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.AGENT,
@@ -280,11 +295,22 @@ data class AppUiState(
             val livePreview = live?.messages
                 ?.lastOrNull { m ->
                     m.text.isNotBlank() &&
-                        !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text))
+                        !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text)) &&
+                        (settings.showSilentAcknowledgements || !(m.author != MessageAuthor.USER && isIntentionalSilenceText(m.text)))
                 }
                 ?.text
                 ?.takeIf { it.isNotBlank() }
-            val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
+            val liveLastRealGroupMsg = live?.messages?.lastOrNull { m ->
+                m.text.isNotBlank() &&
+                    !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text)) &&
+                    !(m.author != MessageAuthor.USER && isIntentionalSilenceText(m.text)) &&
+                    !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.InterAgentMessageParser.parse(m.text)?.noReplyNeeded == true)
+            }
+            val liveGroupTailIsSilent = live?.messages?.lastOrNull()?.let { tail ->
+                (tail.author != MessageAuthor.USER && isIntentionalSilenceText(tail.text)) ||
+                    (tail.author == MessageAuthor.USER && dev.hermes.android.core.model.InterAgentMessageParser.parse(tail.text)?.noReplyNeeded == true)
+            } == true
+            val liveTimestamp = liveLastRealGroupMsg?.timestampLabel?.takeIf { it.isNotBlank() }
             val groupDraft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
                 ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
                 ?.takeIf { it.isNotBlank() }
@@ -292,16 +318,16 @@ data class AppUiState(
                 dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(it)
             }.orEmpty()
             val rawGroupPreview = livePreview ?: serverGroupPreview
-            val cleanGroupPreview = if (isIntentionalSilenceText(rawGroupPreview)) {
-                "Acknowledged silently"
+            val cleanGroupPreview = formatHomePreviewText(rawGroupPreview, settings.showSilentAcknowledgements)
+            val groupActivityMillis = if (liveGroupTailIsSilent) {
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp) ?: 0L
             } else {
-                dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(rawGroupPreview)
+                listOfNotNull(
+                    dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(g.lastActiveIso),
+                    dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp),
+                    dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(g.lastUpdatedLabel),
+                ).maxOrNull() ?: 0L
             }
-            val groupActivityMillis = listOfNotNull(
-                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(g.lastActiveIso),
-                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp),
-                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(g.lastUpdatedLabel),
-            ).maxOrNull() ?: 0L
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.GROUP,
@@ -3163,15 +3189,44 @@ class HermesRepository(
 
     fun stopStreaming(sessionKey: String) {
         val session = _state.value.sessions[sessionKey] ?: return
+        val streamLive = _state.value.settings.streamRepliesLive
         scope.launch(ioDispatcher) {
             runCatching { gateway.interruptSession(session.id) }
         }
 
+        val cleanedMessages = session.messages.mapNotNull { msg ->
+            val settledTools = if (msg.toolSteps.any { it.isRunning }) {
+                msg.toolSteps.map { it.copy(isRunning = false) }
+            } else {
+                msg.toolSteps
+            }
+            if (msg.isStreaming) {
+                val visibleText = if (streamLive) msg.text else ""
+                if (visibleText.isBlank() && msg.attachments.isEmpty() && settledTools.isEmpty()) {
+                    null
+                } else {
+                    msg.copy(
+                        text = visibleText,
+                        isStreaming = false,
+                        toolSteps = settledTools,
+                    )
+                }
+            } else if (settledTools !== msg.toolSteps) {
+                msg.copy(toolSteps = settledTools)
+            } else {
+                msg
+            }
+        }
+
         val updated = session.copy(
-            messages = session.messages.map { it.copy(isStreaming = false) },
+            messages = cleanedMessages,
             isStreaming = false,
             activeMood = BuddyMood.IDLE,
             activeToolLabel = null,
+            activeThinkingText = "",
+            pendingApproval = null,
+            pendingClarify = null,
+            pendingSensitivePrompt = null,
         )
         _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
         persistSessionAsync(sessionKey, updated)
@@ -3791,8 +3846,12 @@ class HermesRepository(
                             } ?: g.lastPreview,
                             lastUpdatedLabel = latestPreviewMsg?.timestampLabel?.takeIf { it.isNotBlank() }
                                 ?: g.lastUpdatedLabel,
-                            lastActiveIso = logEvents.lastOrNull { it.createdAt.isNotBlank() }?.createdAt
-                                ?: g.lastActiveIso,
+                            lastActiveIso = logEvents.lastOrNull { ev ->
+                                ev.createdAt.isNotBlank() &&
+                                    !ev.passed &&
+                                    ev.text.isNotBlank() &&
+                                    !isIntentionalSilenceText(ev.text)
+                            }?.createdAt ?: g.lastActiveIso,
                             pausedDiscussionEventId = resolvedPausedDiscussionId,
                             pendingGroupRetries = pendingRetries,
                             groupLastError = groupLastError,
@@ -5302,6 +5361,43 @@ class HermesRepository(
         scope.launch(ioDispatcher) { prefs.setStreamRepliesLive(enabled) }
     }
 
+    fun setShowSilentAcknowledgements(enabled: Boolean) {
+        _state.update { st -> st.copy(settings = st.settings.copy(showSilentAcknowledgements = enabled)) }
+        scope.launch(ioDispatcher) { prefs.setShowSilentAcknowledgements(enabled) }
+    }
+
+    fun loadChangelog(force: Boolean = false) {
+        val current = _state.value
+        if (current.isLoadingChangelog) return
+        if (!force && current.changelogEntries.isNotEmpty()) return
+        _state.update { it.copy(isLoadingChangelog = true, changelogError = null) }
+        scope.launch(ioDispatcher) {
+            val result = updater.fetchReleaseHistory(
+                currentVersionName = BuildConfig.VERSION_NAME,
+                limit = 20,
+            )
+            result.fold(
+                onSuccess = { entries ->
+                    _state.update {
+                        it.copy(
+                            changelogEntries = entries,
+                            isLoadingChangelog = false,
+                            changelogError = null,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            isLoadingChangelog = false,
+                            changelogError = err.message ?: "Could not load changelog",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
     fun setGlobalBuddyVisorHex(visorHex: Long) {
         _state.update { st ->
             val nextAgents = st.agents.map { it.copy(visorHex = visorHex) }
@@ -6541,8 +6637,16 @@ class HermesRepository(
                                             finalPreviewText.isNotBlank() -> finalPreviewText
                                             else -> ag.lastPreview
                                         },
-                                        lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
-                                        lastActiveIso = java.time.Instant.ofEpochMilli(nowMillis()).toString(),
+                                        lastUpdatedLabel = if (suppressNoiseAlert) {
+                                            ag.lastUpdatedLabel
+                                        } else {
+                                            dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis())
+                                        },
+                                        lastActiveIso = if (suppressNoiseAlert) {
+                                            ag.lastActiveIso
+                                        } else {
+                                            java.time.Instant.ofEpochMilli(nowMillis()).toString()
+                                        },
                                         unreadCount = if (!isViewingChat && !suppressNoiseAlert && finalPreviewText.isNotBlank()) ag.unreadCount + 1 else ag.unreadCount,
                                     )
                                 } else {
@@ -7340,16 +7444,28 @@ class HermesRepository(
                 null
             }
 
+            val msgId = dto.id.ifBlank { "res-$idx-${dto.seq}" }
+            val (parsedBody, inlineAttachments) = extractServerInlineAttachments(body, msgId)
+            val mergedAttachments = if (inlineAttachments.isEmpty()) {
+                dto.attachments
+            } else {
+                val existingPaths = dto.attachments.mapNotNullTo(HashSet()) { it.stagedServerPath }
+                dto.attachments + inlineAttachments.filter { it.stagedServerPath !in existingPaths }
+            }
+            if (parsedBody.isEmpty() && mergedAttachments.isEmpty() && attachedTools.isEmpty()) {
+                return@forEachIndexed
+            }
+
             out += ChatMessage(
-                id = dto.id.ifBlank { "res-$idx-${dto.seq}" },
+                id = msgId,
                 author = msgAuthor,
                 senderName = dto.senderName.ifBlank { ag?.displayName.orEmpty() },
                 senderAccentHex = ag?.accentHex ?: 0xFF60A5FA,
-                text = body,
+                text = parsedBody,
                 timestampLabel = formatMessageTimestamp(dto.createdAt),
                 thinkingText = attachedThinking,
                 toolSteps = attachedTools,
-                attachments = dto.attachments,
+                attachments = mergedAttachments,
                 senderId = dto.senderId,
                 seq = dto.seq,
             )
@@ -7447,11 +7563,11 @@ class HermesRepository(
                 .filter { it.author == MessageAuthor.USER && it.isSteer }
                 .mapNotNull { normalizeMergeText(it.text).takeIf { s -> s.isNotEmpty() } }
                 .toMutableList()
-            val localAttachmentsByNormText = local
+            val localAttachmentCandidates = local
                 .filter { it.author == MessageAuthor.USER && it.attachments.isNotEmpty() }
-                .associateBy { normalizeMergeText(it.text) }
-
+                .toMutableList()
             val matchedLocalVoiceIds = mutableSetOf<String>()
+            val matchedLocalAttachmentIds = mutableSetOf<String>()
 
             val enrichedServer = server.map { srv ->
                 if (srv.author != MessageAuthor.USER) {
@@ -7484,12 +7600,43 @@ class HermesRepository(
                             enriched = enriched.copy(isSteer = true)
                         }
                     }
-                    if (enriched.attachments.isEmpty() && srvNorm.isNotEmpty()) {
-                        val localAtts = localAttachmentsByNormText[srvNorm]?.attachments
-                        if (!localAtts.isNullOrEmpty()) enriched.copy(attachments = localAtts) else enriched
-                    } else {
-                        enriched
+                    if (enriched.attachments.isNotEmpty()) {
+                        // Match local photo/file turn (including captionless photo-only turns) to preserve instant previewUri
+                        val localMatch = localAttachmentCandidates.firstOrNull { cand ->
+                            cand.id !in matchedLocalAttachmentIds &&
+                                (normalizeMergeText(cand.text) == srvNorm ||
+                                    cand.attachments.any { la ->
+                                        !la.stagedServerPath.isNullOrBlank() &&
+                                            enriched.attachments.any { sa -> sa.stagedServerPath == la.stagedServerPath }
+                                    })
+                        }
+                        if (localMatch != null) {
+                            matchedLocalAttachmentIds += localMatch.id
+                            val mergedAtts = enriched.attachments.mapIndexed { idx, sa ->
+                                val la = localMatch.attachments.firstOrNull {
+                                    !it.stagedServerPath.isNullOrBlank() && it.stagedServerPath == sa.stagedServerPath
+                                } ?: localMatch.attachments.getOrNull(idx)
+                                if (la != null) {
+                                    sa.copy(
+                                        previewUri = sa.previewUri ?: la.previewUri,
+                                        localFilePath = sa.localFilePath ?: la.localFilePath,
+                                    )
+                                } else {
+                                    sa
+                                }
+                            }
+                            enriched = enriched.copy(attachments = mergedAtts)
+                        }
+                    } else if (srvNorm.isNotEmpty()) {
+                        val localMatch = localAttachmentCandidates.firstOrNull { cand ->
+                            cand.id !in matchedLocalAttachmentIds && normalizeMergeText(cand.text) == srvNorm
+                        }
+                        if (localMatch != null) {
+                            matchedLocalAttachmentIds += localMatch.id
+                            enriched = enriched.copy(attachments = localMatch.attachments)
+                        }
                     }
+                    enriched
                 }
             }.toMutableList()
 
@@ -7499,7 +7646,12 @@ class HermesRepository(
                 .filter { it.author == MessageAuthor.USER }
                 .map { normalizeMergeText(it.text) }
                 .toMutableList()
+            val recentServerAttachmentCount = enrichedServer
+                .takeLast(24)
+                .count { it.author == MessageAuthor.USER && it.attachments.isNotEmpty() }
+            var remainingServerAttachmentMatches = recentServerAttachmentCount
 
+            val localHasStreamingAgent = local.any { it.author == MessageAuthor.AGENT && it.isStreaming }
             val optimisticTail = mutableListOf<ChatMessage>()
             for (msg in local) {
                 val hasActiveOutbox = msg.outboxStatus == OutboxStatus.PENDING ||
@@ -7507,32 +7659,33 @@ class HermesRepository(
                     msg.isPendingSend
                 val isQueuedSteer = msg.isSteer && msg.isPendingSend
                 val isActivelyTranscribing = msg.voiceNote?.isTranscribing == true
-                val hasNonBlankContent = normalizeMergeText(msg.text).isNotEmpty() ||
-                    normalizeMergeText(msg.voiceNote?.transcript.orEmpty()).isNotEmpty() ||
-                    msg.attachments.isNotEmpty()
-                // Preserve genuinely in-flight/failed outbox items, actively transcribing voice notes,
-                // or freshly sent optimistic user turns with real content — never resurrect dead blank vn-*/u-* rows.
+                val norm = normalizeMergeText(msg.text)
+                val voiceNorm = normalizeMergeText(msg.voiceNote?.transcript.orEmpty())
+                val effectiveNorm = norm.ifEmpty { voiceNorm }
+                // Preserve genuinely in-flight/failed outbox items, queued steers, actively transcribing
+                // voice notes, or a freshly submitted text turn paired with an active streaming reply.
+                // Settled captionless photo/attachment u-* turns (outboxStatus == null) are authoritative
+                // on the server and must NEVER resurrect as zombies at the bottom of the chat.
                 val isOptimisticUser = msg.author == MessageAuthor.USER && (
                     hasActiveOutbox ||
                         isQueuedSteer ||
                         isActivelyTranscribing ||
-                        ((msg.id.startsWith("u-") || msg.id.startsWith("vn-")) && hasNonBlankContent)
+                        ((msg.id.startsWith("u-") || msg.id.startsWith("vn-")) && effectiveNorm.isNotEmpty() && localHasStreamingAgent)
                     )
                 val isLiveAgent = msg.author == MessageAuthor.AGENT && (
                     msg.isStreaming || msg.id.startsWith("live-") || msg.id.startsWith("interim-")
                     )
                 if (isOptimisticUser) {
-                    if (msg.id in serverIds || msg.id in matchedLocalVoiceIds) continue
-                    val norm = normalizeMergeText(msg.text)
-                    val voiceNorm = normalizeMergeText(msg.voiceNote?.transcript.orEmpty())
-                    val effectiveNorm = norm.ifEmpty { voiceNorm }
+                    if (msg.id in serverIds || msg.id in matchedLocalVoiceIds || msg.id in matchedLocalAttachmentIds) continue
                     if (effectiveNorm.isNotEmpty() && !isActivelyTranscribing) {
                         val matchIdx = recentServerUserTexts.indexOf(effectiveNorm)
                         if (matchIdx >= 0) {
-                            // Server already persisted this user turn — never duplicate it at the tail
                             recentServerUserTexts.removeAt(matchIdx)
                             continue
                         }
+                    } else if (msg.attachments.isNotEmpty() && !hasActiveOutbox && remainingServerAttachmentMatches > 0) {
+                        remainingServerAttachmentMatches--
+                        continue
                     }
                     optimisticTail += msg
                 } else if (isLiveAgent && msg.isStreaming) {
@@ -7609,6 +7762,62 @@ internal fun isIntentionalSilenceText(text: String): Boolean {
     return SILENT_PREFIX_MARKERS.any { prefix ->
         normalized.startsWith("$prefix ") || depunctuated.startsWith("$prefix ")
     }
+}
+
+internal fun extractServerInlineAttachments(
+    rawText: String,
+    messageId: String,
+): Pair<String, List<ChatAttachment>> {
+    if (!rawText.contains("@image:", ignoreCase = true) && !rawText.contains("@file:", ignoreCase = true)) {
+        return rawText to emptyList()
+    }
+    val tokenRegex = Regex("""@(image|file):([^\s]+)""", RegexOption.IGNORE_CASE)
+    val attachments = mutableListOf<ChatAttachment>()
+    val cleaned = tokenRegex.replace(rawText) { match ->
+        val kind = match.groupValues[1].lowercase()
+        val path = match.groupValues[2].trim().trimEnd(',', ';', ')')
+        if (path.isNotBlank()) {
+            val isImage = kind == "image"
+            val name = path.substringAfterLast('/').ifBlank { if (isImage) "image.jpg" else "file" }
+            val ext = name.substringAfterLast('.', "").lowercase()
+            val mime = when (ext) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "heic", "heif" -> "image/heic"
+                "pdf" -> "application/pdf"
+                "txt", "md" -> "text/plain"
+                else -> if (isImage) "image/jpeg" else "application/octet-stream"
+            }
+            attachments += ChatAttachment(
+                id = "$messageId-inline-${attachments.size}",
+                name = name,
+                mimeType = mime,
+                sizeBytes = 0L,
+                isImage = isImage,
+                stagedServerPath = path,
+            )
+            ""
+        } else {
+            match.value
+        }
+    }.replace(Regex("""\n{3,}"""), "\n\n").trim()
+    return cleaned to attachments
+}
+
+internal fun formatHomePreviewText(raw: String, showSilent: Boolean): String {
+    if (isIntentionalSilenceText(raw)) {
+        return if (showSilent) "Acknowledged silently" else ""
+    }
+    dev.hermes.android.core.model.InterAgentMessageParser.parse(raw)?.let { relay ->
+        return if (relay.previewLine.isNotBlank()) {
+            "Note from ${relay.senderName}: ${relay.previewLine}"
+        } else {
+            "Note from ${relay.senderName}"
+        }
+    }
+    return dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(raw)
 }
 
 internal fun isInterAgentTriggerText(text: String): Boolean {

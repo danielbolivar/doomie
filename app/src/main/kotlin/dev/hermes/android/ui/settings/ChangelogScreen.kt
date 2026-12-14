@@ -1,0 +1,417 @@
+package dev.hermes.android.ui.settings
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.hermes.android.BuildConfig
+import dev.hermes.android.R
+import dev.hermes.android.core.model.TimestampFormat
+import dev.hermes.android.core.updater.ReleaseChangelogEntry
+import dev.hermes.android.core.updater.ReleaseInfo
+import dev.hermes.android.core.updater.SemVer
+import dev.hermes.android.ui.components.RichMarkdown
+import dev.hermes.android.ui.components.tintaMinTouchTarget
+import dev.hermes.android.ui.theme.MintHaptics
+import dev.hermes.android.ui.theme.Tinta
+import dev.hermes.android.ui.theme.tactilePress
+
+/**
+ * Full-screen flat Tinta Changelog screen opened when tapping the Doomie version footer in Settings.
+ * Fetches real GitHub release history and renders each release cleanly with RichMarkdown.
+ */
+@Composable
+fun ChangelogScreen(
+    entries: List<ReleaseChangelogEntry>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    availableUpdate: ReleaseInfo?,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val view = LocalView.current
+    val context = LocalContext.current
+    val installedVer = remember { SemVer.parse(BuildConfig.VERSION_NAME) }
+
+    LaunchedEffect(Unit) {
+        if (entries.isEmpty() && !isLoading) {
+            onRefresh()
+        }
+    }
+
+    Scaffold(
+        containerColor = colors.bg,
+        contentWindowInsets = WindowInsets.safeDrawing.only(
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+        ),
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bg)
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onBack()
+                        },
+                        modifier = Modifier.testTag("changelog_back_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = colors.ink,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.changelog_title),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (availableUpdate != null) {
+                        val installInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .tintaMinTouchTarget()
+                                .tactilePress(installInteraction, 0.94f)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                                .clickable(interactionSource = installInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    onOpenUpdateSheet()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_install),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onPrimary,
+                            )
+                        }
+                    } else {
+                        val checkInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .tintaMinTouchTarget()
+                                .tactilePress(checkInteraction, 0.94f)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .clickable(interactionSource = checkInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    onCheckUpdates()
+                                    onRefresh()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .testTag("changelog_check_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_check),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+            }
+        },
+    ) { innerPadding ->
+        when {
+            isLoading && entries.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .testTag("changelog_loading"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.accent,
+                        )
+                        Text(
+                            text = stringResource(R.string.changelog_loading),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    }
+                }
+            }
+
+            errorMessage != null && entries.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(horizontal = 28.dp)
+                        .testTag("changelog_error"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary,
+                        )
+                        val retryInteraction = remember { MutableInteractionSource() }
+                        Row(
+                            modifier = Modifier
+                                .tintaMinTouchTarget()
+                                .tactilePress(retryInteraction, 0.95f)
+                                .clip(CircleShape)
+                                .background(colors.surface)
+                                .clickable(interactionSource = retryInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    onRefresh()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = colors.ink,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.action_try_again),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.ink,
+                            )
+                        }
+                    }
+                }
+            }
+
+            entries.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(horizontal = 28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.changelog_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .testTag("changelog_list"),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                ) {
+                    itemsIndexed(
+                        items = entries,
+                        key = { _, item -> item.tagName },
+                    ) { index, entry ->
+                        val entryVer = remember(entry.tagName) { SemVer.parse(entry.tagName) }
+                        val isInstalled = installedVer != null && entryVer != null && entryVer == installedVer
+                        val isNewer = installedVer != null && entryVer != null && entryVer > installedVer
+                        val dateLabel = remember(entry.publishedAtIso) {
+                            TimestampFormat.formatSmartTimestamp(entry.publishedAtIso)
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 18.dp)
+                                .testTag("changelog_entry_${entry.tagName}"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = entry.tagName,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                )
+                                if (isInstalled) {
+                                    Text(
+                                        text = stringResource(R.string.changelog_installed_badge),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                        ),
+                                        color = colors.accent,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(colors.accent.copy(alpha = 0.14f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                } else if (isNewer) {
+                                    Text(
+                                        text = stringResource(R.string.changelog_new_badge),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                        ),
+                                        color = colors.onPrimary,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(colors.primary)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (dateLabel.isNotBlank()) {
+                                    Text(
+                                        text = dateLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkDim,
+                                    )
+                                }
+                            }
+
+                            RichMarkdown(
+                                markdown = entry.bodyMarkdown,
+                                modifier = Modifier.fillMaxWidth(),
+                                textColor = colors.inkSecondary,
+                            )
+
+                            if (entry.htmlUrl.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            MintHaptics.tap(view)
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(entry.htmlUrl)),
+                                                )
+                                            }
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.changelog_view_on_github),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkMuted,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.OpenInNew,
+                                        contentDescription = null,
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (index < entries.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

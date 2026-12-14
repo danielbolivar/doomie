@@ -48,6 +48,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -269,6 +270,8 @@ import dev.hermes.android.core.model.ClarifyQuestionKind
 import dev.hermes.android.core.model.ClarifyRequest
 import dev.hermes.android.core.model.GroupMemberStatus
 import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.InterAgentMessageParser
+import dev.hermes.android.core.model.InterAgentRelayMessage
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.MessageUsage
 import dev.hermes.android.core.model.OutboxStatus
@@ -366,6 +369,7 @@ fun ChatScreen(
     onSendQueuedFollowUpNow: (followUpId: String) -> Unit = {},
     showUsageMetrics: Boolean = false,
     streamRepliesLive: Boolean = true,
+    showSilentAcknowledgements: Boolean = true,
     initialFocusMessageId: String? = null,
     initialHighlightQuery: String = "",
     voiceState: VoiceEngineState = VoiceEngineState(),
@@ -431,7 +435,12 @@ fun ChatScreen(
     }
 
     val lastMessage = session.messages.lastOrNull()
-    val timelineItems = remember(session.messages) { buildChatTimelineItems(session.messages) }
+    val timelineItems = remember(session.messages, showSilentAcknowledgements) {
+        buildChatTimelineItems(
+            messages = session.messages,
+            includeSilentReceipts = showSilentAcknowledgements,
+        )
+    }
     val activeGroupMembers = remember(session.kind, session.groupMembers) {
         if (session.kind == HomeItemKind.GROUP) {
             session.groupMembers.filter {
@@ -2806,11 +2815,13 @@ fun ChatScreen(
                                         )
                                     }
 
-                                SilentReceiptRow(
-                                    agents = resolvedEntries,
-                                    isGroupChat = session.kind == HomeItemKind.GROUP,
-                                    isDimmed = activeActionMessageId != null,
-                                )
+                                if (showSilentAcknowledgements) {
+                                    SilentReceiptRow(
+                                        agents = resolvedEntries,
+                                        isGroupChat = session.kind == HomeItemKind.GROUP,
+                                        isDimmed = activeActionMessageId != null,
+                                    )
+                                }
                             }
                         }
 
@@ -2935,6 +2946,7 @@ fun ChatScreen(
                                     },
                                     showUsageMetrics = showUsageMetrics,
                                     streamRepliesLive = streamRepliesLive,
+                                    allAgents = allAgents,
                                     onJumpToQuotedText = { quotedSnippet ->
                                         val normQuote = normalizeForQuoteMatch(quotedSnippet)
                                         val normReply = normalizeForQuoteMatch(
@@ -3304,9 +3316,37 @@ fun ChatScreen(
                             stickToBottom = true
                             scope.launch {
                                 val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                listState.animateScrollToItem(lastIdx, 100_000)
-                                if (listState.canScrollForward) {
-                                    listState.scrollToItem(lastIdx, 100_000)
+                                val smoothSpec = tween<Float>(
+                                    durationMillis = 300,
+                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                                )
+                                val tailVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+                                if (tailVisible != null) {
+                                    val targetBottom = tailVisible.offset + tailVisible.size + listState.layoutInfo.afterContentPadding
+                                    val delta = (targetBottom - listState.layoutInfo.viewportEndOffset).toFloat()
+                                    if (delta > 1f) {
+                                        listState.animateScrollBy(delta, animationSpec = smoothSpec)
+                                    }
+                                } else {
+                                    val currentLastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                    if (lastIdx - currentLastVisible > 14) {
+                                        listState.scrollToItem((lastIdx - 5).coerceAtLeast(0))
+                                    }
+                                    listState.animateScrollToItem(lastIdx)
+                                    val settledTail = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+                                    if (settledTail != null) {
+                                        val targetBottom = settledTail.offset + settledTail.size + listState.layoutInfo.afterContentPadding
+                                        val remaining = (targetBottom - listState.layoutInfo.viewportEndOffset).toFloat()
+                                        if (remaining > 1f) {
+                                            listState.animateScrollBy(
+                                                remaining,
+                                                animationSpec = tween(
+                                                    durationMillis = 220,
+                                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                                                ),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4560,6 +4600,7 @@ private fun ChatMessageRow(
     onImageClick: (String) -> Unit = {},
     showUsageMetrics: Boolean = false,
     streamRepliesLive: Boolean = true,
+    allAgents: List<AgentProfile> = emptyList(),
 ) {
     val colors = Tinta.colors
     val context = LocalContext.current
@@ -4574,8 +4615,16 @@ private fun ChatMessageRow(
             null
         }
     }
+    val interAgentRelay = remember(message.author, message.text, message.voiceNote, syntheticEvent) {
+        if (message.author == MessageAuthor.USER && message.voiceNote == null && syntheticEvent == null) {
+            InterAgentMessageParser.parse(message.text)
+        } else {
+            null
+        }
+    }
     val hasCopyableContent = message.author != MessageAuthor.SYSTEM &&
         syntheticEvent == null &&
+        interAgentRelay == null &&
         !message.isStreaming &&
         copyableText.isNotBlank()
     val latestOnOpenActionMenu by rememberUpdatedState(onOpenActionMenu)
@@ -4806,6 +4855,14 @@ private fun ChatMessageRow(
         SyntheticInternalEventRow(
             messageId = message.id,
             event = syntheticEvent,
+        )
+    } else if (interAgentRelay != null) {
+        InterAgentRelayRow(
+            messageId = message.id,
+            relay = interAgentRelay,
+            exactTimeLabel = exactTimeLabel,
+            allAgents = allAgents,
+            onImageClick = onImageClick,
         )
     } else if (message.author == MessageAuthor.USER) {
         val effectiveOutboxStatus = message.outboxStatus ?: if (message.isPendingSend && !message.isSteer) OutboxStatus.PENDING else null
@@ -6361,6 +6418,128 @@ private fun coalesceToolSteps(steps: List<ToolStep>): List<DisplayToolEntry> {
         }
     }
     return result
+}
+
+@Composable
+private fun InterAgentRelayRow(
+    messageId: String,
+    relay: InterAgentRelayMessage,
+    exactTimeLabel: String,
+    allAgents: List<AgentProfile>,
+    onImageClick: (String) -> Unit,
+) {
+    val colors = Tinta.colors
+    val view = LocalView.current
+    var expanded by rememberSaveable("relay_$messageId") { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(180),
+        label = "inter-agent-relay-chevron",
+    )
+    val matchedSender = remember(relay.senderHandle, relay.senderName, allAgents) {
+        val handle = relay.senderHandle?.lowercase()
+        val nameLower = relay.senderName.lowercase()
+        allAgents.firstOrNull { ag ->
+            (handle != null && (ag.id.equals(handle, ignoreCase = true) || ag.displayName.equals(handle, ignoreCase = true))) ||
+                ag.displayName.equals(nameLower, ignoreCase = true) ||
+                ag.id.equals(nameLower, ignoreCase = true)
+        }
+    }
+    val senderAccent = Color(matchedSender?.accentHex ?: 0xFF818CF8L)
+    val senderShape = matchedSender?.buddyShape ?: BuddyShape.defaultFor(relay.senderHandle ?: relay.senderName)
+    val notePrefix = stringResource(R.string.chat_inter_agent_note_from, relay.senderName)
+    val summaryText = remember(notePrefix, relay.previewLine) {
+        if (relay.previewLine.isNotBlank()) "$notePrefix · ${relay.previewLine}" else notePrefix
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("inter_agent_relay_row_$messageId"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = MintTouch.chip)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    MintHaptics.tick(view)
+                    expanded = !expanded
+                }
+                .padding(vertical = 3.dp)
+                .testTag("inter_agent_relay_toggle_$messageId"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AgentAvatar(
+                mood = BuddyMood.IDLE,
+                size = 18.dp,
+                accentColor = senderAccent,
+                avatarDataUrl = matchedSender?.avatarDataUrl,
+                buddyShape = senderShape,
+                animationSeed = "relay-${matchedSender?.id ?: relay.senderName}",
+            )
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = stringResource(
+                    if (expanded) R.string.chat_hide_details else R.string.chat_show_details,
+                ),
+                tint = colors.inkMuted,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 4.dp, top = 2.dp, bottom = 4.dp)
+                    .testTag("inter_agent_relay_details_$messageId"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(senderAccent.copy(alpha = 0.72f)),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RichMarkdown(
+                        markdown = relay.bodyMarkdown,
+                        modifier = Modifier.fillMaxWidth(),
+                        textColor = colors.inkSecondary,
+                        onImageClick = onImageClick,
+                    )
+                    val footerMeta = buildList {
+                        if (relay.noReplyNeeded) add(stringResource(R.string.chat_inter_agent_no_reply))
+                        if (exactTimeLabel.isNotBlank()) add(exactTimeLabel)
+                    }.joinToString(" · ")
+                    if (footerMeta.isNotBlank()) {
+                        Text(
+                            text = footerMeta,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = colors.inkDim,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -8544,7 +8723,10 @@ internal fun isSilentReply(msg: ChatMessage): Boolean {
         dev.hermes.android.data.isIntentionalSilenceText(msg.text)
 }
 
-internal fun buildChatTimelineItems(messages: List<ChatMessage>): List<ChatTimelineItem> {
+internal fun buildChatTimelineItems(
+    messages: List<ChatMessage>,
+    includeSilentReceipts: Boolean = true,
+): List<ChatTimelineItem> {
     if (messages.isEmpty()) return emptyList()
     val result = mutableListOf<ChatTimelineItem>()
     var idx = 0
@@ -8561,7 +8743,10 @@ internal fun buildChatTimelineItems(messages: List<ChatMessage>): List<ChatTimel
                 group.add(messages[idx])
                 idx++
             }
-            result.add(ChatTimelineItem.SilentReceiptGroup(messages = group, firstMessageIndex = groupStart))
+            val hasActivityToKeep = group.any { it.toolSteps.isNotEmpty() || !it.thinkingText.isNullOrBlank() }
+            if (includeSilentReceipts || hasActivityToKeep) {
+                result.add(ChatTimelineItem.SilentReceiptGroup(messages = group, firstMessageIndex = groupStart))
+            }
         } else {
             result.add(ChatTimelineItem.MessageItem(message = current, messageIndex = idx))
             idx++

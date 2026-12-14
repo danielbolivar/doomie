@@ -220,6 +220,8 @@ fun SettingsConnectScreen(
     onSetGlobalBuddyVisorHex: (Long) -> Unit = {},
     onSetShowUsageMetrics: (Boolean) -> Unit = {},
     onSetStreamRepliesLive: (Boolean) -> Unit = {},
+    onSetShowSilentAcknowledgements: (Boolean) -> Unit = {},
+    onOpenChangelog: () -> Unit = {},
     onSetBusySendBehavior: (BusySendBehavior) -> Unit = {},
     onSetShowGroups: (Boolean) -> Unit = {},
     onSetShowProjects: (Boolean) -> Unit = {},
@@ -643,37 +645,68 @@ fun SettingsConnectScreen(
                                 )
                             }
 
-                            // 4. Compact App version block
+                            // 4. Compact App version block (tap Doomie row for full-screen Changelog; Check stays dedicated)
                             TintaSettingsBlock {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    DoomieB1Badge(size = 38.dp)
-
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    val changelogInteraction = remember { MutableInteractionSource() }
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .tactilePress(changelogInteraction, 0.98f)
+                                            .clip(RoundedCornerShape(MintShapes.sm))
+                                            .clickable(
+                                                interactionSource = changelogInteraction,
+                                                indication = null,
+                                                onClickLabel = stringResource(R.string.settings_open_changelog_a11y),
+                                            ) {
+                                                MintHaptics.tap(view)
+                                                onOpenChangelog()
+                                            }
+                                            .padding(vertical = 2.dp)
+                                            .testTag("settings_open_changelog"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.ink,
-                                        )
-                                        Text(
-                                            text = updateStatusMessage ?: if (availableUpdate != null) {
-                                                stringResource(R.string.settings_update_available, availableUpdate.versionTag)
-                                            } else {
-                                                stringResource(R.string.settings_up_to_date)
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (availableUpdate != null) colors.accent else colors.inkMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        DoomieB1Badge(size = 38.dp)
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = colors.ink,
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                    contentDescription = null,
+                                                    tint = colors.inkDim,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = updateStatusMessage ?: if (availableUpdate != null) {
+                                                    stringResource(R.string.settings_update_available, availableUpdate.versionTag)
+                                                } else {
+                                                    stringResource(R.string.settings_up_to_date)
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (availableUpdate != null) colors.accent else colors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
 
                                     if (availableUpdate != null) {
@@ -743,6 +776,7 @@ fun SettingsConnectScreen(
                                 onSelectGlobalVisor = onSetGlobalBuddyVisorHex,
                                 onSetShowUsageMetrics = onSetShowUsageMetrics,
                                 onSetStreamRepliesLive = onSetStreamRepliesLive,
+                                onSetShowSilentAcknowledgements = onSetShowSilentAcknowledgements,
                             )
                         }
 
@@ -1027,6 +1061,7 @@ private fun AppearanceSubpageContent(
     onSelectGlobalVisor: (Long) -> Unit,
     onSetShowUsageMetrics: (Boolean) -> Unit,
     onSetStreamRepliesLive: (Boolean) -> Unit,
+    onSetShowSilentAcknowledgements: (Boolean) -> Unit,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
@@ -1392,6 +1427,18 @@ private fun AppearanceSubpageContent(
                 onCheckedChange = { enabled ->
                     MintHaptics.toggle(view, enabled)
                     onSetShowUsageMetrics(enabled)
+                },
+            )
+            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+            CapabilitySwitchRow(
+                icon = Icons.Rounded.NotificationsOff,
+                title = stringResource(R.string.settings_silent_replies_title),
+                subtitle = stringResource(R.string.settings_silent_replies_desc),
+                checked = settings.showSilentAcknowledgements,
+                testTag = "settings_silent_replies_switch",
+                onCheckedChange = { enabled ->
+                    MintHaptics.toggle(view, enabled)
+                    onSetShowSilentAcknowledgements(enabled)
                 },
             )
         }
