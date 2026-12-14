@@ -9,6 +9,9 @@ package dev.hermes.android.core.model
 object PreviewTextFormatter {
     private val DIRECTIVE_BLOCK = Regex("""(?ms)^:{3,}\s*\w+[^\n]*\n.*?^:{3,}\s*$""")
     private val MEDIA_DIRECTIVE_LINE = Regex("""(?m)^\s*MEDIA:\S+.*$""")
+    private val KANBAN_CARD_LINE = Regex("""(?m)^\s*\[\[kanban:[^|\]]*\|[^|\]]*\|[^|\]]*\|[^|\]]*\|[^|\]]*\|([^\]]*)]]\s*$""")
+    private val KANBAN_DESC_LINE = Regex("""(?m)^\s*\[\[kanban-desc:[^\]]*]]\s*$""")
+    private val INLINE_ATTACHMENT_MARKER = Regex("""⟦\d+⟧""")
     private val CODE_FENCE_LINE = Regex("""^\s*(?:```|~~~).*$""")
     private val HORIZONTAL_RULE = Regex("""^\s*([-*_])(?:\s*\1){2,}\s*$""")
     private val HEADING_PREFIX = Regex("""^\s{0,3}#{1,6}\s+""")
@@ -30,6 +33,9 @@ object PreviewTextFormatter {
             .replace('\r', '\n')
         cleaned = DIRECTIVE_BLOCK.replace(cleaned, " ")
         cleaned = MEDIA_DIRECTIVE_LINE.replace(cleaned, " ")
+        cleaned = KANBAN_DESC_LINE.replace(cleaned, " ")
+        cleaned = KANBAN_CARD_LINE.replace(cleaned) { m -> m.groupValues[1].trim() }
+        cleaned = INLINE_ATTACHMENT_MARKER.replace(cleaned, " ")
 
         val pieces = mutableListOf<String>()
         for (rawLine in cleaned.lines()) {

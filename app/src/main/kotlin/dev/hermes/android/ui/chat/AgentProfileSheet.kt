@@ -11,7 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,20 +26,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -385,37 +392,54 @@ fun AgentProfileSheet(
                     }
                 }
 
-                // Segmented toggle: Animated buddy vs Profile photo
-                Row(
+                // Segmented toggle with spring sliding thumb: Animated buddy vs Profile photo
+                val avatarModeIdx by animateFloatAsState(
+                    targetValue = if (avatarMode == AvatarPickerMode.PHOTO) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+                    label = "avatar-mode-thumb",
+                )
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CircleShape)
                         .background(colors.surface)
                         .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AvatarModeSegment(
-                        label = stringResource(R.string.agent_profile_animated_buddy),
-                        icon = Icons.Rounded.AutoAwesome,
-                        selected = avatarMode == AvatarPickerMode.BUDDY,
-                        tag = "avatar_mode_buddy",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            MintHaptics.segmentTick(view)
-                            avatarMode = AvatarPickerMode.BUDDY
-                        },
-                    )
-                    AvatarModeSegment(
-                        label = stringResource(R.string.agent_profile_photo_tab),
-                        icon = Icons.Rounded.PhotoLibrary,
-                        selected = avatarMode == AvatarPickerMode.PHOTO,
-                        tag = "avatar_mode_photo",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            MintHaptics.segmentTick(view)
-                            avatarMode = AvatarPickerMode.PHOTO
-                        },
-                    )
+                    val slotWidth = maxWidth / 2f
+                    Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = slotWidth * avatarModeIdx)
+                                .width(slotWidth)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(colors.primary),
+                        )
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            AvatarModeSegment(
+                                label = stringResource(R.string.agent_profile_animated_buddy),
+                                icon = Icons.Rounded.AutoAwesome,
+                                selected = avatarMode == AvatarPickerMode.BUDDY,
+                                tag = "avatar_mode_buddy",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    MintHaptics.segmentTick(view)
+                                    avatarMode = AvatarPickerMode.BUDDY
+                                },
+                            )
+                            AvatarModeSegment(
+                                label = stringResource(R.string.agent_profile_photo_tab),
+                                icon = Icons.Rounded.PhotoLibrary,
+                                selected = avatarMode == AvatarPickerMode.PHOTO,
+                                tag = "avatar_mode_photo",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    MintHaptics.segmentTick(view)
+                                    avatarMode = AvatarPickerMode.PHOTO
+                                },
+                            )
+                        }
+                    }
                 }
 
                 if (showTechnicalTags) {
@@ -916,11 +940,15 @@ private fun AvatarModeSegment(
     onClick: () -> Unit,
 ) {
     val colors = Tinta.colors
+    val fgColor by animateColorAsState(
+        targetValue = if (selected) colors.onPrimary else colors.inkSecondary,
+        animationSpec = tween(180),
+        label = "avatar-seg-fg",
+    )
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = MintTouch.chip)
             .clip(CircleShape)
-            .background(if (selected) colors.primary else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp)
             .testTag(tag),
@@ -930,7 +958,7 @@ private fun AvatarModeSegment(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (selected) colors.onPrimary else colors.inkSecondary,
+            tint = fgColor,
             modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
@@ -939,7 +967,7 @@ private fun AvatarModeSegment(
             style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
-            color = if (selected) colors.onPrimary else colors.inkSecondary,
+            color = fgColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

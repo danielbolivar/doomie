@@ -162,6 +162,7 @@ data class AppUiState(
     val projectKanban: Map<String, ProjectKanbanState> = emptyMap(),
     val kanbanBoards: List<KanbanBoardSummary> = emptyList(),
     val sessions: Map<String, ChatSession> = emptyMap(),
+    val stagedKanbanTasksBySession: Map<String, List<dev.hermes.android.ui.chat.StagedKanbanTask>> = emptyMap(),
     val voiceState: VoiceEngineState = VoiceEngineState(),
     val parakeetModelState: ParakeetModelState = ParakeetModelState.NotDownloaded,
     val isVoiceMuted: Boolean = false,
@@ -205,23 +206,16 @@ data class AppUiState(
                 live != null && live.activeMood != BuddyMood.IDLE -> live.activeMood
                 else -> a.mood
             }
-            val livePreview = live?.messages
-                ?.lastOrNull { m ->
-                    m.text.isNotBlank() &&
-                        !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text)) &&
-                        (settings.showSilentAcknowledgements || !(m.author != MessageAuthor.USER && isIntentionalSilenceText(m.text)))
-                }
-                ?.text
-                ?.takeIf { it.isNotBlank() }
             val liveLastRealMsg = live?.messages?.lastOrNull { m ->
                 m.text.isNotBlank() &&
                     !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text)) &&
                     !(m.author != MessageAuthor.USER && isIntentionalSilenceText(m.text)) &&
-                    !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.InterAgentMessageParser.parse(m.text)?.noReplyNeeded == true)
+                    !(m.author == MessageAuthor.USER && (dev.hermes.android.core.model.InterAgentMessageParser.parse(m.text) != null || isInterAgentTriggerText(m.text)))
             }
+            val livePreview = liveLastRealMsg?.text?.takeIf { it.isNotBlank() }
             val liveTailIsSilentOrRelay = live?.messages?.lastOrNull()?.let { tail ->
                 (tail.author != MessageAuthor.USER && isIntentionalSilenceText(tail.text)) ||
-                    (tail.author == MessageAuthor.USER && dev.hermes.android.core.model.InterAgentMessageParser.parse(tail.text)?.noReplyNeeded == true)
+                    (tail.author == MessageAuthor.USER && (dev.hermes.android.core.model.InterAgentMessageParser.parse(tail.text) != null || isInterAgentTriggerText(tail.text)))
             } == true
             val liveTimestamp = liveLastRealMsg?.timestampLabel?.takeIf { it.isNotBlank() }
             val hasConversation = a.lastSessionId != null ||
@@ -239,11 +233,20 @@ data class AppUiState(
             val draft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
                 ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
                 ?.takeIf { it.isNotBlank() }
-            val serverPreview = a.lastPreview.takeUnless {
-                dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(it)
+            val serverPreview = a.lastPreview.takeUnless { raw ->
+                dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(raw) ||
+                    isIntentionalSilenceText(raw) ||
+                    isInterAgentTriggerText(raw) ||
+                    dev.hermes.android.core.model.InterAgentMessageParser.parse(raw) != null ||
+                    raw.trim().startsWith("Note from ", ignoreCase = true)
             }.orEmpty()
-            val rawPreview = livePreview ?: serverPreview
-            val cleanPreview = formatHomePreviewText(rawPreview, settings.showSilentAcknowledgements)
+            val directPreview = (livePreview ?: serverPreview)
+                .let { formatHomePreviewText(it, settings.showSilentAcknowledgements) }
+            // Option 3: if an agent only has internal bot-to-bot notes and no direct conversation yet,
+            // fall back cleanly to the agent's short role description instead of repeating "Note from ...".
+            val cleanPreview = directPreview.ifBlank {
+                dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(a.description).trim()
+            }
             val agentActivityMillis = if (liveTailIsSilentOrRelay) {
                 dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp) ?: 0L
             } else {
@@ -663,8 +666,17 @@ class HermesRepository(
                         m
                     }
                 }
-                if (cleanedMsgs != sess.messages) {
-                    sess.copy(messages = cleanedMsgs, isStreaming = false)
+                val normalizedMood = if (sess.activeMood == BuddyMood.HAPPY ||
+                    sess.activeMood == BuddyMood.THINKING ||
+                    sess.activeMood == BuddyMood.SPEAKING ||
+                    sess.activeMood == BuddyMood.USING_TOOL
+                ) {
+                    BuddyMood.IDLE
+                } else {
+                    sess.activeMood
+                }
+                if (cleanedMsgs != sess.messages || sess.isStreaming || normalizedMood != sess.activeMood) {
+                    sess.copy(messages = cleanedMsgs, isStreaming = false, activeMood = normalizedMood)
                 } else {
                     sess
                 }
@@ -695,7 +707,13 @@ class HermesRepository(
                 val hydratedAgents = snapshot?.agents.orEmpty().map { agent ->
                     val savedShape = currentSettings.agentBuddyShapes[agent.id]
                     val savedVisor = currentSettings.agentBuddyVisors[agent.id]
+                    val normalizedMood = if (agent.mood == BuddyMood.HAPPY) {
+                        BuddyMood.IDLE
+                    } else {
+                        agent.mood
+                    }
                     agent.copy(
+                        mood = normalizedMood,
                         buddyShape = savedShape ?: agent.buddyShape,
                         visorHex = savedVisor ?: agent.visorHex,
                     )
@@ -2118,7 +2136,11 @@ class HermesRepository(
                 activeMood = when {
                     hasOpenRequest -> BuddyMood.WAITING_APPROVAL
                     effectiveStreaming -> if (current.activeMood == BuddyMood.SPEAKING) BuddyMood.SPEAKING else BuddyMood.THINKING
-                    else -> if (current.activeMood == BuddyMood.WAITING_APPROVAL || current.activeMood == BuddyMood.THINKING || current.activeMood == BuddyMood.SPEAKING) {
+                    else -> if (current.activeMood == BuddyMood.WAITING_APPROVAL ||
+                        current.activeMood == BuddyMood.THINKING ||
+                        current.activeMood == BuddyMood.SPEAKING ||
+                        current.activeMood == BuddyMood.HAPPY
+                    ) {
                         BuddyMood.IDLE
                     } else {
                         current.activeMood
@@ -2368,16 +2390,48 @@ class HermesRepository(
         }
     }
 
+    fun stageKanbanTask(sessionKey: String, task: dev.hermes.android.ui.chat.StagedKanbanTask) {
+        _state.update { st ->
+            val current = st.stagedKanbanTasksBySession[sessionKey].orEmpty()
+            if (current.any { it.projectId == task.projectId && it.taskId == task.taskId }) {
+                st
+            } else {
+                st.copy(
+                    stagedKanbanTasksBySession = st.stagedKanbanTasksBySession + (sessionKey to (current + task)),
+                )
+            }
+        }
+    }
+
+    fun removeStagedKanbanTask(sessionKey: String, taskId: String) {
+        _state.update { st ->
+            val current = st.stagedKanbanTasksBySession[sessionKey].orEmpty()
+            val next = current.filterNot { it.taskId == taskId }
+            val nextMap = if (next.isEmpty()) {
+                st.stagedKanbanTasksBySession - sessionKey
+            } else {
+                st.stagedKanbanTasksBySession + (sessionKey to next)
+            }
+            st.copy(stagedKanbanTasksBySession = nextMap)
+        }
+    }
+
     fun sendMessage(
         sessionKey: String,
         text: String,
         mentions: List<String> = emptyList(),
         voiceTurn: Boolean = false,
     ) {
-        val clean = text.trim()
+        val rawClean = text.trim()
         val session = _state.value.sessions[sessionKey] ?: return
         val attachmentsToSend = session.stagedAttachments
-        if (clean.isEmpty() && attachmentsToSend.isEmpty()) return
+        val stagedKanban = _state.value.stagedKanbanTasksBySession[sessionKey].orEmpty()
+        if (rawClean.isEmpty() && attachmentsToSend.isEmpty() && stagedKanban.isEmpty()) return
+        val clean = if (stagedKanban.isNotEmpty()) {
+            dev.hermes.android.ui.chat.KanbanMessageCodec.encode(stagedKanban, rawClean)
+        } else {
+            rawClean
+        }
 
         val eventId = "u-${nowMillis()}-${UUID.randomUUID().toString().take(6)}"
         val isGroup = session.kind == HomeItemKind.GROUP && session.groupId != null
@@ -2452,6 +2506,7 @@ class HermesRepository(
                 groups = nextGroups,
                 projects = nextProjects,
                 sessions = st.sessions + (sessionKey to updated),
+                stagedKanbanTasksBySession = st.stagedKanbanTasksBySession - sessionKey,
             )
         }
         syncBackgroundServiceState()
@@ -5339,6 +5394,10 @@ class HermesRepository(
         scope.launch(ioDispatcher) { prefs.setShowKanban(enabled) }
     }
 
+    fun setShowKanbanInAttachMenu(enabled: Boolean) {
+        scope.launch(ioDispatcher) { prefs.setShowKanbanInAttachMenu(enabled) }
+    }
+
     fun setShowRoutines(enabled: Boolean) {
         scope.launch(ioDispatcher) { prefs.setShowRoutines(enabled) }
     }
@@ -5804,10 +5863,17 @@ class HermesRepository(
     // -------------------------------------------------------------------------
 
     fun togglePin(itemKey: String) {
+        var nextPinned = false
+        _state.update { st ->
+            val currentPins = st.settings.pinnedKeys
+            nextPinned = itemKey !in currentPins
+            val updatedPins = if (nextPinned) currentPins + itemKey else currentPins - itemKey
+            st.copy(settings = st.settings.copy(pinnedKeys = updatedPins))
+        }
         scope.launch(ioDispatcher) {
-            val wasPinned = itemKey in _state.value.settings.pinnedKeys
             prefs.togglePin(itemKey)
-            runCatching { localCache.setPinned(itemKey, !wasPinned) }
+            runCatching { localCache.setPinned(itemKey, nextPinned) }
+            runCatching { DoomieTalkWidget.refreshAll(context) }
         }
     }
 
@@ -6605,7 +6671,11 @@ class HermesRepository(
                     session.copy(
                         messages = settledFinalized,
                         isStreaming = false,
-                        activeMood = if (errorSuffix != null) BuddyMood.IDLE else BuddyMood.HAPPY,
+                        activeMood = if (errorSuffix != null || isIntentionalSilenceText(finalPreviewText)) {
+                            BuddyMood.IDLE
+                        } else {
+                            BuddyMood.HAPPY
+                        },
                         activeThinkingText = "",
                         activeToolLabel = null,
                         lastSeq = maxSeq(session.lastSeq, event.seq),
@@ -6621,19 +6691,33 @@ class HermesRepository(
                     val isSilentReplyText = isIntentionalSilenceText(finalPreviewText)
                     val suppressNoiseAlert = isSilentReplyText ||
                         isInterAgentTriggerText(precedingUserMsg?.text.orEmpty())
+                    val shouldCelebrateHappy = event.error.isNullOrBlank() &&
+                        !suppressNoiseAlert &&
+                        finalPreviewText.isNotBlank()
                     val isViewingChat = appInForeground.get() && activeChatSessionKey == completedSessionKey
                     val msgSig = completedFinalMessage?.let { buildMessageSignature(event.sessionId, it) }
                     if (msgSig != null) {
                         recordNotifiedSignature(targetId, msgSig)
                     }
                     _state.update { st ->
+                        val nextSessions = if (!shouldCelebrateHappy && completedSessionKey != null) {
+                            val sess = st.sessions[completedSessionKey!!]
+                            if (sess != null && sess.activeMood == BuddyMood.HAPPY) {
+                                st.sessions + (completedSessionKey!! to sess.copy(activeMood = BuddyMood.IDLE))
+                            } else {
+                                st.sessions
+                            }
+                        } else {
+                            st.sessions
+                        }
                         st.copy(
+                            sessions = nextSessions,
                             agents = st.agents.map { ag ->
                                 if (ag.id == targetId) {
                                     ag.copy(
-                                        mood = BuddyMood.HAPPY,
+                                        mood = if (shouldCelebrateHappy) BuddyMood.HAPPY else BuddyMood.IDLE,
                                         lastPreview = when {
-                                            isSilentReplyText -> ag.lastPreview.ifBlank { finalPreviewText }
+                                            suppressNoiseAlert -> ag.lastPreview
                                             finalPreviewText.isNotBlank() -> finalPreviewText
                                             else -> ag.lastPreview
                                         },
@@ -6654,6 +6738,9 @@ class HermesRepository(
                                 }
                             },
                         )
+                    }
+                    if (shouldCelebrateHappy) {
+                        scheduleHappyMoodDecay(completedSessionKey, targetId)
                     }
                     persistCatalogAsync()
                     syncBackgroundServiceState()
@@ -7259,11 +7346,44 @@ class HermesRepository(
         }
     }
 
+    private val happyMoodDecayJobs = ConcurrentHashMap<String, Job>()
+
+    private fun scheduleHappyMoodDecay(sessionKey: String?, agentId: String) {
+        happyMoodDecayJobs.remove(agentId)?.cancel()
+        happyMoodDecayJobs[agentId] = scope.launch {
+            delay(3_500L)
+            _state.update { st ->
+                val nextAgents = st.agents.map { ag ->
+                    if (ag.id == agentId && ag.mood == BuddyMood.HAPPY) {
+                        ag.copy(mood = BuddyMood.IDLE)
+                    } else {
+                        ag
+                    }
+                }
+                val nextSessions = if (sessionKey != null) {
+                    val sess = st.sessions[sessionKey]
+                    if (sess != null && sess.activeMood == BuddyMood.HAPPY) {
+                        st.sessions + (sessionKey to sess.copy(activeMood = BuddyMood.IDLE))
+                    } else {
+                        st.sessions
+                    }
+                } else {
+                    st.sessions
+                }
+                st.copy(agents = nextAgents, sessions = nextSessions)
+            }
+            happyMoodDecayJobs.remove(agentId)
+        }
+    }
+
     private fun persistCatalogAsync() {
         val current = _state.value
+        val persistedAgents = current.agents.map { ag ->
+            if (ag.mood == BuddyMood.HAPPY) ag.copy(mood = BuddyMood.IDLE) else ag
+        }
         scope.launch(ioDispatcher) {
             runCatching {
-                localCache.replaceCatalog(current.agents, current.groups, current.projects)
+                localCache.replaceCatalog(persistedAgents, current.groups, current.projects)
             }
         }
     }

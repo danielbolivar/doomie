@@ -250,13 +250,14 @@ class V0610PolishAndFixesTest {
 
     @Test
     fun `ChangelogScreen renders full-screen release history with Installed badge`() {
+        val installedTag = "v${dev.hermes.android.BuildConfig.VERSION_NAME}"
         val entries = listOf(
             ReleaseChangelogEntry(
-                tagName = "v0.6.10",
-                title = "Doomie v0.6.10",
+                tagName = installedTag,
+                title = "Doomie $installedTag",
                 publishedAtIso = "2026-12-14T05:00:00Z",
                 bodyMarkdown = "- Quiet inter-agent handoffs\n- Full-screen changelog",
-                htmlUrl = "https://github.com/danielbolivar/doomie/releases/tag/v0.6.10",
+                htmlUrl = "https://github.com/danielbolivar/doomie/releases/tag/$installedTag",
             ),
             ReleaseChangelogEntry(
                 tagName = "v0.6.9",
@@ -284,7 +285,7 @@ class V0610PolishAndFixesTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("changelog_list").assertIsDisplayed()
-        composeRule.onNodeWithTag("changelog_entry_v0.6.10").assertIsDisplayed()
+        composeRule.onNodeWithTag("changelog_entry_$installedTag").assertIsDisplayed()
         composeRule.onNodeWithText("Installed").assertIsDisplayed()
         composeRule.onNodeWithTag("changelog_entry_v0.6.9").assertIsDisplayed()
     }

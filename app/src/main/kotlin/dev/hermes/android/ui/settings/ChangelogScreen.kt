@@ -2,6 +2,11 @@ package dev.hermes.android.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -76,6 +81,7 @@ fun ChangelogScreen(
     isLoading: Boolean,
     errorMessage: String?,
     availableUpdate: ReleaseInfo?,
+    updateStatusMessage: String? = null,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -138,13 +144,21 @@ fun ChangelogScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val versionLine = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME)
+                        val headerSubtitle = updateStatusMessage?.takeIf { it.isNotBlank() } ?: versionLine
+                        AnimatedContent(
+                            targetState = headerSubtitle,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                            label = "changelog-header-subtitle",
+                        ) { subtitleText ->
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (subtitleText == versionLine) colors.inkMuted else colors.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
 
                     if (availableUpdate != null) {
@@ -171,6 +185,9 @@ fun ChangelogScreen(
                         }
                     } else {
                         val checkInteraction = remember { MutableInteractionSource() }
+                        val isCheckingNow = isLoading ||
+                            updateStatusMessage?.contains("check", ignoreCase = true) == true ||
+                            updateStatusMessage?.contains("buscando", ignoreCase = true) == true
                         Box(
                             modifier = Modifier
                                 .padding(end = 8.dp)
@@ -178,7 +195,11 @@ fun ChangelogScreen(
                                 .tactilePress(checkInteraction, 0.94f)
                                 .clip(CircleShape)
                                 .background(colors.surface)
-                                .clickable(interactionSource = checkInteraction, indication = null) {
+                                .clickable(
+                                    enabled = !isCheckingNow,
+                                    interactionSource = checkInteraction,
+                                    indication = null,
+                                ) {
                                     MintHaptics.tap(view)
                                     onCheckUpdates()
                                     onRefresh()
@@ -187,15 +208,22 @@ fun ChangelogScreen(
                                 .testTag("changelog_check_button"),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = stringResource(R.string.action_check),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink,
-                            )
+                            if (isCheckingNow) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.ink,
+                                )
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.action_check),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                )
+                            }
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             }
         },
     ) { innerPadding ->
@@ -400,14 +428,6 @@ fun ChangelogScreen(
                                     )
                                 }
                             }
-                        }
-
-                        if (index < entries.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                            )
                         }
                     }
                 }

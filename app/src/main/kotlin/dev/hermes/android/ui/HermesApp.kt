@@ -72,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,6 +116,7 @@ import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.HomeFilter
 import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
@@ -125,6 +127,7 @@ import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.shortcuts.DoomieShortcuts
 import dev.hermes.android.toPendingSharePayloadOrNull
 import dev.hermes.android.ui.chat.ChatScreen
+import dev.hermes.android.ui.chat.StagedKanbanTask
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.LocalGlobalBuddyVisorColor
@@ -137,8 +140,10 @@ import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.home.HomeScreen
 import dev.hermes.android.ui.home.UniversalSearchAction
+import dev.hermes.android.ui.project.KanbanPickerScreen
 import dev.hermes.android.ui.project.KanbanTaskDetailScreen
 import dev.hermes.android.ui.project.ProjectScreen
+import dev.hermes.android.ui.project.kanbanStageDotColor
 import dev.hermes.android.ui.routines.RoutineDetailScreen
 import dev.hermes.android.ui.routines.RoutineRunDetailScreen
 import dev.hermes.android.ui.settings.ChangelogScreen
@@ -167,6 +172,7 @@ sealed interface ScreenRoute {
     data class RoutineDetail(val routineId: String) : ScreenRoute
     data class RoutineRunDetail(val routineId: String, val runId: String) : ScreenRoute
     data class KanbanTaskDetail(val projectId: String, val taskId: String) : ScreenRoute
+    data class KanbanPicker(val returnSessionKey: String) : ScreenRoute
     data class Chat(
         val sessionKey: String,
         val focusMessageId: String? = null,
@@ -185,6 +191,7 @@ private fun encodeScreenRoute(route: ScreenRoute): String = when (route) {
     is ScreenRoute.RoutineDetail -> "routine:${Uri.encode(route.routineId)}"
     is ScreenRoute.RoutineRunDetail -> "routine_run:${Uri.encode(route.routineId)}|${Uri.encode(route.runId)}"
     is ScreenRoute.KanbanTaskDetail -> "kanban:${Uri.encode(route.projectId)}|${Uri.encode(route.taskId)}"
+    is ScreenRoute.KanbanPicker -> "kanban_picker:${Uri.encode(route.returnSessionKey)}"
     is ScreenRoute.Chat -> if (route.focusMessageId.isNullOrBlank() && route.highlightQuery.isBlank()) {
         "chat:${Uri.encode(route.sessionKey)}"
     } else {
@@ -220,6 +227,10 @@ private fun decodeScreenRoute(encoded: String): ScreenRoute? = when {
         } else {
             null
         }
+    }
+    encoded.startsWith("kanban_picker:") -> {
+        val returnKey = Uri.decode(encoded.removePrefix("kanban_picker:"))
+        returnKey.takeIf { it.isNotEmpty() }?.let { ScreenRoute.KanbanPicker(it) }
     }
     encoded.startsWith("kanban:") -> {
         val parts = encoded.removePrefix("kanban:").split("|", limit = 2)
@@ -370,6 +381,9 @@ fun HermesApp(
         val homeListStates = remember {
             HomeFilter.entries.associateWith { LazyListState() }
         }
+        val projectSectionIsBoardByProjectId = remember { mutableStateMapOf<String, Boolean>() }
+        val projectStageByProjectId = remember { mutableStateMapOf<String, KanbanStage>() }
+        var pendingKanbanShareTask by remember { mutableStateOf<StagedKanbanTask?>(null) }
 
         var homeSearchQuery by rememberSaveable { mutableStateOf("") }
         var cachedMessageHits by remember { mutableStateOf<List<CachedMessageSearchHit>>(emptyList()) }
@@ -881,6 +895,14 @@ fun HermesApp(
                             kanbanState = state.projectKanban[project.id]
                                 ?: ProjectKanbanState(boardSlug = project.boardSlug.orEmpty()),
                             showKanban = state.settings.showKanban,
+                            initialShowBoard = projectSectionIsBoardByProjectId[project.id] == true,
+                            onSectionChanged = { isBoard ->
+                                projectSectionIsBoardByProjectId[project.id] = isBoard
+                            },
+                            initialBoardStage = projectStageByProjectId[project.id],
+                            onBoardStageChanged = { stage ->
+                                projectStageByProjectId[project.id] = stage
+                            },
                             onBack = ::popRoute,
                             onOpenSession = { summary ->
                                 repository.openProjectSession(project.id, summary)
@@ -936,7 +958,20 @@ fun HermesApp(
                             onMoveTask = { taskId, targetStage ->
                                 repository.moveKanbanTask(project.id, taskId, targetStage)
                             },
+                            onShareTaskToAgent = { task ->
+                                pendingKanbanShareTask = StagedKanbanTask(
+                                    projectId = project.id,
+                                    projectLabel = project.label,
+                                    taskId = task.id,
+                                    title = task.title,
+                                    stage = task.stage,
+                                    branch = task.branch,
+                                    description = task.description,
+                                )
+                            },
                             onDispatchKanban = { repository.dispatchProjectKanban(project.id) },
+                            pinnedKeys = state.settings.pinnedKeys,
+                            onTogglePinSession = repository::togglePin,
                             onUpdateProject = { name, desc ->
                                 repository.updateProject(project.id, name, desc)
                             },
@@ -1005,46 +1040,104 @@ fun HermesApp(
 
                 is ScreenRoute.KanbanTaskDetail -> {
                     val project = state.projects.firstOrNull { it.id == route.projectId }
-                    val task = state.projectKanban[route.projectId]?.tasks?.firstOrNull { it.id == route.taskId }
-                    if (project == null || task == null) {
-                        LaunchedEffect(route.projectId, route.taskId) {
-                            popRoute()
+                    val kanbanState = state.projectKanban[route.projectId]
+                    val task = kanbanState?.tasks?.firstOrNull { it.id == route.taskId }
+                    when {
+                        project == null -> {
+                            LaunchedEffect(route.projectId, route.taskId) {
+                                popRoute()
+                            }
                         }
-                    } else {
-                        KanbanTaskDetailScreen(
-                            projectLabel = project.label,
-                            task = task,
-                            agents = state.agents,
-                            fallbackAccentHex = project.accentHex,
-                            onBack = ::popRoute,
-                            onMoveStage = { targetStage ->
-                                repository.moveKanbanTask(project.id, task.id, targetStage)
-                            },
-                            onOpenWorkerSession = task.sessionId?.takeIf { it.isNotBlank() }?.let {
-                                {
-                                    val key = repository.openKanbanTaskSession(project.id, task)
-                                    if (key != null) {
-                                        pushRoute(ScreenRoute.Chat(key))
-                                    }
+                        task == null && (kanbanState == null || kanbanState.isLoading) -> {
+                            LaunchedEffect(route.projectId) {
+                                if (kanbanState == null) {
+                                    repository.refreshProjectKanban(route.projectId)
                                 }
-                            },
-                            onDeleteTask = {
-                                repository.deleteKanbanTask(project.id, task.id)
-                            },
-                            onUpdateTask = { title, description, stage, assignee, branch, priority ->
-                                repository.updateKanbanTask(
-                                    projectId = project.id,
-                                    taskId = task.id,
-                                    title = title,
-                                    description = description,
-                                    stage = stage,
-                                    assignee = assignee,
-                                    branch = branch,
-                                    priority = priority,
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.bg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(26.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.inkMuted,
                                 )
-                            },
-                        )
+                            }
+                        }
+                        task == null -> {
+                            LaunchedEffect(route.projectId, route.taskId) {
+                                popRoute()
+                            }
+                        }
+                        else -> {
+                            KanbanTaskDetailScreen(
+                                projectLabel = project.label,
+                                task = task,
+                                agents = state.agents,
+                                fallbackAccentHex = project.accentHex,
+                                onBack = ::popRoute,
+                                onMoveStage = { targetStage ->
+                                    repository.moveKanbanTask(project.id, task.id, targetStage)
+                                },
+                                onOpenWorkerSession = task.sessionId?.takeIf { it.isNotBlank() }?.let {
+                                    {
+                                        val key = repository.openKanbanTaskSession(project.id, task)
+                                        if (key != null) {
+                                            pushRoute(ScreenRoute.Chat(key))
+                                        }
+                                    }
+                                },
+                                onDeleteTask = {
+                                    repository.deleteKanbanTask(project.id, task.id)
+                                },
+                                onUpdateTask = { title, description, stage, assignee, branch, priority ->
+                                    repository.updateKanbanTask(
+                                        projectId = project.id,
+                                        taskId = task.id,
+                                        title = title,
+                                        description = description,
+                                        stage = stage,
+                                        assignee = assignee,
+                                        branch = branch,
+                                        priority = priority,
+                                    )
+                                },
+                            )
+                        }
                     }
+                }
+
+                is ScreenRoute.KanbanPicker -> {
+                    LaunchedEffect(state.projects) {
+                        state.projects.forEach { proj ->
+                            if (state.projectKanban[proj.id] == null) {
+                                repository.refreshProjectKanban(proj.id)
+                            }
+                        }
+                    }
+                    KanbanPickerScreen(
+                        projects = state.projects,
+                        projectKanbanByProjectId = state.projectKanban,
+                        onBack = ::popRoute,
+                        onSelectTask = { item ->
+                            repository.stageKanbanTask(
+                                sessionKey = route.returnSessionKey,
+                                task = StagedKanbanTask(
+                                    projectId = item.projectId,
+                                    projectLabel = item.projectLabel,
+                                    taskId = item.task.id,
+                                    title = item.task.title,
+                                    stage = item.task.stage,
+                                    branch = item.task.branch,
+                                    description = item.task.description,
+                                ),
+                            )
+                            popRoute()
+                        },
+                    )
                 }
 
                 is ScreenRoute.Chat -> {
@@ -1206,6 +1299,22 @@ fun HermesApp(
                                         repository.openAgentHistoricalSession(session.agentProfileId, summary)
                                     },
                                     showAgentTechnicalTags = state.settings.showAgentTechnicalTags,
+                                    stagedKanbanTasks = state.stagedKanbanTasksBySession[route.sessionKey].orEmpty(),
+                                    showKanbanInAttachMenu = state.settings.showKanbanInAttachMenu,
+                                    onOpenKanbanPicker = if (state.settings.showKanban) {
+                                        { pushRoute(ScreenRoute.KanbanPicker(route.sessionKey)) }
+                                    } else {
+                                        null
+                                    },
+                                    onRemoveStagedKanbanTask = { taskId ->
+                                        repository.removeStagedKanbanTask(route.sessionKey, taskId)
+                                    },
+                                    onOpenKanbanTask = { projectId, taskId ->
+                                        if (state.projectKanban[projectId] == null) {
+                                            repository.refreshProjectKanban(projectId)
+                                        }
+                                        pushRoute(ScreenRoute.KanbanTaskDetail(projectId, taskId))
+                                    },
                                 )
                             }
                         }
@@ -1259,6 +1368,7 @@ fun HermesApp(
                         onSetShowGroups = repository::setShowGroups,
                         onSetShowProjects = repository::setShowProjects,
                         onSetShowKanban = repository::setShowKanban,
+                        onSetShowKanbanInAttachMenu = repository::setShowKanbanInAttachMenu,
                         onSetShowRoutines = repository::setShowRoutines,
                         onSetShowAgentTechnicalTags = repository::setShowAgentTechnicalTags,
                         onSetUniversalSearchEnabled = repository::setUniversalSearchEnabled,
@@ -1280,6 +1390,7 @@ fun HermesApp(
                         isLoading = state.isLoadingChangelog,
                         errorMessage = state.changelogError,
                         availableUpdate = state.availableUpdate,
+                        updateStatusMessage = state.updateStatusMessage,
                         onBack = ::popRoute,
                         onRefresh = { repository.loadChangelog(force = true) },
                         onCheckUpdates = { repository.checkForUpdates(force = true) },
@@ -1527,6 +1638,34 @@ fun HermesApp(
                 )
             }
 
+            val activeKanbanShare = pendingKanbanShareTask
+            if (activeKanbanShare != null) {
+                ShareKanbanRecipientSheet(
+                    task = activeKanbanShare,
+                    recipients = shareRecipients.filter { it.kind != HomeItemKind.PROJECT },
+                    onSelectRecipient = { recipient ->
+                        MintHaptics.confirm(view)
+                        pendingKanbanShareTask = null
+                        val targetKey = when (recipient.kind) {
+                            HomeItemKind.AGENT -> {
+                                val agentId = recipient.sessionKey.removePrefix("agent:")
+                                repository.openAgentSession(agentId)
+                                recipient.sessionKey
+                            }
+                            HomeItemKind.GROUP -> {
+                                val groupId = recipient.sessionKey.removePrefix("group:")
+                                repository.openGroupSession(groupId)
+                                recipient.sessionKey
+                            }
+                            HomeItemKind.PROJECT -> recipient.sessionKey
+                        }
+                        repository.stageKanbanTask(targetKey, activeKanbanShare)
+                        pushRoute(ScreenRoute.Chat(targetKey))
+                    },
+                    onDismiss = { pendingKanbanShareTask = null },
+                )
+            }
+
             // Smooth Circular Reveal overlay expanding from the tapped theme button
             val snap = themeRevealSnapshot
             if (snap != null) {
@@ -1769,14 +1908,7 @@ private fun ShareRecipientPickerSheet(
                     itemsIndexed(
                         items = filteredRecipients,
                         key = { _, item -> item.sessionKey },
-                    ) { index, recipient ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 24.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    ) { _, recipient ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1838,6 +1970,193 @@ private fun ShareRecipientPickerSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShareKanbanRecipientSheet(
+    task: StagedKanbanTask,
+    recipients: List<ShareRecipient>,
+    onSelectRecipient: (ShareRecipient) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredRecipients = remember(recipients, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            recipients
+        } else {
+            recipients.filter { r ->
+                r.title.lowercase().contains(q) || r.subtitle.lowercase().contains(q)
+            }
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentColor = colors.ink,
+        shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp)
+                .testTag("kanban_share_recipient_sheet"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.kanban_share_to_agent),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceElevated)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(kanbanStageDotColor(task.stage)),
+                    )
+                    Text(
+                        text = task.title,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (task.projectLabel.isNotBlank()) {
+                        Text(
+                            text = task.projectLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (recipients.size > 4) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.agent_picker_search_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        shape = CircleShape,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surfaceElevated,
+                            unfocusedContainerColor = colors.surfaceElevated,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedTextColor = colors.ink,
+                            unfocusedTextColor = colors.ink,
+                            cursorColor = colors.ink,
+                        ),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 120.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                itemsIndexed(
+                    items = filteredRecipients,
+                    key = { _, item -> item.sessionKey },
+                ) { _, recipient ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tintaMinTouchTarget()
+                            .clickable { onSelectRecipient(recipient) }
+                            .padding(horizontal = 24.dp, vertical = 12.dp)
+                            .testTag("kanban_share_recipient_${recipient.sessionKey}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        when (recipient.kind) {
+                            HomeItemKind.AGENT -> {
+                                AgentAvatar(
+                                    mood = BuddyMood.IDLE,
+                                    size = 38.dp,
+                                    accentColor = Color(recipient.accentHex),
+                                    avatarDataUrl = recipient.avatarDataUrl,
+                                    buddyShape = recipient.buddyShape,
+                                    animationSeed = recipient.sessionKey,
+                                    showDisc = false,
+                                )
+                            }
+                            HomeItemKind.GROUP -> {
+                                GroupDuoBuddy(
+                                    primaryAccent = Color(recipient.accentHex),
+                                    secondaryAccent = Color(recipient.secondaryAccentHex),
+                                    size = 38.dp,
+                                    primaryShape = recipient.buddyShape,
+                                    secondaryShape = recipient.secondaryBuddyShape,
+                                    animationSeed = recipient.sessionKey,
+                                )
+                            }
+                            HomeItemKind.PROJECT -> {
+                                ProjectBuddyBadge(
+                                    accentColor = Color(recipient.accentHex),
+                                    size = 38.dp,
+                                    buddyShape = recipient.buddyShape,
+                                    animationSeed = recipient.sessionKey,
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = recipient.title,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (recipient.subtitle.isNotBlank()) {
+                                Text(
+                                    text = recipient.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

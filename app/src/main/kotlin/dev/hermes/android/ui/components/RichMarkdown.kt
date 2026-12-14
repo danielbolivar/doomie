@@ -1020,6 +1020,8 @@ fun buildMentionAnnotatedString(
     )
 }
 
+private val INLINE_ATTACHMENT_MARKER_REGEX = Regex("""⟦\d+⟧""")
+
 class MentionHighlightTransformation(
     private val mentionAccents: Map<String, Color>,
     private val defaultAccent: Color,
@@ -1027,19 +1029,36 @@ class MentionHighlightTransformation(
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        if (raw.isEmpty() || '@' !in raw) {
+        val hasMention = '@' in raw
+        val hasAttachmentToken = '⟦' in raw
+        if (raw.isEmpty() || (!hasMention && !hasAttachmentToken)) {
             return TransformedText(text, OffsetMapping.Identity)
         }
-        return TransformedText(
+        val base = if (hasMention) {
             buildMentionAnnotatedString(
                 text = raw,
                 mentionAccents = mentionAccents,
                 defaultAccent = defaultAccent,
                 isDark = isDark,
                 autoLinkUrls = false,
-            ),
-            OffsetMapping.Identity,
-        )
+            )
+        } else {
+            text
+        }
+        if (!hasAttachmentToken) {
+            return TransformedText(base, OffsetMapping.Identity)
+        }
+        val styled = buildAnnotatedString {
+            append(base)
+            INLINE_ATTACHMENT_MARKER_REGEX.findAll(raw).forEach { match ->
+                addStyle(
+                    SpanStyle(color = Color.Transparent),
+                    start = match.range.first,
+                    end = match.range.last + 1,
+                )
+            }
+        }
+        return TransformedText(styled, OffsetMapping.Identity)
     }
 }
 

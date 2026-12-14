@@ -54,6 +54,7 @@ data class StoredSettings(
     val showGroups: Boolean = true,
     val showProjects: Boolean = true,
     val showKanban: Boolean = true,
+    val showKanbanInAttachMenu: Boolean = true,
     val showRoutines: Boolean = true,
     val showAgentTechnicalTags: Boolean = false,
     val showUsageMetrics: Boolean = false,
@@ -112,6 +113,7 @@ class PreferencesStore(
         val SHOW_GROUPS = booleanPreferencesKey("show_groups")
         val SHOW_PROJECTS = booleanPreferencesKey("show_projects")
         val SHOW_KANBAN = booleanPreferencesKey("show_kanban")
+        val SHOW_KANBAN_IN_ATTACH_MENU = booleanPreferencesKey("show_kanban_in_attach_menu")
         val SHOW_ROUTINES = booleanPreferencesKey("show_routines")
         val SHOW_AGENT_TECHNICAL_TAGS = booleanPreferencesKey("show_agent_technical_tags")
         val SHOW_USAGE_METRICS = booleanPreferencesKey("show_usage_metrics")
@@ -229,6 +231,7 @@ class PreferencesStore(
             showGroups = prefs[Keys.SHOW_GROUPS] ?: true,
             showProjects = prefs[Keys.SHOW_PROJECTS] ?: true,
             showKanban = prefs[Keys.SHOW_KANBAN] ?: true,
+            showKanbanInAttachMenu = prefs[Keys.SHOW_KANBAN_IN_ATTACH_MENU] ?: true,
             showRoutines = prefs[Keys.SHOW_ROUTINES] ?: true,
             showAgentTechnicalTags = prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] ?: false,
             showUsageMetrics = prefs[Keys.SHOW_USAGE_METRICS] ?: false,
@@ -501,6 +504,13 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.SHOW_KANBAN] = enabled
+        }
+    }
+
+    suspend fun setShowKanbanInAttachMenu(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.SHOW_KANBAN_IN_ATTACH_MENU] = enabled
         }
     }
 

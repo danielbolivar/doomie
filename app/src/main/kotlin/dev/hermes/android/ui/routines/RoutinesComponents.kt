@@ -755,19 +755,10 @@ fun RoutinesListContent(
                     }
                 }
 
-                itemsIndexed(filteredRoutines, key = { _, r -> r.id }) { index, routine ->
+                itemsIndexed(filteredRoutines, key = { _, r -> r.id }) { _, routine ->
                     val isSpotlighted = contextRoutineId == routine.id
                     val isDimmed = contextRoutineId != null && !isSpotlighted
                     val isTriggering = routine.id in runningRoutineIds
-                    if (index > 0 && !isSpotlighted) {
-                        HorizontalDivider(
-                            modifier = Modifier
-                                .padding(start = 78.dp, end = 20.dp)
-                                .graphicsLayer { alpha = if (isDimmed) 0.25f else 1f },
-                            thickness = 0.75.dp,
-                            color = colors.hairline,
-                        )
-                    }
                     val matchingAgent = agents.firstOrNull { it.id == routine.agentProfileId }
 
                     Box(
@@ -1039,7 +1030,21 @@ private fun RoutineRowContextPopover(
     onOpenDetails: () -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
-    if (!expanded) return
+    var mounted by remember { mutableStateOf(expanded) }
+    val enterAnim = remember { Animatable(0f) }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            mounted = true
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+            )
+        } else if (mounted) {
+            enterAnim.animateTo(0f, tween(durationMillis = 120))
+            mounted = false
+        }
+    }
+    if (!mounted) return
     val colors = Tinta.colors
     val density = LocalDensity.current
     val isPaused = routine.status == RoutineStatus.PAUSED
@@ -1077,16 +1082,9 @@ private fun RoutineRowContextPopover(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        val enterAnim = remember { Animatable(0f) }
-        LaunchedEffect(Unit) {
-            enterAnim.animateTo(
-                1f,
-                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-            )
-        }
         Surface(
             color = colors.surfaceElevated,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             shadowElevation = 10.dp,
             tonalElevation = 0.dp,
             modifier = Modifier
@@ -1094,9 +1092,10 @@ private fun RoutineRowContextPopover(
                 .graphicsLayer {
                     val p = enterAnim.value
                     alpha = p.coerceIn(0f, 1f)
-                    val s = 0.90f + 0.10f * p
+                    val s = 0.91f + 0.09f * p
                     scaleX = s
                     scaleY = s
+                    translationY = (1f - p) * -10f
                     transformOrigin = TransformOrigin(0.85f, 0f)
                 }
                 .testTag("routine_context_popover"),
@@ -1499,22 +1498,12 @@ fun RoutineDetailScreen(
                     monoSub = routine.schedule.takeIf { it.isNotBlank() && it != routine.scheduleDisplay },
                 )
                 if (routine.deliver.isNotBlank()) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        thickness = 0.75.dp,
-                        color = colors.hairline,
-                    )
                     RoutineMetaRow(
                         label = stringResource(R.string.routines_delivery),
                         value = routine.deliver,
                     )
                 }
                 if (routine.lastRunLabel.isNotBlank()) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        thickness = 0.75.dp,
-                        color = colors.hairline,
-                    )
                     RoutineMetaRow(
                         label = stringResource(R.string.routines_last_run),
                         value = routine.lastRunLabel,
@@ -1576,14 +1565,7 @@ fun RoutineDetailScreen(
                         .clip(RoundedCornerShape(MintShapes.lg))
                         .background(colors.surface),
                 ) {
-                    routine.recentRuns.forEachIndexed { idx, run ->
-                        if (idx > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    routine.recentRuns.forEach { run ->
                         RoutineRunRow(
                             run = run,
                             onOpenRun = onOpenRun?.let { open ->

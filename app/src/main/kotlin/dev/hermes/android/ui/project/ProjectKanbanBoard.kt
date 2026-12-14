@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -292,12 +293,14 @@ fun ProjectKanbanBoard(
     kanbanState: ProjectKanbanState,
     agents: List<AgentProfile>,
     projectAccentHex: Long,
+    initialStage: KanbanStage? = null,
     onRefresh: () -> Unit = {},
     onOpenTask: (KanbanTask) -> Unit,
     onDispatchBoard: () -> Unit,
     onCreateBoard: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onMoveTask: (taskId: String, stage: KanbanStage) -> Unit = { _, _ -> },
+    onShareTaskToAgent: (KanbanTask) -> Unit = {},
     onActiveStageChanged: (KanbanStage) -> Unit = {},
 ) {
     val view = LocalView.current
@@ -307,9 +310,12 @@ fun ProjectKanbanBoard(
     val stages = remember(kanbanState.tasks) {
         KanbanStage.visibleStagesFor(kanbanState.tasks)
     }
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { stages.size })
+    val initialStageIndex = remember(stages, initialStage) {
+        initialStage?.let { target -> stages.indexOf(target).takeIf { it >= 0 } } ?: 0
+    }
+    val pagerState = rememberPagerState(initialPage = initialStageIndex, pageCount = { stages.size })
     val pillListState = rememberLazyListState()
-    var lastHapticPage by remember { mutableIntStateOf(0) }
+    var lastHapticPage by remember { mutableIntStateOf(initialStageIndex) }
 
     LaunchedEffect(Unit) {
         onRefresh()
@@ -616,6 +622,10 @@ fun ProjectKanbanBoard(
                                     onMoveStage = { targetStage ->
                                         onMoveTask(task.id, targetStage)
                                     },
+                                    onShareToAgent = {
+                                        MintHaptics.tap(view)
+                                        onShareTaskToAgent(task)
+                                    },
                                 )
                             }
                         }
@@ -634,6 +644,7 @@ private fun KanbanTaskCard(
     fallbackAccentHex: Long,
     onClick: () -> Unit,
     onMoveStage: (KanbanStage) -> Unit,
+    onShareToAgent: () -> Unit = {},
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
@@ -643,6 +654,7 @@ private fun KanbanTaskCard(
     val isRunning = task.stage == KanbanStage.RUNNING
     var showQuickMoveMenu by remember(task.id) { mutableStateOf(false) }
 
+    val shareToAgentLabel = stringResource(R.string.kanban_share_to_agent)
     val quickMoveLabel = stringResource(R.string.kanban_quick_move)
     val moveToTodoLabel = "${stringResource(R.string.kanban_quick_move)}: ${kanbanStageLabel(KanbanStage.TODO)}"
     val moveToReadyLabel = "${stringResource(R.string.kanban_quick_move)}: ${kanbanStageLabel(KanbanStage.READY)}"
@@ -659,6 +671,10 @@ private fun KanbanTaskCard(
                 .background(colors.bg)
                 .semantics {
                     customActions = listOf(
+                        CustomAccessibilityAction(shareToAgentLabel) {
+                            onShareToAgent()
+                            true
+                        },
                         CustomAccessibilityAction(quickMoveLabel) {
                             showQuickMoveMenu = true
                             true
@@ -778,6 +794,10 @@ private fun KanbanTaskCard(
             expanded = showQuickMoveMenu,
             task = task,
             onDismiss = { showQuickMoveMenu = false },
+            onShareToAgent = {
+                showQuickMoveMenu = false
+                onShareToAgent()
+            },
             onSelectStage = { targetStage ->
                 showQuickMoveMenu = false
                 if (targetStage != task.stage) {
@@ -794,9 +814,26 @@ private fun KanbanQuickMovePopup(
     expanded: Boolean,
     task: KanbanTask,
     onDismiss: () -> Unit,
+    onShareToAgent: () -> Unit,
     onSelectStage: (KanbanStage) -> Unit,
 ) {
-    if (!expanded) return
+    var mounted by remember { mutableStateOf(expanded) }
+    val enterAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            mounted = true
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+            )
+        } else if (mounted) {
+            enterAnim.animateTo(0f, tween(durationMillis = 120))
+            mounted = false
+        }
+    }
+    if (!mounted) return
+
     val colors = Tinta.colors
     val density = LocalDensity.current
     val marginPx = with(density) { 14.dp.roundToPx() }
@@ -830,38 +867,64 @@ private fun KanbanQuickMovePopup(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        val enterAnim = remember { Animatable(0f) }
-        LaunchedEffect(Unit) {
-            enterAnim.animateTo(
-                1f,
-                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-            )
-        }
         Surface(
             color = colors.surfaceElevated,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             shadowElevation = 10.dp,
             tonalElevation = 0.dp,
             modifier = Modifier
-                .width(216.dp)
+                .width(224.dp)
                 .graphicsLayer {
                     val p = enterAnim.value
                     alpha = p.coerceIn(0f, 1f)
-                    val s = 0.90f + 0.10f * p
+                    val s = 0.91f + 0.09f * p
                     scaleX = s
                     scaleY = s
+                    translationY = (1f - p) * -10f
                     transformOrigin = TransformOrigin(0.85f, 0f)
                 }
                 .testTag("kanban_quick_move_menu_${task.id}"),
         ) {
-            Column(modifier = Modifier.padding(vertical = 6.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                val shareInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = MintTouch.icon)
+                        .tactilePress(shareInteraction, 0.97f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .clickable(interactionSource = shareInteraction, indication = null) {
+                            onShareToAgent()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("kanban_share_to_agent_action"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = null,
+                        tint = colors.ink,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.kanban_share_to_agent),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
                 Text(
                     text = stringResource(R.string.kanban_quick_move),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
-                HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
                 AllWorkflowStages.forEach { st ->
                     val isCurrent = st == task.stage
                     val interaction = remember { MutableInteractionSource() }
@@ -870,10 +933,11 @@ private fun KanbanQuickMovePopup(
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = MintTouch.icon)
                             .tactilePress(interaction, 0.97f)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(interactionSource = interaction, indication = null) {
                                 onSelectStage(st)
                             }
-                            .padding(horizontal = 15.dp, vertical = 10.dp)
+                            .padding(horizontal = 10.dp, vertical = 9.dp)
                             .testTag("kanban_quick_move_${st.wireValue}"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

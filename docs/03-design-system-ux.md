@@ -242,12 +242,14 @@ All five Android home screen widgets share a single flat `SurfaceCard` (`#141416
 |---|---|---|
 | Tactile press (buttons/rows) | `scale 1 → 0.96–0.92` (`StiffnessHigh`, subtle alpha fallback when Reduced Motion is on) | `tap()` (`KEYBOARD_TAP`) |
 | Switch toggle | Smooth thumb + colour tween (`160 ms`) | `toggle(checked)` (`TOGGLE_ON` / `TOGGLE_OFF` on API 34+, fallback `CLOCK_TICK`) |
-| Segmented control / Dock / S3 stage | Animated fill/colour (`160 ms`) | `segmentTick()` (`SEGMENT_TICK` on API 34+, fallback `CLOCK_TICK`) |
-| Long-press Spotlight + Popover | Siblings dim `0.34`, target `scale 1.015`, Popover spring `0.90 → 1.0` enter & fade/scale exit | `longPress()` (`LONG_PRESS`) |
+| Segmented control / Dock / S3 stage | Physics-driven sliding spring thumb (`dampingRatio = 0.80f`, `StiffnessMediumLow`, or 1:1 pager-synced in `Chats \| Board`) + `AnimatedContent` description crossfade | `segmentTick()` (`SEGMENT_TICK` on API 34+, fallback `CLOCK_TICK`) |
+| Long-press Spotlight + Popover | Borderless `18 dp` elevated surface, spring `0.91 → 1.0` enter & `120 ms` fade/scale exit (never abrupt unmount) | `longPress()` (`LONG_PRESS`) |
 | Pull-to-Search / Swipe-to-Quote threshold | Rubber-band drag + spring snap back | `thresholdPop()` (`GESTURE_THRESHOLD_ACTIVATE`) |
 | Select overlay & Fullscreen image viewer | `fadeIn + scaleIn(0.96)` / `fadeOut + scaleOut(0.97)`; animated double-tap zoom & swipe-down spring-back | `tap()` / `confirm()` on Copy |
 | Predictive Back cancel | Spring recovery back to `translationX = 0f, scale = 1f` | none |
-| Chevrons & expandable sections | Smooth `rotationZ` (`0° → 90°/180°`) + `AnimatedVisibility` | `tick()` (`CLOCK_TICK`) |
+| Chevrons & expandable sections | Smooth `rotationZ` (`0° → 90°/180°`) + top-anchored `AnimatedVisibility` (`expandFrom = Alignment.Top`, `shrinkTowards = Alignment.Top`) so closing text never drops downward | `tick()` (`CLOCK_TICK`) |
+| Unified Composer (`P1b`, `K1`, `A3`) | Single expanding flat `surface` capsule: borderless `@mention` (`P1b`), monochrome `/kanban` (`K1`) → full-screen searchable/filterable `KanbanPickerScreen`, Option 1 numbered `48 dp` shelf, `A3` `15 dp` inline micro-thumbnails with long-press lift (`1.16×`) & live blue drop caret drag repositioning | `longPress()` lift · `tick()` caret move · `confirm()` drop |
+| Buddy `HAPPY` celebration | Animated joyful bounce, upbeat sway, ear bounce & breathing for **3.5 s** on real visible replies, then auto-decays to `IDLE` (never persisted to Room or triggered by silent/relay acks) | none |
 | Chat turn complete / Copy / QR scan | Smooth final bottom scroll (`withFrameNanos`) | `tick()` on reply done · `confirm()` on Copy/QR |
 | Destructive / invalid QR / error | Brief shake or error state | `reject()` (`REJECT`) |
 
@@ -256,7 +258,8 @@ All five Android home screen widgets share a single flat `SurfaceCard` (`#141416
 ## 7. Quick Pre-Merge Checklist (For Any Contributor or Agent)
 
 Before shipping any new UI screen or component in Doomie, verify:
-- [ ] **Zero borders** on cards, blocks, dock, stage selectors, and spotlighted rows?
+- [ ] **Zero borders & zero grey row dividers** on lists, menus, cards, blocks, dock, stage selectors, and spotlighted rows?
+- [ ] **Settings Connection (`C1`)** uses a single flat clickable row (`[●] Connection   Connected ›`) without raw URL or version clutter, and **Home previews (Option 3)** skip inter-agent relays/silences in favor of the latest real direct message or the agent's short role description?
 - [ ] Works cleanly in **both Dark Tinta (`#09090B`) and Light Tinta (`#FFFFFF`)** using `Tinta.colors` (no hardcoded `#60A5FA`, `#EF4444`, or black-on-black progress bars)?
 - [ ] **Full-screen editorial view** used for complex flows (no tall `ModalBottomSheet`)?
 - [ ] Every input surface has `.imePadding()` + `.verticalScroll(...)` + proper `ImeAction`?

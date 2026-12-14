@@ -13,7 +13,10 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -31,7 +34,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,9 +44,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -226,6 +233,7 @@ fun SettingsConnectScreen(
     onSetShowGroups: (Boolean) -> Unit = {},
     onSetShowProjects: (Boolean) -> Unit = {},
     onSetShowKanban: (Boolean) -> Unit = {},
+    onSetShowKanbanInAttachMenu: (Boolean) -> Unit = {},
     onSetShowRoutines: (Boolean) -> Unit = {},
     onSetShowAgentTechnicalTags: (Boolean) -> Unit = {},
     onSetUniversalSearchEnabled: (Boolean) -> Unit = {},
@@ -464,94 +472,59 @@ fun SettingsConnectScreen(
                             // 1. Compact Connection header block
                             TintaSettingsBlock {
                                 val statusLabel = when (connectionState) {
-                                    is ConnectionState.Connected -> {
-                                        val ver = connectionState.serverVersion.trim()
-                                        if (ver.isNotEmpty()) {
-                                            stringResource(R.string.connect_status_connected_version, ver)
-                                        } else {
-                                            stringResource(R.string.connect_status_connected)
-                                        }
-                                    }
+                                    is ConnectionState.Connected -> stringResource(R.string.connect_status_connected)
                                     ConnectionState.Connecting -> stringResource(R.string.connect_status_connecting)
                                     ConnectionState.Disconnected -> stringResource(R.string.connect_status_offline)
                                     is ConnectionState.Error -> stringResource(R.string.connect_status_cant_reach)
                                 }
                                 val isConnected = connectionState is ConnectionState.Connected
                                 val isError = connectionState is ConnectionState.Error
+                                val manageInteraction = remember { MutableInteractionSource() }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        .defaultMinSize(minHeight = MintTouch.row)
+                                        .tactilePress(manageInteraction, 0.985f)
+                                        .clickable(interactionSource = manageInteraction, indication = null) {
+                                            MintHaptics.tap(view)
+                                            onOpenConnect()
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 15.dp)
+                                        .testTag("settings_manage_connection_button"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_connection),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.ink,
-                                        )
-                                        Text(
-                                            text = settings.serverUrl.ifBlank { stringResource(R.string.settings_no_server_paired) },
-                                            style = if (settings.serverUrl.isNotBlank()) {
-                                                HermesMonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp)
-                                            } else {
-                                                MaterialTheme.typography.bodySmall
-                                            },
-                                            color = colors.inkSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        when {
-                                                            isError -> colors.amber
-                                                            isConnected -> colors.accent
-                                                            else -> colors.inkMuted
-                                                        },
-                                                    ),
-                                            )
-                                            Text(
-                                                text = statusLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isError) colors.amber else colors.inkMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-
-                                    val manageInteraction = remember { MutableInteractionSource() }
                                     Box(
                                         modifier = Modifier
-                                            .tintaMinTouchTarget()
-                                            .tactilePress(manageInteraction, 0.94f)
+                                            .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(colors.surfaceElevated)
-                                            .clickable(interactionSource = manageInteraction, indication = null) {
-                                                MintHaptics.tap(view)
-                                                onOpenConnect()
-                                            }
-                                            .padding(horizontal = 18.dp, vertical = 10.dp)
-                                            .testTag("settings_manage_connection_button"),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.settings_manage),
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
-                                        )
-                                    }
+                                            .background(
+                                                when {
+                                                    isError -> colors.amber
+                                                    isConnected -> colors.accent
+                                                    else -> colors.inkMuted
+                                                },
+                                            ),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_connection),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.ink,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isError) colors.amber else colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.settings_manage),
+                                        tint = colors.inkDim,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
 
@@ -569,11 +542,6 @@ fun SettingsConnectScreen(
                                         activeSection = SettingsSection.APPEARANCE
                                     },
                                 )
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    thickness = 0.75.dp,
-                                    color = colors.hairline,
-                                )
                                 SettingsIndexRow(
                                     icon = Icons.Rounded.NotificationsNone,
                                     title = stringResource(R.string.settings_notifications_sync),
@@ -583,11 +551,6 @@ fun SettingsConnectScreen(
                                         MintHaptics.tap(view)
                                         activeSection = SettingsSection.NOTIFICATIONS
                                     },
-                                )
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    thickness = 0.75.dp,
-                                    color = colors.hairline,
                                 )
                                 SettingsIndexRow(
                                     icon = Icons.Rounded.GraphicEq,
@@ -622,11 +585,6 @@ fun SettingsConnectScreen(
                                         MintHaptics.tap(view)
                                         activeSection = SettingsSection.WORKSPACE
                                     },
-                                )
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    thickness = 0.75.dp,
-                                    color = colors.hairline,
                                 )
                                 val enabledCapsCount = settings.enabledCapabilities.size
                                 SettingsIndexRow(
@@ -831,6 +789,7 @@ fun SettingsConnectScreen(
                                 onSetShowGroups = onSetShowGroups,
                                 onSetShowProjects = onSetShowProjects,
                                 onSetShowKanban = onSetShowKanban,
+                                onSetShowKanbanInAttachMenu = onSetShowKanbanInAttachMenu,
                                 onSetShowRoutines = onSetShowRoutines,
                                 onSetShowAgentTechnicalTags = onSetShowAgentTechnicalTags,
                                 onSetUniversalSearchEnabled = onSetUniversalSearchEnabled,
@@ -1108,66 +1067,82 @@ private fun AppearanceSubpageContent(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val themeOptions = listOf(
+                Triple(ThemeMode.SYSTEM, stringResource(R.string.settings_theme_auto), Icons.Rounded.Contrast),
+                Triple(ThemeMode.DARK, stringResource(R.string.settings_theme_dark), Icons.Rounded.DarkMode),
+                Triple(ThemeMode.LIGHT, stringResource(R.string.settings_theme_light), Icons.Rounded.LightMode),
+            )
+            val selectedThemeIdx = themeOptions.indexOfFirst { it.first == settings.themeMode }.coerceAtLeast(0)
+            val animatedThemeIdx by animateFloatAsState(
+                targetValue = selectedThemeIdx.toFloat(),
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+                label = "theme-slider-idx",
+            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(colors.surfaceElevated)
+                    .padding(3.dp),
             ) {
-                val options = listOf(
-                    Triple(ThemeMode.SYSTEM, stringResource(R.string.settings_theme_auto), Icons.Rounded.Contrast),
-                    Triple(ThemeMode.DARK, stringResource(R.string.settings_theme_dark), Icons.Rounded.DarkMode),
-                    Triple(ThemeMode.LIGHT, stringResource(R.string.settings_theme_light), Icons.Rounded.LightMode),
-                )
-                options.forEach { (mode, label, icon) ->
-                    val selected = settings.themeMode == mode
-                    val interaction = remember { MutableInteractionSource() }
-                    var buttonCenter by remember { mutableStateOf(Offset.Zero) }
-                    val bgColor by animateColorAsState(
-                        targetValue = if (selected) colors.primary else colors.surfaceElevated,
-                        animationSpec = tween(220),
-                        label = "themeBtnBg",
-                    )
-                    val fgColor by animateColorAsState(
-                        targetValue = if (selected) colors.onPrimary else colors.ink,
-                        animationSpec = tween(220),
-                        label = "themeBtnFg",
-                    )
-                    Row(
+                val slotWidth = maxWidth / themeOptions.size.coerceAtLeast(1)
+                Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = MintTouch.chip)
-                            .onGloballyPositioned { coords ->
-                                val pos = coords.positionInRoot()
-                                buttonCenter = Offset(
-                                    x = pos.x + coords.size.width / 2f,
-                                    y = pos.y + coords.size.height / 2f,
+                            .offset(x = slotWidth * animatedThemeIdx)
+                            .width(slotWidth)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(colors.primary),
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        themeOptions.forEach { (mode, label, icon) ->
+                            val selected = settings.themeMode == mode
+                            val interaction = remember { MutableInteractionSource() }
+                            var buttonCenter by remember { mutableStateOf(Offset.Zero) }
+                            val fgColor by animateColorAsState(
+                                targetValue = if (selected) colors.onPrimary else colors.ink,
+                                animationSpec = tween(180),
+                                label = "themeBtnFg",
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = MintTouch.chip)
+                                    .onGloballyPositioned { coords ->
+                                        val pos = coords.positionInRoot()
+                                        buttonCenter = Offset(
+                                            x = pos.x + coords.size.width / 2f,
+                                            y = pos.y + coords.size.height / 2f,
+                                        )
+                                    }
+                                    .tactilePress(interaction, 0.96f)
+                                    .clip(CircleShape)
+                                    .clickable(interactionSource = interaction, indication = null) {
+                                        MintHaptics.segmentTick(view)
+                                        onSelectThemeMode(mode, buttonCenter)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .testTag("settings_theme_${mode.name.lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = fgColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = fgColor,
+                                    maxLines = 1,
                                 )
                             }
-                            .tactilePress(interaction, 0.96f)
-                            .clip(CircleShape)
-                            .background(bgColor)
-                            .clickable(interactionSource = interaction, indication = null) {
-                                MintHaptics.segmentTick(view)
-                                onSelectThemeMode(mode, buttonCenter)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                            .testTag("settings_theme_${mode.name.lowercase()}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = fgColor,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = fgColor,
-                            maxLines = 1,
-                        )
+                        }
                     }
                 }
             }
@@ -1417,7 +1392,6 @@ private fun AppearanceSubpageContent(
                     onSetStreamRepliesLive(enabled)
                 },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Visibility,
                 title = stringResource(R.string.settings_usage_metrics_title),
@@ -1429,7 +1403,6 @@ private fun AppearanceSubpageContent(
                     onSetShowUsageMetrics(enabled)
                 },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.NotificationsOff,
                 title = stringResource(R.string.settings_silent_replies_title),
@@ -2052,6 +2025,7 @@ private fun WorkspaceSubpageContent(
     onSetShowGroups: (Boolean) -> Unit,
     onSetShowProjects: (Boolean) -> Unit,
     onSetShowKanban: (Boolean) -> Unit,
+    onSetShowKanbanInAttachMenu: (Boolean) -> Unit = {},
     onSetShowRoutines: (Boolean) -> Unit,
     onSetShowAgentTechnicalTags: (Boolean) -> Unit,
     onSetUniversalSearchEnabled: (Boolean) -> Unit,
@@ -2066,23 +2040,36 @@ private fun WorkspaceSubpageContent(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = stringResource(R.string.settings_busy_send_title),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.ink,
                 )
-                Text(
-                    text = stringResource(
-                        if (settings.busySendBehavior == BusySendBehavior.QUEUE) {
-                            R.string.settings_busy_send_queue_desc
-                        } else {
-                            R.string.settings_busy_send_steer_desc
-                        },
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkMuted,
-                )
+                AnimatedContent(
+                    targetState = settings.busySendBehavior,
+                    transitionSpec = {
+                        fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                    },
+                    label = "busy-send-desc",
+                ) { behavior ->
+                    Text(
+                        text = stringResource(
+                            if (behavior == BusySendBehavior.QUEUE) {
+                                R.string.settings_busy_send_queue_desc
+                            } else {
+                                R.string.settings_busy_send_steer_desc
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                }
             }
             TintaSegmentedControl(
                 options = listOf(
@@ -2141,7 +2128,6 @@ private fun WorkspaceSubpageContent(
                     onSetShowGroups(enabled)
                 },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.FolderOpen,
                 title = stringResource(R.string.settings_module_projects),
@@ -2153,7 +2139,6 @@ private fun WorkspaceSubpageContent(
                     onSetShowProjects(enabled)
                 },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.ViewKanban,
                 title = stringResource(R.string.settings_module_kanban),
@@ -2172,7 +2157,18 @@ private fun WorkspaceSubpageContent(
                     onSetShowKanban(enabled)
                 },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+            CapabilitySwitchRow(
+                icon = Icons.Rounded.ViewKanban,
+                title = stringResource(R.string.settings_kanban_in_attach_title),
+                subtitle = stringResource(R.string.settings_kanban_in_attach_desc),
+                checked = settings.showKanbanInAttachMenu,
+                enabled = settings.showProjects && settings.showKanban,
+                testTag = "settings_kanban_in_attach_switch",
+                onCheckedChange = { enabled ->
+                    MintHaptics.toggle(view, enabled)
+                    onSetShowKanbanInAttachMenu(enabled)
+                },
+            )
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Schedule,
                 title = stringResource(R.string.settings_module_routines),
@@ -2184,7 +2180,6 @@ private fun WorkspaceSubpageContent(
                     onSetShowRoutines(enabled)
                 },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Code,
                 title = stringResource(R.string.settings_module_agent_tags),
@@ -2205,7 +2200,6 @@ private fun CapabilitiesSubpageContent(
     settings: StoredSettings,
     onToggleCapability: (PhoneCapabilityKind, Boolean) -> Unit,
 ) {
-    val colors = Tinta.colors
     TintaSettingsBlock {
         Column(
             modifier = Modifier
@@ -2220,7 +2214,6 @@ private fun CapabilitiesSubpageContent(
                 testTag = "cap_alarms_switch",
                 onCheckedChange = { onToggleCapability(PhoneCapabilityKind.ALARMS, it) },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Timer,
                 title = stringResource(R.string.settings_cap_timers),
@@ -2229,7 +2222,6 @@ private fun CapabilitiesSubpageContent(
                 testTag = "cap_timers_switch",
                 onCheckedChange = { onToggleCapability(PhoneCapabilityKind.TIMERS, it) },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Notifications,
                 title = stringResource(R.string.settings_cap_reminders),
@@ -2238,7 +2230,6 @@ private fun CapabilitiesSubpageContent(
                 testTag = "cap_reminders_switch",
                 onCheckedChange = { onToggleCapability(PhoneCapabilityKind.REMINDERS, it) },
             )
-            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.CalendarToday,
                 title = stringResource(R.string.settings_cap_calendar),
@@ -2274,48 +2265,61 @@ private fun <T> TintaSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val colors = Tinta.colors
-    Row(
+    if (options.isEmpty()) return
+    val selectedIdx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val animatedIdx by animateFloatAsState(
+        targetValue = selectedIdx.toFloat(),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        label = "seg-thumb-idx",
+    )
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(CircleShape)
             .background(colors.surfaceElevated)
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        options.forEach { (value, label, tag) ->
-            val isSelected = value == selected
-            val bg by animateColorAsState(
-                targetValue = if (isSelected) colors.primary else Color.Transparent,
-                animationSpec = tween(160),
-                label = "seg-bg",
-            )
-            val fg by animateColorAsState(
-                targetValue = if (isSelected) colors.onPrimary else colors.inkSecondary,
-                animationSpec = tween(160),
-                label = "seg-fg",
-            )
-            val interaction = remember { MutableInteractionSource() }
+        val slotWidth = maxWidth / options.size
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .tintaMinTouchTarget()
-                    .tactilePress(interaction, 0.95f)
+                    .offset(x = slotWidth * animatedIdx)
+                    .width(slotWidth)
+                    .fillMaxHeight()
                     .clip(CircleShape)
-                    .background(bg)
-                    .clickable(interactionSource = interaction, indication = null) {
-                        onSelect(value)
+                    .background(colors.primary),
+            )
+            Row(modifier = Modifier.fillMaxWidth()) {
+                options.forEach { (value, label, tag) ->
+                    val isSelected = value == selected
+                    val fg by animateColorAsState(
+                        targetValue = if (isSelected) colors.onPrimary else colors.inkSecondary,
+                        animationSpec = tween(180),
+                        label = "seg-fg",
+                    )
+                    val interaction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .tintaMinTouchTarget()
+                            .tactilePress(interaction, 0.96f)
+                            .clip(CircleShape)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                onSelect(value)
+                            }
+                            .testTag(tag),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = fg,
+                            maxLines = 1,
+                        )
                     }
-                    .testTag(tag),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = fg,
-                    maxLines = 1,
-                )
+                }
             }
         }
     }

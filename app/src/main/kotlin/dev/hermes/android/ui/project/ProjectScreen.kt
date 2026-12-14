@@ -3,6 +3,8 @@ package dev.hermes.android.ui.project
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,10 +13,13 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,11 +27,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -49,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -72,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -115,6 +124,10 @@ fun ProjectScreen(
     agents: List<AgentProfile>,
     kanbanState: ProjectKanbanState = ProjectKanbanState(),
     showKanban: Boolean = true,
+    initialShowBoard: Boolean = false,
+    onSectionChanged: (Boolean) -> Unit = {},
+    initialBoardStage: KanbanStage? = null,
+    onBoardStageChanged: (KanbanStage) -> Unit = {},
     onBack: () -> Unit,
     onOpenSession: (ProjectSessionSummary) -> Unit,
     onNewChat: (() -> Unit)? = null,
@@ -127,6 +140,9 @@ fun ProjectScreen(
     onOpenSettings: () -> Unit = {},
     onNewChatWithAgent: ((String) -> Unit)? = null,
     onMoveTask: (taskId: String, targetStage: KanbanStage) -> Unit = { _, _ -> },
+    onShareTaskToAgent: (KanbanTask) -> Unit = {},
+    pinnedKeys: Set<String> = emptySet(),
+    onTogglePinSession: (String) -> Unit = {},
     onEnterProject: (String) -> Unit = {},
 ) {
     val view = LocalView.current
@@ -134,31 +150,37 @@ fun ProjectScreen(
     val coroutineScope = rememberCoroutineScope()
     var showEditScreen by rememberSaveable(project.id) { mutableStateOf(false) }
     var showCreateTaskScreen by rememberSaveable(project.id) { mutableStateOf(false) }
-    var activeBoardStageName by rememberSaveable(project.id) { mutableStateOf(KanbanStage.TODO.name) }
+    var activeBoardStageName by rememberSaveable(project.id) {
+        mutableStateOf((initialBoardStage ?: KanbanStage.TODO).name)
+    }
     val activeBoardStage = remember(activeBoardStageName) {
         runCatching { KanbanStage.valueOf(activeBoardStageName) }.getOrDefault(KanbanStage.TODO)
     }
 
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { ProjectSection.entries.size })
+    val startPage = if (showKanban && initialShowBoard) ProjectSection.BOARD.ordinal else ProjectSection.CHATS.ordinal
+    val pagerState = rememberPagerState(initialPage = startPage, pageCount = { ProjectSection.entries.size })
     var lastProjectId by rememberSaveable { mutableStateOf(project.id) }
-    var lastHapticPage by remember { mutableIntStateOf(0) }
+    var lastHapticPage by remember { mutableIntStateOf(startPage) }
 
     LaunchedEffect(project.id) {
         onEnterProject(project.id)
         if (lastProjectId != project.id) {
             lastProjectId = project.id
-            lastHapticPage = 0
-            pagerState.scrollToPage(0)
+            val targetPage = if (showKanban && initialShowBoard) ProjectSection.BOARD.ordinal else ProjectSection.CHATS.ordinal
+            lastHapticPage = targetPage
+            pagerState.scrollToPage(targetPage)
         }
     }
 
     LaunchedEffect(pagerState.currentPage, showKanban) {
         if (showKanban) {
+            val isBoard = pagerState.currentPage == ProjectSection.BOARD.ordinal
+            onSectionChanged(isBoard)
             if (pagerState.currentPage != lastHapticPage) {
                 lastHapticPage = pagerState.currentPage
                 MintHaptics.segmentTick(view)
             }
-            if (pagerState.currentPage == ProjectSection.BOARD.ordinal) {
+            if (isBoard) {
                 onRefreshKanban()
             }
         }
@@ -314,8 +336,14 @@ fun ProjectScreen(
                     if (showKanban) {
                         val chatsTabLabel = stringResource(R.string.project_chats_tab)
                         val boardTabLabel = stringResource(R.string.project_board_tab)
-                        // Flat borderless Tinta segmented switcher: Chats | Board
-                        Row(
+                        val sections = listOf(
+                            Triple(ProjectSection.CHATS, chatsTabLabel, sessions.size),
+                            Triple(ProjectSection.BOARD, boardTabLabel, kanbanState.tasks.size),
+                        )
+                        val pagerFraction = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                            .coerceIn(0f, (sections.size - 1).toFloat())
+                        // Flat borderless Tinta segmented switcher with continuous pager-synced sliding pill
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
@@ -323,61 +351,64 @@ fun ProjectScreen(
                                 .clip(CircleShape)
                                 .background(colors.surface)
                                 .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            listOf(
-                                Triple(ProjectSection.CHATS, chatsTabLabel, sessions.size),
-                                Triple(ProjectSection.BOARD, boardTabLabel, kanbanState.tasks.size),
-                            ).forEach { (section, label, count) ->
-                                val selected = effectiveSection == section
-                                val pillBg by animateColorAsState(
-                                    targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
-                                    animationSpec = tween(160),
-                                    label = "proj-seg-bg",
-                                )
-                                val pillFg by animateColorAsState(
-                                    targetValue = if (selected) colors.ink else colors.inkSecondary,
-                                    animationSpec = tween(160),
-                                    label = "proj-seg-fg",
-                                )
-                                val interaction = remember { MutableInteractionSource() }
-                                Row(
+                            val slotWidth = maxWidth / sections.size
+                            Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                                Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = MintTouch.chip)
-                                        .tactilePress(interaction, 0.96f)
+                                        .offset(x = slotWidth * pagerFraction)
+                                        .width(slotWidth)
+                                        .fillMaxHeight()
                                         .clip(CircleShape)
-                                        .background(pillBg)
-                                        .clickable(
-                                            interactionSource = interaction,
-                                            indication = null,
-                                        ) {
-                                            val targetPage = section.ordinal
-                                            if (pagerState.currentPage != targetPage) {
-                                                MintHaptics.segmentTick(view)
-                                                lastHapticPage = targetPage
-                                                coroutineScope.launch {
-                                                    pagerState.animateScrollToPage(targetPage)
+                                        .background(colors.surfaceElevated),
+                                )
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    sections.forEach { (section, label, count) ->
+                                        val selected = effectiveSection == section
+                                        val pillFg by animateColorAsState(
+                                            targetValue = if (selected) colors.ink else colors.inkSecondary,
+                                            animationSpec = tween(160),
+                                            label = "proj-seg-fg",
+                                        )
+                                        val interaction = remember { MutableInteractionSource() }
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = MintTouch.chip)
+                                                .tactilePress(interaction, 0.96f)
+                                                .clip(CircleShape)
+                                                .clickable(
+                                                    interactionSource = interaction,
+                                                    indication = null,
+                                                ) {
+                                                    val targetPage = section.ordinal
+                                                    if (pagerState.currentPage != targetPage) {
+                                                        MintHaptics.segmentTick(view)
+                                                        lastHapticPage = targetPage
+                                                        coroutineScope.launch {
+                                                            pagerState.animateScrollToPage(targetPage)
+                                                        }
+                                                    }
                                                 }
+                                                .testTag("project_tab_${section.name.lowercase()}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                ),
+                                                color = pillFg,
+                                            )
+                                            if (count > 0) {
+                                                Text(
+                                                    text = count.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = pillFg.copy(alpha = 0.72f),
+                                                )
                                             }
                                         }
-                                        .testTag("project_tab_${section.name.lowercase()}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        ),
-                                        color = pillFg,
-                                    )
-                                    if (count > 0) {
-                                        Text(
-                                            text = count.toString(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = pillFg.copy(alpha = 0.72f),
-                                        )
                                     }
                                 }
                             }
@@ -400,18 +431,25 @@ fun ProjectScreen(
                             kanbanState = kanbanState,
                             agents = agents,
                             projectAccentHex = project.accentHex,
+                            initialStage = initialBoardStage ?: activeBoardStage,
                             onRefresh = onRefreshKanban,
                             onOpenTask = onOpenTask,
                             onDispatchBoard = onDispatchKanban,
                             onCreateBoard = onCreateKanbanBoard,
                             onMoveTask = onMoveTask,
-                            onActiveStageChanged = { stage -> activeBoardStageName = stage.name },
+                            onShareTaskToAgent = onShareTaskToAgent,
+                            onActiveStageChanged = { stage ->
+                                activeBoardStageName = stage.name
+                                onBoardStageChanged(stage)
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                         else -> ProjectChatsList(
                             project = project,
                             sessions = sessions,
                             agents = agents,
+                            pinnedKeys = pinnedKeys,
+                            onTogglePinSession = onTogglePinSession,
                             onOpenSession = onOpenSession,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -422,6 +460,8 @@ fun ProjectScreen(
                     project = project,
                     sessions = sessions,
                     agents = agents,
+                    pinnedKeys = pinnedKeys,
+                    onTogglePinSession = onTogglePinSession,
                     onOpenSession = onOpenSession,
                     modifier = Modifier
                         .fillMaxSize()
@@ -638,16 +678,30 @@ private fun FullScreenEditProjectScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProjectChatsList(
     project: HermesProject,
     sessions: List<ProjectSessionSummary>,
     agents: List<AgentProfile>,
+    pinnedKeys: Set<String> = emptySet(),
+    onTogglePinSession: (String) -> Unit = {},
     onOpenSession: (ProjectSessionSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+    val sortedSessions = remember(sessions, pinnedKeys, project.id) {
+        sessions.sortedByDescending { summary ->
+            "project:${project.id}:${summary.id}" in pinnedKeys
+        }
+    }
+    val hasPinned = remember(sortedSessions, pinnedKeys, project.id) {
+        sortedSessions.any { "project:${project.id}:${it.id}" in pinnedKeys }
+    }
+    val firstUnpinnedIdx = remember(sortedSessions, pinnedKeys, project.id) {
+        sortedSessions.indexOfFirst { "project:${project.id}:${it.id}" !in pinnedKeys }
+    }
     val elasticState = rememberTintaElasticOverscrollState(
         allowTop = true,
         allowBottom = true,
@@ -662,7 +716,7 @@ private fun ProjectChatsList(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 84.dp),
         ) {
-            if (sessions.isEmpty()) {
+            if (sortedSessions.isEmpty()) {
                 item(key = "empty") {
                     Column(
                         modifier = Modifier
@@ -690,29 +744,66 @@ private fun ProjectChatsList(
                 }
             }
 
-            itemsIndexed(sessions, key = { _, s -> s.id }) { index, summary ->
-                if (index > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 82.dp, end = 20.dp),
-                        thickness = 0.75.dp,
-                        color = colors.hairline,
-                    )
+            if (hasPinned) {
+                item(key = "project_pinned_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            tint = colors.inkMuted,
+                            modifier = Modifier
+                                .size(11.dp)
+                                .graphicsLayer { rotationZ = 42f },
+                        )
+                        Text(
+                            text = stringResource(R.string.home_pinned_section),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.inkMuted,
+                        )
+                    }
                 }
+            }
+
+            itemsIndexed(sortedSessions, key = { _, s -> s.id }) { index, summary ->
+                val sessionPinKey = "project:${project.id}:${summary.id}"
+                val isPinned = sessionPinKey in pinnedKeys
                 val matchingAgent = agents.firstOrNull { it.id == summary.agentProfileId }
                 val agentName = matchingAgent?.displayName
                     ?: summary.agentProfileId.replaceFirstChar { it.uppercase() }
                 val agentAccent = Color(matchingAgent?.accentHex ?: project.accentHex)
                 val rowInteraction = remember { MutableInteractionSource() }
+                val topGap = if (hasPinned && index == firstUnpinnedIdx) 10.dp else 0.dp
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(top = topGap)
+                        .animateItem(
+                            placementSpec = spring(
+                                dampingRatio = 0.82f,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
                         .defaultMinSize(minHeight = MintTouch.row)
                         .tactilePress(rowInteraction, 0.985f)
-                        .clickable(interactionSource = rowInteraction, indication = null) {
-                            MintHaptics.tap(view)
-                            onOpenSession(summary)
-                        }
+                        .combinedClickable(
+                            interactionSource = rowInteraction,
+                            indication = null,
+                            onClick = {
+                                MintHaptics.tap(view)
+                                onOpenSession(summary)
+                            },
+                            onLongClick = {
+                                MintHaptics.confirm(view)
+                                onTogglePinSession(sessionPinKey)
+                            },
+                        )
                         .padding(horizontal = 20.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -749,13 +840,30 @@ private fun ProjectChatsList(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (summary.lastActiveLabel.isNotBlank()) {
+                            if (isPinned || summary.lastActiveLabel.isNotBlank()) {
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = summary.lastActiveLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (isPinned) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PushPin,
+                                            contentDescription = stringResource(R.string.cd_pinned),
+                                            tint = colors.accent,
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .graphicsLayer { rotationZ = 42f },
+                                        )
+                                    }
+                                    if (summary.lastActiveLabel.isNotBlank()) {
+                                        Text(
+                                            text = summary.lastActiveLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                }
                             }
                         }
 

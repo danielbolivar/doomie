@@ -932,4 +932,17 @@
     <string name="changelog_new_badge">Nueva</string>
     <string name="changelog_view_on_github">Ver en GitHub</string>
     <string name="settings_open_changelog_a11y">Abrir historial de cambios</string>
+
+    <!-- v0.6.11: Tinta sin líneas, Compositor P1b/K1, Selector Kanban, Compartir a Agente y A3 Inline -->
+    <string name="kanban_share_to_agent">Compartir con agente</string>
+    <string name="kanban_picker_title">Tareas Kanban</string>
+    <string name="kanban_picker_search_placeholder">Buscar tareas Kanban…</string>
+    <string name="kanban_picker_all_boards">Todos los tableros</string>
+    <string name="kanban_picker_all_stages">Todas las etapas</string>
+    <string name="kanban_picker_empty">No hay tareas que coincidan</string>
+    <string name="chat_kanban_search_action">Buscar en Kanban</string>
+    <string name="chat_attach_kanban">Tarea Kanban</string>
+    <string name="home_pinned_section">Fijados</string>
+    <string name="settings_kanban_in_attach_title">Kanban en el menú +</string>
+    <string name="settings_kanban_in_attach_desc">Mostrar opción de tareas Kanban dentro del menú + del chat</string>
 </resources>

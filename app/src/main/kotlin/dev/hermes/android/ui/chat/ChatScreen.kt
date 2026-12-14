@@ -16,9 +16,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -134,6 +136,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -391,6 +394,11 @@ fun ChatScreen(
     onLoadAgentSessions: () -> Unit = {},
     onSelectAgentSession: (AgentSessionSummary) -> Unit = {},
     showAgentTechnicalTags: Boolean = false,
+    stagedKanbanTasks: List<StagedKanbanTask> = emptyList(),
+    showKanbanInAttachMenu: Boolean = true,
+    onOpenKanbanPicker: (() -> Unit)? = null,
+    onRemoveStagedKanbanTask: (String) -> Unit = {},
+    onOpenKanbanTask: ((projectId: String, taskId: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -825,6 +833,10 @@ fun ChatScreen(
         }
     }
 
+    BackHandler(enabled = showAttachSheet) {
+        showAttachSheet = false
+    }
+
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8),
     ) { uris: List<Uri> ->
@@ -996,6 +1008,66 @@ fun ChatScreen(
             isDark = colors.isDark,
         )
     }
+
+    // Auto-insert A3 inline micro-thumbnail token ⟦N⟧ at the cursor whenever a new attachment is staged
+    var knownStagedAttachmentIds by remember(session.id) {
+        mutableStateOf(session.stagedAttachments.map { it.id })
+    }
+    LaunchedEffect(session.id, session.stagedAttachments) {
+        val currentIds = session.stagedAttachments.map { it.id }
+        val newlyAdded = currentIds.filter { it !in knownStagedAttachmentIds }
+        knownStagedAttachmentIds = currentIds
+        if (newlyAdded.isNotEmpty()) {
+            var nextText = draftField.text
+            var nextCursor = draftField.selection.end.coerceIn(0, nextText.length)
+            newlyAdded.forEach { newId ->
+                val oneBased = currentIds.indexOf(newId) + 1
+                if (oneBased > 0 && !nextText.contains(InlineAttachmentMarkers.tokenFor(oneBased))) {
+                    val (updatedText, updatedCursor) = InlineAttachmentMarkers.insertTokenAt(
+                        text = nextText,
+                        cursor = nextCursor,
+                        oneBasedIndex = oneBased,
+                    )
+                    nextText = updatedText
+                    nextCursor = updatedCursor
+                }
+            }
+            if (nextText != draftField.text) {
+                draftField = TextFieldValue(nextText, TextRange(nextCursor))
+                onDraftChanged(nextText)
+            }
+        }
+    }
+
+    // Active /kanban slash trigger (K1)
+    val activeKanbanSlashStart = remember(draftField, onOpenKanbanPicker) {
+        if (onOpenKanbanPicker == null) {
+            null
+        } else {
+            findActiveKanbanSlashTriggerStart(draftField.text, draftField.selection.end)
+        }
+    }
+
+    fun triggerOpenKanbanPickerFromSlash() {
+        val start = activeKanbanSlashStart
+        if (start != null) {
+            val full = draftField.text
+            val cursorEnd = draftField.selection.end.coerceIn(start, full.length)
+            val prefix = full.substring(0, start)
+            val suffix = full.substring(cursorEnd).trimStart()
+            val nextText = if (prefix.isNotEmpty() && suffix.isNotEmpty() && !prefix.endsWith(" ")) {
+                "$prefix $suffix"
+            } else {
+                "$prefix$suffix"
+            }
+            val nextCursor = prefix.length.coerceIn(0, nextText.length)
+            draftField = TextFieldValue(nextText, TextRange(nextCursor))
+            onDraftChanged(nextText)
+        }
+        onOpenKanbanPicker?.invoke()
+    }
+
+    var composerTextLayout by remember(session.id) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
 
     // Inline @mention detection for group chats (cursor-aware)
     val mentionQuery = remember(draftField, session.kind) {
@@ -1221,7 +1293,7 @@ fun ChatScreen(
             } else {
                 submitAsSteer()
             }
-        } else if (currentDraft.isNotBlank() || session.stagedAttachments.isNotEmpty()) {
+        } else if (currentDraft.isNotBlank() || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()) {
             MintHaptics.tap(view)
             val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
             val sourceQuoteMsg = quotedMessage
@@ -1467,7 +1539,7 @@ fun ChatScreen(
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
-                            if (session.isStreaming || draft.isNotBlank() || session.stagedAttachments.isNotEmpty()) {
+                            if (session.isStreaming || draft.isNotBlank() || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()) {
                                 showNewSessionConfirm = true
                             } else {
                                 onNewSession()
@@ -1494,7 +1566,6 @@ fun ChatScreen(
                     exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1599,8 +1670,6 @@ fun ChatScreen(
                     }
                 }
 
-                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
-
                 // Only show GroupTurnStatusBar when paused or stalled/retryable (never redundant Thinking/Stop)
                 if (session.kind == HomeItemKind.GROUP) {
                     val isGroupPaused = !session.pausedDiscussionEventId.isNullOrBlank()
@@ -1632,7 +1701,6 @@ fun ChatScreen(
                                 onRetryGroup(groupId)
                             },
                         )
-                        HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
                     }
                 }
             }
@@ -1645,138 +1713,6 @@ fun ChatScreen(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                // Inline @mention picker popup above composer (animated + bounded height)
-                AnimatedVisibility(
-                    visible = session.kind == HomeItemKind.GROUP && (matchingMentionMembers.isNotEmpty() || showMentionAll),
-                    enter = expandVertically(tween(180)) + fadeIn(tween(160)),
-                    exit = shrinkVertically(tween(150)) + fadeOut(tween(130)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(MintShapes.md))
-                            .background(colors.surface)
-                            .testTag("mention_picker"),
-                    ) {
-                        if (showMentionAll) {
-                            val allTag = if (mentionQuery?.startsWith("e", ignoreCase = true) == true) "everyone" else "all"
-                            val allRowInteraction = remember { MutableInteractionSource() }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = MintTouch.chip)
-                                    .tactilePress(allRowInteraction, 0.985f)
-                                    .clickable(interactionSource = allRowInteraction, indication = null) {
-                                        MintHaptics.tap(view)
-                                        insertMentionHandle(allTag)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    .testTag("mention_all_chip"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accentSoft),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Group,
-                                        contentDescription = null,
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.group_mention_all),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.group_mention_all_subtitle),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Text(
-                                    text = "@$allTag",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = colors.accent,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(colors.accentSoft)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                            if (matchingMentionMembers.isNotEmpty()) {
-                                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
-                            }
-                        }
-                        matchingMentionMembers.forEachIndexed { idx, member ->
-                            if (idx > 0) {
-                                HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
-                            }
-                            val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
-                            val memberAccent = Color(mentionAgent?.accentHex ?: member.accentHex)
-                            val rowInteraction = remember { MutableInteractionSource() }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = MintTouch.chip)
-                                    .tactilePress(rowInteraction, 0.985f)
-                                    .clickable(interactionSource = rowInteraction, indication = null) {
-                                        MintHaptics.tap(view)
-                                        insertMention(member)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                AgentAvatar(
-                                    mood = member.mood,
-                                    size = 24.dp,
-                                    accentColor = memberAccent,
-                                    visorColor = Color(mentionAgent?.visorHex ?: member.visorHex),
-                                    avatarDataUrl = mentionAgent?.avatarDataUrl,
-                                    buddyShape = mentionAgent?.buddyShape ?: member.buddyShape,
-                                    animationSeed = member.agentId,
-                                )
-                                Text(
-                                    text = member.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.ink,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "@${member.agentId}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = memberAccent,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(memberAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
                 // Minimal flat Queue button right above composer when queued follow-ups or unread steers exist
                 AnimatedVisibility(
                     visible = totalQueuedCount > 0,
@@ -1918,31 +1854,6 @@ fun ChatScreen(
                     }
                 }
 
-                // Staged attachments strip (smooth enter/exit)
-                AnimatedVisibility(
-                    visible = session.stagedAttachments.isNotEmpty(),
-                    enter = expandVertically(tween(180)) + fadeIn(tween(160)),
-                    exit = shrinkVertically(tween(150)) + fadeOut(tween(130)),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        session.stagedAttachments.forEach { att ->
-                            StagedAttachmentChip(
-                                attachment = att,
-                                onRemove = {
-                                    MintHaptics.tap(view)
-                                    onRemoveStagedAttachment(att.id)
-                                },
-                            )
-                        }
-                    }
-                }
-
                 val cancelDragPx = with(density) { 92.dp.toPx() }
                 val lockDragPx = with(density) { 58.dp.toPx() }
                 val isHoldingVoice = isDictating && !isVoiceLocked
@@ -1994,11 +1905,20 @@ fun ChatScreen(
                     }
                 }
 
-                // Unified Single-Pill Composer (C1 — Telegram/WhatsApp hold-to-record + slide-left cancel + slide-up lock)
+                // Unified Expanding Flat Composer (P1b @mention + K1 /kanban + Option 1 Attachment Shelf + A3 inline drag)
                 val isLockedDictating = isDictating && isVoiceLocked
                 val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
                 val hasText = draft.isNotBlank()
-                val hasContent = hasText || session.stagedAttachments.isNotEmpty()
+                val hasContent = hasText || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
+                val showMentionExtension = !isDictating &&
+                    session.kind == HomeItemKind.GROUP &&
+                    (matchingMentionMembers.isNotEmpty() || showMentionAll)
+                val showKanbanSlashExtension = !isDictating &&
+                    !showMentionExtension &&
+                    activeKanbanSlashStart != null &&
+                    onOpenKanbanPicker != null
+                val hasShelfItems = !isDictating &&
+                    (session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty())
                 val recReducedMotion = LocalReducedMotion.current
                 val recDotAlpha = if (isDictating && !isTranscribing && !recReducedMotion) {
                     val pulseTransition = rememberInfiniteTransition(label = "rec-dot-pulse")
@@ -2024,17 +1944,291 @@ fun ChatScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
                             .clip(RoundedCornerShape(26.dp))
                             .background(colors.surface)
-                            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
                             .then(if (isDictating) Modifier.testTag("dictation_status_bar") else Modifier),
-                        verticalAlignment = if (isDictating) Alignment.CenterVertically else Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(if (isDictating) 10.dp else 6.dp),
                     ) {
+                        // P1b Seamless Composer Extension: @mention (zero borders, zero internal dividers)
+                        AnimatedVisibility(
+                            visible = showMentionExtension,
+                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                            exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 216.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
+                                    .testTag("mention_picker"),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (showMentionAll) {
+                                    val allTag = if (mentionQuery?.startsWith("e", ignoreCase = true) == true) "everyone" else "all"
+                                    val allRowInteraction = remember { MutableInteractionSource() }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = MintTouch.chip)
+                                            .tactilePress(allRowInteraction, 0.985f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(interactionSource = allRowInteraction, indication = null) {
+                                                MintHaptics.tap(view)
+                                                insertMentionHandle(allTag)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                                            .testTag("mention_all_chip"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.surfaceElevated),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Group,
+                                                contentDescription = null,
+                                                tint = colors.ink,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = stringResource(R.string.group_mention_all),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "@$allTag",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                }
+                                matchingMentionMembers.forEach { member ->
+                                    val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
+                                    val memberAccent = Color(mentionAgent?.accentHex ?: member.accentHex)
+                                    val rowInteraction = remember { MutableInteractionSource() }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = MintTouch.chip)
+                                            .tactilePress(rowInteraction, 0.985f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(interactionSource = rowInteraction, indication = null) {
+                                                MintHaptics.tap(view)
+                                                insertMention(member)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        AgentAvatar(
+                                            mood = member.mood,
+                                            size = 22.dp,
+                                            accentColor = memberAccent,
+                                            visorColor = Color(mentionAgent?.visorHex ?: member.visorHex),
+                                            avatarDataUrl = mentionAgent?.avatarDataUrl,
+                                            buddyShape = mentionAgent?.buddyShape ?: member.buddyShape,
+                                            animationSeed = member.agentId,
+                                        )
+                                        Text(
+                                            text = member.displayName,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "@${member.agentId}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // K1 Monochrome Single-Line /kanban trigger inside unified composer
+                        AnimatedVisibility(
+                            visible = showKanbanSlashExtension,
+                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                            exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+                        ) {
+                            val kanbanRowInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
+                                    .defaultMinSize(minHeight = MintTouch.chip)
+                                    .tactilePress(kanbanRowInteraction, 0.985f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(interactionSource = kanbanRowInteraction, indication = null) {
+                                        MintHaptics.tap(view)
+                                        triggerOpenKanbanPickerFromSlash()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .testTag("kanban_slash_row"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_kanban_search_action),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        // Option 1 Unified Attachment & Kanban Shelf INSIDE the flat composer
+                        AnimatedVisibility(
+                            visible = hasShelfItems,
+                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                            exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+                        ) {
+                            ComposerAttachmentShelf(
+                                attachments = session.stagedAttachments,
+                                stagedKanbanTasks = stagedKanbanTasks,
+                                onTapAttachmentIndex = { oneBasedIdx ->
+                                    val tok = InlineAttachmentMarkers.tokenFor(oneBasedIdx)
+                                    if (!draftField.text.contains(tok)) {
+                                        val (nextText, nextCursor) = InlineAttachmentMarkers.insertTokenAt(
+                                            text = draftField.text,
+                                            cursor = draftField.selection.end,
+                                            oneBasedIndex = oneBasedIdx,
+                                        )
+                                        draftField = TextFieldValue(nextText, TextRange(nextCursor))
+                                        onDraftChanged(nextText)
+                                    }
+                                },
+                                onRemoveAttachment = { attId, oneBasedIdx ->
+                                    val cleanedText = InlineAttachmentMarkers.removeTokenAndRenumber(
+                                        text = draftField.text,
+                                        removedOneBasedIndex = oneBasedIdx,
+                                    )
+                                    if (cleanedText != draftField.text) {
+                                        val nextCursor = draftField.selection.end.coerceIn(0, cleanedText.length)
+                                        draftField = TextFieldValue(cleanedText, TextRange(nextCursor))
+                                        onDraftChanged(cleanedText)
+                                    }
+                                    onRemoveStagedAttachment(attId)
+                                },
+                                onRemoveKanbanTask = { taskId ->
+                                    onRemoveStagedKanbanTask(taskId)
+                                },
+                            )
+                        }
+
+                        // A1 Unified P1b Attach Menu extending smoothly inside the flat composer capsule
+                        AnimatedVisibility(
+                            visible = showAttachSheet && !isDictating,
+                            enter = expandVertically(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                expandFrom = Alignment.Bottom,
+                            ) + fadeIn(tween(180)),
+                            exit = shrinkVertically(
+                                animationSpec = tween(170, easing = FastOutSlowInEasing),
+                                shrinkTowards = Alignment.Bottom,
+                            ) + fadeOut(tween(120)),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
+                                    .testTag("attach_context_popover"),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                ComposerAttachOptionRow(
+                                    label = stringResource(R.string.chat_attach_camera),
+                                    icon = Icons.Rounded.PhotoCamera,
+                                    testTag = "attach_camera_row",
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        showAttachSheet = false
+                                        runCatching {
+                                            val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+                                            val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
+                                            val photoUri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                photoFile,
+                                            )
+                                            pendingCameraFilePath = photoFile.absolutePath
+                                            pendingCameraUriString = photoUri.toString()
+                                            cameraCaptureLauncher.launch(photoUri)
+                                        }
+                                    },
+                                )
+                                ComposerAttachOptionRow(
+                                    label = stringResource(R.string.chat_attach_photos),
+                                    icon = Icons.Rounded.PhotoLibrary,
+                                    testTag = "attach_photos_row",
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        showAttachSheet = false
+                                        imagePickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
+                                    },
+                                )
+                                ComposerAttachOptionRow(
+                                    label = stringResource(R.string.chat_attach_files),
+                                    icon = Icons.Rounded.Description,
+                                    testTag = "attach_files_row",
+                                    onClick = {
+                                        MintHaptics.tap(view)
+                                        showAttachSheet = false
+                                        filePickerLauncher.launch(arrayOf("*/*"))
+                                    },
+                                )
+                                if (onOpenKanbanPicker != null && showKanbanInAttachMenu) {
+                                    ComposerAttachOptionRow(
+                                        label = stringResource(R.string.chat_attach_kanban),
+                                        icon = Icons.Rounded.ViewColumn,
+                                        trailingHint = "/kanban",
+                                        testTag = "attach_kanban_row",
+                                        onClick = {
+                                            MintHaptics.tap(view)
+                                            showAttachSheet = false
+                                            onOpenKanbanPicker()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = if (isDictating) Alignment.CenterVertically else Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(if (isDictating) 10.dp else 6.dp),
+                        ) {
                         if (isDictating) {
                             if (isLockedDictating) {
                                 val cancelInteraction = remember { MutableInteractionSource() }
@@ -2150,134 +2344,35 @@ fun ChatScreen(
                             val attachInteraction = remember { MutableInteractionSource() }
                             val attachRotation by animateFloatAsState(
                                 targetValue = if (showAttachSheet) 45f else 0f,
-                                animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                                 label = "attach-plus-rotation",
                             )
-                            Box {
-                                Box(
+                            val attachBgColor by animateColorAsState(
+                                targetValue = if (showAttachSheet) colors.surfaceElevated else Color.Transparent,
+                                animationSpec = tween(180),
+                                label = "attach-plus-bg",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(MintTouch.icon)
+                                    .tactilePress(attachInteraction, 0.90f)
+                                    .clip(CircleShape)
+                                    .background(attachBgColor)
+                                    .clickable(interactionSource = attachInteraction, indication = null) {
+                                        MintHaptics.tap(view)
+                                        showAttachSheet = !showAttachSheet
+                                    }
+                                    .testTag("attach_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = stringResource(R.string.chat_attach_photo_or_file),
+                                    tint = if (showAttachSheet) colors.ink else colors.inkSecondary,
                                     modifier = Modifier
-                                        .size(MintTouch.icon)
-                                        .tactilePress(attachInteraction, 0.90f)
-                                        .clip(CircleShape)
-                                        .clickable(interactionSource = attachInteraction, indication = null) {
-                                            MintHaptics.tap(view)
-                                            showAttachSheet = !showAttachSheet
-                                        }
-                                        .testTag("attach_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = stringResource(R.string.chat_attach_photo_or_file),
-                                        tint = if (showAttachSheet) colors.ink else colors.inkSecondary,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .graphicsLayer { rotationZ = attachRotation },
-                                    )
-                                }
-
-                                // Flat Editorial Attach Popover anchored snugly right above "+"
-                                if (showAttachSheet) {
-                                    val marginPx = with(density) { 12.dp.roundToPx() }
-                                    val gapPx = with(density) { 8.dp.roundToPx() }
-                                    val attachPositionProvider = remember(marginPx, gapPx) {
-                                        object : PopupPositionProvider {
-                                            override fun calculatePosition(
-                                                anchorBounds: IntRect,
-                                                windowSize: IntSize,
-                                                layoutDirection: LayoutDirection,
-                                                popupContentSize: IntSize,
-                                            ): IntOffset {
-                                                val maxX = (windowSize.width - popupContentSize.width - marginPx)
-                                                    .coerceAtLeast(marginPx)
-                                                val x = anchorBounds.left.coerceIn(marginPx, maxX)
-                                                val y = (anchorBounds.top - popupContentSize.height - gapPx)
-                                                    .coerceAtLeast(marginPx)
-                                                return IntOffset(x, y)
-                                            }
-                                        }
-                                    }
-                                    Popup(
-                                        popupPositionProvider = attachPositionProvider,
-                                        onDismissRequest = { showAttachSheet = false },
-                                        properties = PopupProperties(focusable = true),
-                                    ) {
-                                        val enterAnim = remember { Animatable(0f) }
-                                        LaunchedEffect(Unit) {
-                                            enterAnim.animateTo(
-                                                1f,
-                                                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-                                            )
-                                        }
-                                        Surface(
-                                            color = colors.surfaceElevated,
-                                            shape = RoundedCornerShape(14.dp),
-                                            border = BorderStroke(0.75.dp, colors.hairline),
-                                            shadowElevation = 8.dp,
-                                            tonalElevation = 0.dp,
-                                            modifier = Modifier
-                                                .widthIn(min = 188.dp, max = 220.dp)
-                                                .graphicsLayer {
-                                                    val p = enterAnim.value
-                                                    alpha = p.coerceIn(0f, 1f)
-                                                    val s = 0.90f + 0.10f * p
-                                                    scaleX = s
-                                                    scaleY = s
-                                                    transformOrigin = TransformOrigin(0f, 1f)
-                                                }
-                                                .testTag("attach_context_popover"),
-                                        ) {
-                                            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                                EditorialPopoverRow(
-                                                    label = stringResource(R.string.chat_attach_camera),
-                                                    icon = Icons.Rounded.PhotoCamera,
-                                                    tint = colors.ink,
-                                                    testTag = "attach_camera_row",
-                                                    onClick = {
-                                                        MintHaptics.tap(view)
-                                                        showAttachSheet = false
-                                                        runCatching {
-                                                            val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
-                                                            val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
-                                                            val photoUri = FileProvider.getUriForFile(
-                                                                context,
-                                                                "${context.packageName}.fileprovider",
-                                                                photoFile,
-                                                            )
-                                                            pendingCameraFilePath = photoFile.absolutePath
-                                                            pendingCameraUriString = photoUri.toString()
-                                                            cameraCaptureLauncher.launch(photoUri)
-                                                        }
-                                                    },
-                                                )
-                                                EditorialPopoverRow(
-                                                    label = stringResource(R.string.chat_attach_photos),
-                                                    icon = Icons.Rounded.PhotoLibrary,
-                                                    tint = colors.ink,
-                                                    testTag = "attach_photos_row",
-                                                    onClick = {
-                                                        MintHaptics.tap(view)
-                                                        showAttachSheet = false
-                                                        imagePickerLauncher.launch(
-                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                                        )
-                                                    },
-                                                )
-                                                EditorialPopoverRow(
-                                                    label = stringResource(R.string.chat_attach_files),
-                                                    icon = Icons.Rounded.Description,
-                                                    tint = colors.ink,
-                                                    testTag = "attach_files_row",
-                                                    onClick = {
-                                                        MintHaptics.tap(view)
-                                                        showAttachSheet = false
-                                                        filePickerLauncher.launch(arrayOf("*/*"))
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                        .size(22.dp)
+                                        .graphicsLayer { rotationZ = attachRotation },
+                                )
                             }
 
                             Box(
@@ -2303,11 +2398,15 @@ fun ChatScreen(
                                 BasicTextField(
                                     value = draftField,
                                     onValueChange = {
+                                        if (showAttachSheet && it.text != draftField.text) {
+                                            showAttachSheet = false
+                                        }
                                         draftField = it
                                         if (it.text.isNotBlank()) {
                                             lastSubmittedDraft = null
                                         }
                                     },
+                                    onTextLayout = { layout -> composerTextLayout = layout },
                                     maxLines = 4,
                                     keyboardOptions = KeyboardOptions(
                                         capitalization = KeyboardCapitalization.Sentences,
@@ -2335,6 +2434,24 @@ fun ChatScreen(
                                             }
                                         }
                                         .testTag("chat_composer_input"),
+                                )
+                                DraggableInlineAttachmentOverlay(
+                                    text = draftField.text,
+                                    attachments = session.stagedAttachments,
+                                    textLayoutResult = composerTextLayout,
+                                    onMoveToken = { oneBasedIdx, targetOffset ->
+                                        val moved = InlineAttachmentMarkers.moveTokenToOffset(
+                                            text = draftField.text,
+                                            oneBasedIndex = oneBasedIdx,
+                                            targetCharOffset = targetOffset,
+                                        )
+                                        if (moved != draftField.text) {
+                                            val nextCursor = draftField.selection.end.coerceIn(0, moved.length)
+                                            draftField = TextFieldValue(moved, TextRange(nextCursor))
+                                            onDraftChanged(moved)
+                                        }
+                                    },
+                                    modifier = Modifier.matchParentSize(),
                                 )
                             }
                         }
@@ -2460,36 +2577,33 @@ fun ChatScreen(
                                                 dismissOnClickOutside = true,
                                             ),
                                         ) {
-                                            Column(
+                                            Surface(
+                                                color = colors.surfaceElevated,
+                                                shape = RoundedCornerShape(18.dp),
+                                                shadowElevation = 10.dp,
+                                                tonalElevation = 0.dp,
                                                 modifier = Modifier
                                                     .widthIn(min = 220.dp, max = 264.dp)
-                                                    .clip(RoundedCornerShape(MintShapes.md))
-                                                    .background(colors.surfaceElevated)
-                                                    .border(0.75.dp, colors.hairline, RoundedCornerShape(MintShapes.md))
-                                                    .padding(vertical = 4.dp)
                                                     .testTag("send_options_popover"),
                                             ) {
-                                                SendBusyOptionRow(
-                                                    icon = Icons.Rounded.SubdirectoryArrowRight,
-                                                    title = stringResource(R.string.chat_steer_button),
-                                                    subtitle = stringResource(R.string.chat_send_option_steer_desc),
-                                                    isDefault = busySendBehavior == BusySendBehavior.STEER,
-                                                    testTag = "send_option_steer",
-                                                    onClick = { submitAsSteer() },
-                                                )
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                                    thickness = 0.75.dp,
-                                                    color = colors.hairline,
-                                                )
-                                                SendBusyOptionRow(
-                                                    icon = Icons.Rounded.Schedule,
-                                                    title = stringResource(R.string.chat_queue_button),
-                                                    subtitle = stringResource(R.string.chat_send_option_queue_desc),
-                                                    isDefault = busySendBehavior == BusySendBehavior.QUEUE,
-                                                    testTag = "send_option_queue",
-                                                    onClick = { submitAsQueue() },
-                                                )
+                                                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                                                    SendBusyOptionRow(
+                                                        icon = Icons.Rounded.SubdirectoryArrowRight,
+                                                        title = stringResource(R.string.chat_steer_button),
+                                                        subtitle = stringResource(R.string.chat_send_option_steer_desc),
+                                                        isDefault = busySendBehavior == BusySendBehavior.STEER,
+                                                        testTag = "send_option_steer",
+                                                        onClick = { submitAsSteer() },
+                                                    )
+                                                    SendBusyOptionRow(
+                                                        icon = Icons.Rounded.Schedule,
+                                                        title = stringResource(R.string.chat_queue_button),
+                                                        subtitle = stringResource(R.string.chat_send_option_queue_desc),
+                                                        isDefault = busySendBehavior == BusySendBehavior.QUEUE,
+                                                        testTag = "send_option_queue",
+                                                        onClick = { submitAsQueue() },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -2621,6 +2735,7 @@ fun ChatScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -2947,6 +3062,7 @@ fun ChatScreen(
                                     showUsageMetrics = showUsageMetrics,
                                     streamRepliesLive = streamRepliesLive,
                                     allAgents = allAgents,
+                                    onOpenKanbanTask = onOpenKanbanTask,
                                     onJumpToQuotedText = { quotedSnippet ->
                                         val normQuote = normalizeForQuoteMatch(quotedSnippet)
                                         val normReply = normalizeForQuoteMatch(
@@ -3457,17 +3573,8 @@ fun ChatScreen(
                     )
                 }
 
-                // Flat borderless list directly on the sheet background (no encapsulated cards)
-                var renderedRows = 0
+                // Flat borderless divider-free list directly on the sheet background
                 queuedFollowUps.forEach { followUp ->
-                    if (renderedRows > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                            thickness = 0.75.dp,
-                            color = colors.hairline,
-                        )
-                    }
-                    renderedRows++
                     FlatQueuedMessageRow(
                         text = followUp.text,
                         meta = buildString {
@@ -3504,14 +3611,6 @@ fun ChatScreen(
                 }
 
                 queuedSteers.forEach { steerMsg ->
-                    if (renderedRows > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                            thickness = 0.75.dp,
-                            color = colors.hairline,
-                        )
-                    }
-                    renderedRows++
                     FlatQueuedMessageRow(
                         text = steerMsg.text,
                         meta = buildString {
@@ -3734,18 +3833,8 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
                     ) {
-                        agentSessions.forEachIndexed { idx, summary ->
+                        agentSessions.forEachIndexed { _, summary ->
                             val isSelected = session.id == summary.resolvedId || session.id == summary.id
-                            val prevSelected = idx > 0 && agentSessions[idx - 1].let {
-                                session.id == it.resolvedId || session.id == it.id
-                            }
-                            if (idx > 0 && !isSelected && !prevSelected) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 20.dp),
-                                    thickness = 0.75.dp,
-                                    color = colors.hairline,
-                                )
-                            }
                             val sourceBadge = when {
                                 summary.isCanonical -> stringResource(R.string.chat_sessions_main_label)
                                 summary.source.isNotBlank() -> summary.source.replaceFirstChar { it.uppercase() }
@@ -4006,14 +4095,7 @@ private fun ManageGroupFullScreen(
                                 .clip(RoundedCornerShape(MintShapes.md))
                                 .background(colors.surface),
                         ) {
-                            currentMembers.forEachIndexed { idx, ag ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 14.dp),
-                                        thickness = 0.75.dp,
-                                        color = colors.hairline,
-                                    )
-                                }
+                            currentMembers.forEach { ag ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -4601,6 +4683,7 @@ private fun ChatMessageRow(
     showUsageMetrics: Boolean = false,
     streamRepliesLive: Boolean = true,
     allAgents: List<AgentProfile> = emptyList(),
+    onOpenKanbanTask: ((projectId: String, taskId: String) -> Unit)? = null,
 ) {
     val colors = Tinta.colors
     val context = LocalContext.current
@@ -4979,11 +5062,23 @@ private fun ChatMessageRow(
                         .testTag("chat_message_${message.id}"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val parsedKanban = remember(message.text) { KanbanMessageCodec.parse(message.text) }
+                    val displayUserText = parsedKanban.bodyText
+                    val hasInlineAttachmentRefs = remember(displayUserText, message.attachments) {
+                        message.attachments.isNotEmpty() && InlineAttachmentMarkers.findTokens(displayUserText).isNotEmpty()
+                    }
                     if (message.attachments.isNotEmpty()) {
                         MessageAttachmentsView(
                             attachments = message.attachments,
                             onImageClick = onImageClick,
                             onUserBubble = true,
+                            showIndexBadges = hasInlineAttachmentRefs,
+                        )
+                    }
+                    if (parsedKanban.cards.isNotEmpty()) {
+                        SentKanbanCardsColumn(
+                            cards = parsedKanban.cards,
+                            onOpenKanbanTask = onOpenKanbanTask,
                         )
                     }
                     val vn = message.voiceNote
@@ -4991,7 +5086,7 @@ private fun ChatMessageRow(
                         VoiceNoteBubbleContent(
                             messageId = message.id,
                             voiceNote = vn,
-                            fallbackText = message.text,
+                            fallbackText = displayUserText,
                             playbackState = voicePlaybackState,
                             onTogglePlay = { onToggleVoiceNotePlay(message.id, vn.localAudioPath) },
                             onSeek = { frac -> onSeekVoiceNote(message.id, vn.localAudioPath, frac) },
@@ -4999,9 +5094,8 @@ private fun ChatMessageRow(
                             canLongPress = hasCopyableContent,
                             onLongPress = ::openBubbleActionMenuFromChild,
                         )
-                    } else if (message.text.isNotBlank()) {
-                        val activeSearchHighlight = LocalSearchHighlightQuery.current
-                        val parsedQuote = remember(message.text) { parseLeadingQuote(message.text) }
+                    } else if (displayUserText.isNotBlank()) {
+                        val parsedQuote = remember(displayUserText) { parseLeadingQuote(displayUserText) }
                         if (parsedQuote != null) {
                             val displayQuoteText = remember(parsedQuote.first) {
                                 PreviewTextFormatter.stripMarkdown(parsedQuote.first)
@@ -5051,55 +5145,19 @@ private fun ChatMessageRow(
                                 )
                             }
                             if (parsedQuote.second.isNotBlank()) {
-                                val mentionAccents = LocalMentionAccents.current
-                                val styledReply = remember(
-                                    parsedQuote.second,
-                                    mentionAccents,
-                                    colors.accent,
-                                    colors.isDark,
-                                    userBubbleLinkColor,
-                                    activeSearchHighlight,
-                                ) {
-                                    buildMentionAnnotatedString(
-                                        text = parsedQuote.second,
-                                        mentionAccents = mentionAccents,
-                                        defaultAccent = colors.accent,
-                                        isDark = colors.isDark,
-                                        autoLinkUrls = true,
-                                        linkColor = userBubbleLinkColor,
-                                        highlightQuery = activeSearchHighlight,
-                                    )
-                                }
-                                Text(
-                                    text = styledReply,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.onUserBubble,
+                                UserBubbleTextWithInlineAttachments(
+                                    text = parsedQuote.second,
+                                    attachments = message.attachments,
+                                    userBubbleLinkColor = userBubbleLinkColor,
+                                    onImageClick = onImageClick,
                                 )
                             }
                         } else {
-                            val mentionAccents = LocalMentionAccents.current
-                            val styledMsg = remember(
-                                message.text,
-                                mentionAccents,
-                                colors.accent,
-                                colors.isDark,
-                                userBubbleLinkColor,
-                                activeSearchHighlight,
-                            ) {
-                                buildMentionAnnotatedString(
-                                    text = message.text,
-                                    mentionAccents = mentionAccents,
-                                    defaultAccent = colors.accent,
-                                    isDark = colors.isDark,
-                                    autoLinkUrls = true,
-                                    linkColor = userBubbleLinkColor,
-                                    highlightQuery = activeSearchHighlight,
-                                )
-                            }
-                            Text(
-                                text = styledMsg,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.onUserBubble,
+                            UserBubbleTextWithInlineAttachments(
+                                text = displayUserText,
+                                attachments = message.attachments,
+                                userBubbleLinkColor = userBubbleLinkColor,
+                                onImageClick = onImageClick,
                             )
                         }
                     }
@@ -5430,17 +5488,33 @@ private fun EditorialMessagePopover(
     onQuote: () -> Unit,
     onShare: () -> Unit,
 ) {
-    if (!expanded) return
+    var mounted by remember { mutableStateOf(expanded) }
+    val enterAnim = remember { Animatable(0f) }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            mounted = true
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+            )
+        } else if (mounted) {
+            enterAnim.animateTo(0f, tween(durationMillis = 120))
+            mounted = false
+        }
+    }
+    if (!mounted) return
     val colors = Tinta.colors
     val density = LocalDensity.current
     val linkTint = colors.accent
     val marginPx = with(density) { 12.dp.roundToPx() }
     val gapPx = with(density) { 10.dp.roundToPx() }
-    val fingerGapPx = with(density) { 24.dp.roundToPx() }
+    val fingerGapPx = with(density) { 14.dp.roundToPx() }
+    val shortBubbleMaxPx = with(density) { 140.dp.roundToPx() }
     val topSafePx = with(density) { 64.dp.roundToPx() }
-    val bottomSafePx = with(density) { 20.dp.roundToPx() }
+    val bottomSafePx = with(density) { 24.dp.roundToPx() }
+    var opensUpward by remember(pressPositionPx) { mutableStateOf(true) }
 
-    val positionProvider = remember(pressPositionPx, marginPx, gapPx, fingerGapPx, topSafePx, bottomSafePx) {
+    val positionProvider = remember(pressPositionPx, marginPx, gapPx, fingerGapPx, shortBubbleMaxPx, topSafePx, bottomSafePx) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -5456,19 +5530,42 @@ private fun EditorialMessagePopover(
                 val maxY = (windowSize.height - popupContentSize.height - bottomSafePx)
                     .coerceAtLeast(topSafePx)
 
-                // Always clear the entire message bubble vertically so the popover NEVER overlaps the message text.
-                val aboveBubbleY = anchorBounds.top - popupContentSize.height - gapPx
-                val belowBubbleY = anchorBounds.bottom + gapPx
-                val y = when {
-                    aboveBubbleY >= topSafePx -> aboveBubbleY
-                    belowBubbleY + popupContentSize.height <= windowSize.height - bottomSafePx -> belowBubbleY
-                    else -> {
-                        // Only for very tall multi-screen messages: clear the pressed line cleanly
-                        val aboveFingerY = fingerY - popupContentSize.height - fingerGapPx
-                        if (aboveFingerY >= topSafePx) {
+                // Ergonomic hybrid placement:
+                // - Short bubbles (<= 140 dp): clear the bubble right next to the user's thumb.
+                // - Medium/tall bubbles: anchor directly at the user's finger so the menu blooms
+                //   right under thumb reach instead of flying 350 dp away to the top of the screen.
+                val y = if (anchorBounds.height <= shortBubbleMaxPx) {
+                    val aboveBubbleY = anchorBounds.top - popupContentSize.height - gapPx
+                    val belowBubbleY = anchorBounds.bottom + gapPx
+                    when {
+                        aboveBubbleY >= topSafePx -> {
+                            opensUpward = true
+                            aboveBubbleY
+                        }
+                        belowBubbleY + popupContentSize.height <= windowSize.height - bottomSafePx -> {
+                            opensUpward = false
+                            belowBubbleY
+                        }
+                        else -> {
+                            opensUpward = true
+                            (fingerY - popupContentSize.height - fingerGapPx).coerceIn(topSafePx, maxY)
+                        }
+                    }
+                } else {
+                    val aboveFingerY = fingerY - popupContentSize.height - fingerGapPx
+                    val belowFingerY = fingerY + fingerGapPx
+                    when {
+                        aboveFingerY >= topSafePx -> {
+                            opensUpward = true
                             aboveFingerY
-                        } else {
-                            (fingerY + fingerGapPx).coerceIn(topSafePx, maxY)
+                        }
+                        belowFingerY + popupContentSize.height <= windowSize.height - bottomSafePx -> {
+                            opensUpward = false
+                            belowFingerY
+                        }
+                        else -> {
+                            opensUpward = true
+                            aboveFingerY.coerceIn(topSafePx, maxY)
                         }
                     }
                 }
@@ -5482,27 +5579,21 @@ private fun EditorialMessagePopover(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        val enterAnim = remember { Animatable(0f) }
-        LaunchedEffect(Unit) {
-            enterAnim.animateTo(
-                1f,
-                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-            )
-        }
         Surface(
             color = colors.surfaceElevated,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.75.dp, colors.hairline),
-            shadowElevation = 8.dp,
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 10.dp,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .widthIn(min = 212.dp, max = 252.dp)
                 .graphicsLayer {
                     val p = enterAnim.value
                     alpha = p.coerceIn(0f, 1f)
-                    val s = 0.90f + 0.10f * p
+                    val s = 0.91f + 0.09f * p
                     scaleX = s
                     scaleY = s
+                    translationY = if (opensUpward) (1f - p) * 10f else (1f - p) * -10f
+                    transformOrigin = TransformOrigin(0.5f, if (opensUpward) 1f else 0f)
                 }
                 .testTag("message_context_popover"),
         ) {
@@ -6202,6 +6293,7 @@ private fun MessageAttachmentsView(
     attachments: List<ChatAttachment>,
     onImageClick: (String) -> Unit = {},
     onUserBubble: Boolean = false,
+    showIndexBadges: Boolean = false,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -6212,6 +6304,9 @@ private fun MessageAttachmentsView(
     val chipInk = if (onUserBubble) colors.onUserBubble else colors.ink
     val chipIconTint = if (onUserBubble) colors.onUserBubble.copy(alpha = 0.78f) else colors.inkSecondary
 
+    val indexByAttId = remember(attachments) {
+        attachments.mapIndexed { idx, att -> att.id to (idx + 1) }.toMap()
+    }
     val imageAttachments = remember(attachments) {
         attachments.filter { it.isImage && !(it.previewUri ?: it.stagedServerPath).isNullOrBlank() }
     }
@@ -6223,16 +6318,41 @@ private fun MessageAttachmentsView(
         if (imageAttachments.size == 1) {
             val att = imageAttachments[0]
             val modelSource = (att.previewUri ?: att.stagedServerPath)!!
-            AsyncImage(
-                model = rememberCoilImageModel(modelSource),
-                contentDescription = att.name,
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
                     .clip(RoundedCornerShape(MintShapes.md))
                     .clickable { onImageClick(modelSource) },
-            )
+            ) {
+                AsyncImage(
+                    model = rememberCoilImageModel(modelSource),
+                    contentDescription = att.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (showIndexBadges) {
+                    val badgeNum = indexByAttId[att.id] ?: 1
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC111111)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badgeNum.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
         } else if (imageAttachments.size > 1) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -6245,16 +6365,41 @@ private fun MessageAttachmentsView(
                     ) {
                         rowItems.forEach { att ->
                             val modelSource = (att.previewUri ?: att.stagedServerPath)!!
-                            AsyncImage(
-                                model = rememberCoilImageModel(modelSource),
-                                contentDescription = att.name,
-                                contentScale = ContentScale.Crop,
+                            Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(126.dp)
                                     .clip(RoundedCornerShape(MintShapes.sm))
                                     .clickable { onImageClick(modelSource) },
-                            )
+                            ) {
+                                AsyncImage(
+                                    model = rememberCoilImageModel(modelSource),
+                                    contentDescription = att.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (showIndexBadges) {
+                                    val badgeNum = indexByAttId[att.id] ?: 1
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(6.dp)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xCC111111)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = badgeNum.toString(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = Color.White,
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (rowItems.size == 1) {
                             Spacer(modifier = Modifier.weight(1f))
@@ -6283,6 +6428,25 @@ private fun MessageAttachmentsView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (showIndexBadges) {
+                    val badgeNum = indexByAttId[att.id] ?: 1
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(chipInk.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badgeNum.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = chipInk,
+                        )
+                    }
+                }
                 Icon(
                     imageVector = Icons.Rounded.Description,
                     contentDescription = stringResource(R.string.media_open_file),
@@ -6499,7 +6663,17 @@ private fun InterAgentRelayRow(
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(180)),
+            exit = shrinkVertically(
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(130)),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -6607,7 +6781,17 @@ private fun SyntheticInternalEventRow(
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(180)),
+            exit = shrinkVertically(
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(130)),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -6790,7 +6974,17 @@ private fun C1QuietActivityRow(
         }
 
         // Single flat level with thin left rail (never nested sub-dropdowns or empty name-repeating boxes!)
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(180)),
+            exit = shrinkVertically(
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(130)),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -7180,7 +7374,17 @@ fun ApprovalCard(
                 }
             }
 
-            AnimatedVisibility(visible = detailsExpanded) {
+            AnimatedVisibility(
+                visible = detailsExpanded,
+                enter = expandVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ) + fadeIn(tween(180)),
+                exit = shrinkVertically(
+                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                ) + fadeOut(tween(130)),
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -7515,12 +7719,6 @@ private fun ClarifyCard(
                             option.label in selectedMulti
                         } else {
                             currentAnswer == option.label
-                        }
-                        if (optIdx > 0) {
-                            HorizontalDivider(
-                                color = colors.hairline,
-                                thickness = 0.75.dp,
-                            )
                         }
                         val rowInteraction = remember { MutableInteractionSource() }
                         Row(

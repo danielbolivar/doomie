@@ -1314,13 +1314,14 @@ private fun rememberBuddyAnimationState(
         }
     }
 
-    val shouldBreathe = mood == BuddyMood.IDLE || mood == BuddyMood.SPEAKING || mood == BuddyMood.SLEEPING
+    val shouldBreathe = mood == BuddyMood.IDLE || mood == BuddyMood.SPEAKING || mood == BuddyMood.SLEEPING || mood == BuddyMood.HAPPY
     val shouldIdleSway = mood == BuddyMood.IDLE || mood == BuddyMood.LISTENING || mood == BuddyMood.SPEAKING
 
     val infinite = rememberInfiniteTransition(label = "buddyLoops")
 
     val breatheDuration = when (mood) {
         BuddyMood.SPEAKING -> (timing.breatheDurationMs * 0.68f).toInt().coerceAtLeast(1800)
+        BuddyMood.HAPPY -> (timing.breatheDurationMs * 0.56f).toInt().coerceAtLeast(1200)
         BuddyMood.SLEEPING -> (timing.breatheDurationMs * 1.45f).toInt()
         else -> timing.breatheDurationMs
     }
@@ -1470,10 +1471,61 @@ private fun rememberBuddyAnimationState(
         null
     }
 
+    val happyBobState = if (mood == BuddyMood.HAPPY) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = -3.4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 640, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.breatheStartOffsetMs % 640,
+                    offsetType = StartOffsetType.FastForward,
+                ),
+            ),
+            label = "happyBob",
+        )
+    } else {
+        null
+    }
+
+    val happySwayState = if (mood == BuddyMood.HAPPY) {
+        infinite.animateFloat(
+            initialValue = -4.2f,
+            targetValue = 4.2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 920, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.idleSwayStartOffsetMs % 920,
+                    offsetType = StartOffsetType.FastForward,
+                ),
+            ),
+            label = "happySway",
+        )
+    } else {
+        null
+    }
+
+    val happyEarBounceState = if (mood == BuddyMood.HAPPY) {
+        infinite.animateFloat(
+            initialValue = -5f,
+            targetValue = 6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 540, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "happyEarBounce",
+        )
+    } else {
+        null
+    }
+
     return BuddyAnimationState(
         scaleX = {
             when {
                 mood == BuddyMood.LISTENING -> micScaleState.value
+                mood == BuddyMood.HAPPY -> 1f + 0.032f * (breatheState?.value ?: 0f)
                 shouldBreathe -> 1f + 0.018f * (breatheState?.value ?: 0f)
                 else -> 1f
             }
@@ -1481,6 +1533,7 @@ private fun rememberBuddyAnimationState(
         scaleY = {
             when {
                 mood == BuddyMood.LISTENING -> micScaleState.value
+                mood == BuddyMood.HAPPY -> 1f + 0.042f * (breatheState?.value ?: 0f)
                 shouldBreathe -> 1f + 0.03f * (breatheState?.value ?: 0f)
                 else -> 1f
             }
@@ -1488,6 +1541,7 @@ private fun rememberBuddyAnimationState(
         swayDeg = {
             when (mood) {
                 BuddyMood.THINKING -> thinkSwayState?.value ?: 0f
+                BuddyMood.HAPPY -> happySwayState?.value ?: 0f
                 BuddyMood.IDLE, BuddyMood.LISTENING -> idleSwayState?.value ?: 0f
                 BuddyMood.SPEAKING -> (idleSwayState?.value ?: 0f) * 1.15f
                 else -> 0f
@@ -1496,6 +1550,7 @@ private fun rememberBuddyAnimationState(
         bobY = {
             when (mood) {
                 BuddyMood.USING_TOOL -> workBobState?.value ?: 0f
+                BuddyMood.HAPPY -> happyBobState?.value ?: 0f
                 BuddyMood.SPEAKING -> -0.9f * (speakPulseState?.value ?: 0.5f)
                 else -> 0f
             }
@@ -1503,7 +1558,7 @@ private fun rememberBuddyAnimationState(
         hopY = hopAnim.asState(),
         leftEarDeg = leftEarState,
         rightEarDeg = waveAngleState ?: rightEarBaseState,
-        idleEarTwitch = idleEarTwitchAnim.asState(),
+        idleEarTwitch = happyEarBounceState ?: idleEarTwitchAnim.asState(),
         blinkScaleY = blinkAnim.asState(),
         gazeX = gazeXAnim.asState(),
         gazeY = gazeYAnim.asState(),
@@ -1511,6 +1566,7 @@ private fun rememberBuddyAnimationState(
             val sway = antennaSwayState?.value ?: 0f
             when (mood) {
                 BuddyMood.WAITING_APPROVAL -> sway * 1.6f
+                BuddyMood.HAPPY -> sway * 1.75f
                 BuddyMood.SLEEPING -> sway * 0.35f
                 else -> sway
             }

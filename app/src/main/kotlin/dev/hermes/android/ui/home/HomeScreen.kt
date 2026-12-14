@@ -204,6 +204,7 @@ import dev.hermes.android.ui.theme.contrastInkOn
 import dev.hermes.android.ui.theme.sharedBuddyElement
 import dev.hermes.android.ui.theme.tactilePress
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 data class UniversalSearchAction(
     val id: String,
@@ -724,22 +725,52 @@ fun HomeScreen(
                             }
                         }
 
+                        val firstUnpinnedIdx = pageItems.indexOfFirst { !it.isPinned }
+                        val hasPinnedItems = pageItems.any { it.isPinned }
+                        if (hasPinnedItems) {
+                            item(key = "pinned-header-${pageFilter.name}") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp)
+                                        .testTag("home_pinned_header"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = null,
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .graphicsLayer { rotationZ = 42f },
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.home_pinned_section),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            letterSpacing = 0.2.sp,
+                                        ),
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                            }
+                        }
+
                         itemsIndexed(pageItems, key = { _, item -> "${pageFilter.name}:${item.key}" }) { index, item ->
                             val isSpotlighted = contextRowItem?.key == item.key
                             val isDimmed = contextRowItem != null && !isSpotlighted
-                            if (index > 0 && !isSpotlighted) {
-                                HorizontalDivider(
-                                    modifier = Modifier
-                                        .padding(start = 82.dp, end = 20.dp)
-                                        .graphicsLayer { alpha = if (isDimmed) 0.25f else 1f },
-                                    thickness = 0.75.dp,
-                                    color = colors.hairline,
-                                )
-                            }
+                            val topGap = if (hasPinnedItems && index == firstUnpinnedIdx) 10.dp else 0.dp
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateItem(),
+                                    .padding(top = topGap)
+                                    .animateItem(
+                                        placementSpec = spring(
+                                            dampingRatio = 0.82f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    ),
                             ) {
                                 HomeChatRow(
                                     item = item,
@@ -1612,111 +1643,130 @@ private fun TintaMorphDock(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .onSizeChanged { tabsRowWidthPx = it.width.coerceAtLeast(1) }
-                .pointerInput(tabs) {
-                    var currentX = 0f
-                    fun resolveTabIndex(x: Float): Int {
-                        if (tabBoundsPx.size == tabs.size) {
-                            val direct = tabBoundsPx.entries.firstOrNull { (_, range) ->
-                                x >= range.first && x <= range.second
-                            }?.key
-                            if (direct != null) return direct
-                            return tabBoundsPx.entries.minByOrNull { (_, range) ->
-                                val center = (range.first + range.second) * 0.5f
-                                kotlin.math.abs(x - center)
-                            }?.key ?: 0
-                        }
-                        return ((x / tabsRowWidthPx.toFloat()) * tabs.size)
-                            .toInt()
-                            .coerceIn(0, tabs.lastIndex)
-                    }
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            currentX = offset.x
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            currentX = (currentX + dragAmount).coerceIn(0f, tabsRowWidthPx.toFloat())
-                            val idx = resolveTabIndex(currentX).coerceIn(0, tabs.lastIndex)
-                            onScrubFilter(tabs[idx].first)
-                        },
-                    )
-                },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            tabs.forEachIndexed { idx, (filter, label, icon) ->
-                val selected = activeFilter == filter
-                val hasIndicator = !selected && (tabIndicators[filter] == true)
-                val interaction = remember { MutableInteractionSource() }
-                val pillBg by animateColorAsState(
-                    targetValue = if (selected) colors.surfaceElevated else Color.Transparent,
-                    animationSpec = tween(180),
-                    label = "dock-tab-bg",
-                )
-                val contentTint by animateColorAsState(
-                    targetValue = if (selected) colors.ink else colors.inkMuted,
-                    animationSpec = tween(180),
-                    label = "dock-tab-tint",
-                )
-                Row(
+        val selectedTabIdx = tabs.indexOfFirst { it.first == activeFilter }.coerceAtLeast(0)
+        val activeTabBounds = tabBoundsPx[selectedTabIdx]
+        val indicatorLeftPx by animateFloatAsState(
+            targetValue = activeTabBounds?.first ?: 0f,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+            label = "dock-pill-left",
+        )
+        val indicatorWidthPx by animateFloatAsState(
+            targetValue = activeTabBounds?.let { (l, r) -> (r - l).coerceAtLeast(0f) } ?: 0f,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+            label = "dock-pill-width",
+        )
+        val dockDensity = LocalDensity.current
+
+        Box(modifier = Modifier.weight(1f, fill = false)) {
+            if (activeTabBounds != null && indicatorWidthPx > 1f) {
+                Box(
                     modifier = Modifier
-                        .onGloballyPositioned { coords ->
-                            val left = coords.positionInParent().x
-                            tabBoundsPx[idx] = left to (left + coords.size.width.toFloat())
-                        }
+                        .offset { IntOffset(indicatorLeftPx.roundToInt(), 0) }
+                        .width(with(dockDensity) { indicatorWidthPx.toDp() })
                         .height(MintTouch.chip)
-                        .defaultMinSize(minWidth = 38.dp)
-                        .tactilePress(interaction, 0.93f)
                         .clip(CircleShape)
-                        .background(pillBg)
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            onClick = { onSelectFilter(filter) },
+                        .background(colors.surfaceElevated),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .onSizeChanged { tabsRowWidthPx = it.width.coerceAtLeast(1) }
+                    .pointerInput(tabs) {
+                        var currentX = 0f
+                        fun resolveTabIndex(x: Float): Int {
+                            if (tabBoundsPx.size == tabs.size) {
+                                val direct = tabBoundsPx.entries.firstOrNull { (_, range) ->
+                                    x >= range.first && x <= range.second
+                                }?.key
+                                if (direct != null) return direct
+                                return tabBoundsPx.entries.minByOrNull { (_, range) ->
+                                    val center = (range.first + range.second) * 0.5f
+                                    kotlin.math.abs(x - center)
+                                }?.key ?: 0
+                            }
+                            return ((x / tabsRowWidthPx.toFloat()) * tabs.size)
+                                .toInt()
+                                .coerceIn(0, tabs.lastIndex)
+                        }
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                currentX = offset.x
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                currentX = (currentX + dragAmount).coerceIn(0f, tabsRowWidthPx.toFloat())
+                                val idx = resolveTabIndex(currentX).coerceIn(0, tabs.lastIndex)
+                                onScrubFilter(tabs[idx].first)
+                            },
                         )
-                        .padding(horizontal = if (selected) 11.dp else 8.dp)
-                        .semantics { contentDescription = label }
-                        .testTag("home_filter_${filter.name.lowercase()}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Box {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = contentTint,
-                            modifier = Modifier.size(19.dp),
-                        )
-                        if (hasIndicator) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 3.dp, y = (-2).dp)
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.accent)
-                                    .testTag("dock_indicator_${filter.name.lowercase()}"),
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                tabs.forEachIndexed { idx, (filter, label, icon) ->
+                    val selected = activeFilter == filter
+                    val hasIndicator = !selected && (tabIndicators[filter] == true)
+                    val interaction = remember { MutableInteractionSource() }
+                    val contentTint by animateColorAsState(
+                        targetValue = if (selected) colors.ink else colors.inkMuted,
+                        animationSpec = tween(180),
+                        label = "dock-tab-tint",
+                    )
+                    Row(
+                        modifier = Modifier
+                            .onGloballyPositioned { coords ->
+                                val left = coords.positionInParent().x
+                                tabBoundsPx[idx] = left to (left + coords.size.width.toFloat())
+                            }
+                            .height(MintTouch.chip)
+                            .defaultMinSize(minWidth = 38.dp)
+                            .tactilePress(interaction, 0.93f)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelectFilter(filter) },
+                            )
+                            .padding(horizontal = if (selected) 11.dp else 8.dp)
+                            .semantics { contentDescription = label }
+                            .testTag("home_filter_${filter.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Box {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = contentTint,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            if (hasIndicator) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 3.dp, y = (-2).dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accent)
+                                        .testTag("dock_indicator_${filter.name.lowercase()}"),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = selected,
+                            enter = fadeIn(tween(140)) + expandHorizontally(tween(180)),
+                            exit = fadeOut(tween(100)) + shrinkHorizontally(tween(140)),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.ink,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 5.dp),
                             )
                         }
-                    }
-                    AnimatedVisibility(
-                        visible = selected,
-                        enter = fadeIn(tween(140)) + expandHorizontally(tween(180)),
-                        exit = fadeOut(tween(100)) + shrinkHorizontally(tween(140)),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.ink,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 5.dp),
-                        )
                     }
                 }
             }
@@ -2278,8 +2328,10 @@ private fun HomeChatRow(
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
                                     contentDescription = stringResource(R.string.cd_pinned),
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier.size(13.dp),
+                                    tint = colors.accent,
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .graphicsLayer { rotationZ = 42f },
                                 )
                             }
                             if (item.timestampLabel.isNotBlank()) {
@@ -2755,14 +2807,7 @@ private fun FocusedSearchOverlay(
                             .clip(RoundedCornerShape(MintShapes.md))
                             .background(colors.surface),
                     ) {
-                        quickSettings.forEachIndexed { idx, act ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    thickness = 0.75.dp,
-                                    color = colors.hairline,
-                                )
-                            }
+                        quickSettings.forEach { act ->
                             UniversalSearchActionRow(
                                 action = act,
                                 highlightQuery = "",
@@ -2839,14 +2884,7 @@ private fun FocusedSearchOverlay(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         )
                     }
-                    itemsIndexed(matchedActions, key = { _, act -> "search-act:${act.id}" }) { index, act ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    itemsIndexed(matchedActions, key = { _, act -> "search-act:${act.id}" }) { _, act ->
                         UniversalSearchActionRow(
                             action = act,
                             highlightQuery = cleanQuery,
@@ -2872,14 +2910,7 @@ private fun FocusedSearchOverlay(
                             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
                         )
                     }
-                    itemsIndexed(matchedRoutines, key = { _, r -> "search-routine:${r.id}" }) { index, routine ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    itemsIndexed(matchedRoutines, key = { _, r -> "search-routine:${r.id}" }) { _, routine ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2944,14 +2975,7 @@ private fun FocusedSearchOverlay(
                             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
                         )
                     }
-                    itemsIndexed(matchedProjectSessions, key = { _, entry -> "search-proj-sess:${entry.first}:${entry.third.id}" }) { index, (projectId, project, summary) ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    itemsIndexed(matchedProjectSessions, key = { _, entry -> "search-proj-sess:${entry.first}:${entry.third.id}" }) { _, (projectId, project, summary) ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3023,14 +3047,7 @@ private fun FocusedSearchOverlay(
                             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
                         )
                     }
-                    itemsIndexed(matchedKanbanTasks, key = { _, entry -> "search-task:${entry.first}:${entry.third.id}" }) { index, (projectId, projectLabel, task) ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    itemsIndexed(matchedKanbanTasks, key = { _, entry -> "search-task:${entry.first}:${entry.third.id}" }) { _, (projectId, projectLabel, task) ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3104,14 +3121,7 @@ private fun FocusedSearchOverlay(
                             )
                         }
                     }
-                    itemsIndexed(filtered, key = { _, item -> "search:${item.key}" }) { index, item ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 82.dp, end = 20.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    itemsIndexed(filtered, key = { _, item -> "search:${item.key}" }) { _, item ->
                         HomeChatRow(
                             item = item,
                             avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
@@ -3144,14 +3154,7 @@ private fun FocusedSearchOverlay(
                     itemsIndexed(
                         matchedMessageHits,
                         key = { _, hit -> "search-msg:${hit.sessionKey}:${hit.message.id}" },
-                    ) { index, hit ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
+                    ) { _, hit ->
                         val conversationTitle = itemTitleByKey[hit.sessionKey]
                             ?: hit.message.senderName.ifBlank { hit.sessionKey }
                         Row(
@@ -3351,7 +3354,21 @@ private fun HomeRowContextPopover(
     onToggleMute: () -> Unit,
     onPinToHomeScreen: () -> Unit,
 ) {
-    if (!expanded) return
+    var mounted by remember { mutableStateOf(expanded) }
+    val enterAnim = remember { Animatable(0f) }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            mounted = true
+            enterAnim.animateTo(
+                1f,
+                spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+            )
+        } else if (mounted) {
+            enterAnim.animateTo(0f, tween(durationMillis = 120))
+            mounted = false
+        }
+    }
+    if (!mounted) return
     val colors = Tinta.colors
     val density = LocalDensity.current
     val skyAccent = colors.accent
@@ -3388,27 +3405,20 @@ private fun HomeRowContextPopover(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        val enterAnim = remember { Animatable(0f) }
-        LaunchedEffect(Unit) {
-            enterAnim.animateTo(
-                1f,
-                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-            )
-        }
         Surface(
             color = colors.surfaceElevated,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.75.dp, colors.hairline),
-            shadowElevation = 8.dp,
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 10.dp,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .widthIn(min = 216.dp, max = 248.dp)
                 .graphicsLayer {
                     val p = enterAnim.value
                     alpha = p.coerceIn(0f, 1f)
-                    val s = 0.90f + 0.10f * p
+                    val s = 0.91f + 0.09f * p
                     scaleX = s
                     scaleY = s
+                    translationY = (1f - p) * -10f
                     transformOrigin = TransformOrigin(0.85f, 0f)
                 }
                 .testTag("home_context_popover"),
