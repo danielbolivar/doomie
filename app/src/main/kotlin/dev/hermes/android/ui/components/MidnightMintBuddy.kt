@@ -161,57 +161,69 @@ fun MidnightMintBuddy(
     boopTriggerTick: Int = 0,
     forcedBoopReaction: BuddyBoopReaction? = null,
     onBoop: ((BuddyBoopReaction) -> Unit)? = null,
+    animate: Boolean = true,
 ) {
     val view = LocalView.current
     val reducedMotion = LocalReducedMotion.current
     val targetVisorColor = LocalGlobalBuddyVisorColor.current ?: visorColor
-    val effectiveVisorColor by animateColorAsState(
-        targetValue = targetVisorColor,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 220),
-        label = "buddyVisorColor",
-    )
+    val effectiveVisorColor = if (animate) {
+        animateColorAsState(
+            targetValue = targetVisorColor,
+            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 220),
+            label = "buddyVisorColor",
+        ).value
+    } else {
+        targetVisorColor
+    }
 
     val effectiveSeed = remember(animationSeed, shape, accentColor) {
         animationSeed.ifBlank { "${shape.wireValue}:${accentColor.value}" }
     }
 
-    // Tap-to-Boop state (non-repeating random pool across all 15 reactions)
+    // Tap-to-Boop state (only mounted when interactive or externally triggered so static chat rows stay zero-allocation)
     var localBoopTick by remember(effectiveSeed) { mutableIntStateOf(0) }
     var lastBoopReaction by remember(effectiveSeed) { mutableStateOf<BuddyBoopReaction?>(null) }
     var activeBoopReaction by remember(effectiveSeed) { mutableStateOf<BuddyBoopReaction?>(null) }
     var queuedTapReaction by remember(effectiveSeed) { mutableStateOf<BuddyBoopReaction?>(null) }
-    val boopProgressAnim = remember(effectiveSeed) { Animatable(0f) }
+    val boopEnabled = animate || interactiveBoop || boopTriggerTick > 0
+    val boopProgressAnim = if (boopEnabled) remember(effectiveSeed) { Animatable(0f) } else null
 
     val combinedBoopTick = localBoopTick + boopTriggerTick
-    LaunchedEffect(combinedBoopTick) {
-        if (combinedBoopTick <= 0) return@LaunchedEffect
-        val picked = queuedTapReaction?.also { queuedTapReaction = null }
-            ?: forcedBoopReaction
-            ?: BuddyDelightRandomizer.nextBoopReaction(lastBoopReaction)
-        lastBoopReaction = picked
-        activeBoopReaction = picked
-        if (reducedMotion) {
-            boopProgressAnim.snapTo(0.5f)
-            delay(360L)
-            activeBoopReaction = null
-            boopProgressAnim.snapTo(0f)
-        } else {
-            boopProgressAnim.snapTo(0f)
-            boopProgressAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = picked.durationMs.toInt(), easing = LinearEasing),
-            )
-            activeBoopReaction = null
-            boopProgressAnim.snapTo(0f)
+    if (boopEnabled && boopProgressAnim != null) {
+        LaunchedEffect(combinedBoopTick) {
+            if (combinedBoopTick <= 0) return@LaunchedEffect
+            val picked = queuedTapReaction?.also { queuedTapReaction = null }
+                ?: forcedBoopReaction
+                ?: BuddyDelightRandomizer.nextBoopReaction(lastBoopReaction)
+            lastBoopReaction = picked
+            activeBoopReaction = picked
+            if (reducedMotion) {
+                boopProgressAnim.snapTo(0.5f)
+                delay(360L)
+                activeBoopReaction = null
+                boopProgressAnim.snapTo(0f)
+            } else {
+                boopProgressAnim.snapTo(0f)
+                boopProgressAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = picked.durationMs.toInt(), easing = LinearEasing),
+                )
+                activeBoopReaction = null
+                boopProgressAnim.snapTo(0f)
+            }
         }
     }
 
-    val anim = rememberBuddyAnimationState(
-        mood = mood,
-        micAmplitude = micAmplitude,
-        reducedMotion = reducedMotion,
-        seedKey = effectiveSeed,
-    )
+    val anim = if (animate) {
+        rememberBuddyAnimationState(
+            mood = mood,
+            micAmplitude = micAmplitude,
+            reducedMotion = reducedMotion,
+            seedKey = effectiveSeed,
+        )
+    } else {
+        STATIC_BUDDY_ANIM_STATE
+    }
 
     val tinta = Tinta.colors
     val discColor = remember(accentColor, tinta.bg) {
@@ -267,7 +279,7 @@ fun MidnightMintBuddy(
         val oy = (h - 120f * s) / 2f
 
         val boopReaction = activeBoopReaction
-        val boopPose = if (boopReaction != null) {
+        val boopPose = if (boopReaction != null && boopProgressAnim != null) {
             evaluateBoopPose(boopReaction, boopProgressAnim.value)
         } else {
             null
@@ -1609,6 +1621,41 @@ private class BuddyAnimationState(
     val thinkClockSec: () -> Float,
     val idleMicroMode: BuddyIdleMicroMode,
     val idleBridgeElapsedMs: State<Float>,
+)
+
+private val STATIC_FLOAT_ZERO = object : State<Float> {
+    override val value: Float = 0f
+}
+private val STATIC_FLOAT_ONE = object : State<Float> {
+    override val value: Float = 1f
+}
+private val STATIC_FLOAT_NEG_ONE = object : State<Float> {
+    override val value: Float = -1f
+}
+
+private val STATIC_BUDDY_ANIM_STATE = BuddyAnimationState(
+    scaleX = { 1f },
+    scaleY = { 1f },
+    swayDeg = { 0f },
+    bobY = { 0f },
+    hopY = STATIC_FLOAT_ZERO,
+    leftEarDeg = STATIC_FLOAT_ZERO,
+    rightEarDeg = STATIC_FLOAT_ZERO,
+    idleEarTwitch = STATIC_FLOAT_ZERO,
+    blinkScaleY = STATIC_FLOAT_ONE,
+    gazeX = STATIC_FLOAT_ZERO,
+    gazeY = STATIC_FLOAT_ZERO,
+    antennaDeg = { 0f },
+    gearDeg = { 0f },
+    speakingAmplitude = { 0f },
+    sleepZBob = { 0f },
+    workEnterProgress = STATIC_FLOAT_ZERO,
+    workingStyle = BuddyWorkingStyle.CLASSIC_GEAR,
+    workClockSec = { 0f },
+    thinkingStyle = BuddyThinkingStyle.CLASSIC_THINKING,
+    thinkClockSec = { 0f },
+    idleMicroMode = BuddyIdleMicroMode.CLASSIC_LIVING_IDLE,
+    idleBridgeElapsedMs = STATIC_FLOAT_NEG_ONE,
 )
 
 @Composable

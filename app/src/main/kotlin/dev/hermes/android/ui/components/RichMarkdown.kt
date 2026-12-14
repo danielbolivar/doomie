@@ -100,6 +100,55 @@ private val CALLOUT_PREFIX_REGEX = Regex(
 
 internal const val INLINE_CODE_BG_TAG = "doomie_inline_code_bg"
 
+internal data class InlineCodeLineSlice(
+    val line: Int,
+    val startOffset: Int,
+    val endOffset: Int,
+)
+
+private fun Char.isInvisibleInlineCodeSpace(): Boolean =
+    isWhitespace() || this == '\u200A' || this == '\u2009' || this == '\u00A0' || this == '\u2060'
+
+/**
+ * Splits an inline code annotation range into strictly visible per-line character ranges.
+ * Prevents detached vertical gray slivers at the end of a preceding line when an inline
+ * code span wraps onto the next line or begins/ends with whitespace.
+ */
+internal fun computeVisibleInlineCodeLineSlices(
+    rawText: CharSequence,
+    rangeStart: Int,
+    rangeEndExclusive: Int,
+    lineForOffset: (Int) -> Int,
+    lineStart: (Int) -> Int,
+    lineVisibleEndExclusive: (Int) -> Int,
+): List<InlineCodeLineSlice> {
+    val totalLen = rawText.length
+    if (totalLen == 0 || rangeEndExclusive <= rangeStart) return emptyList()
+    var safeStart = rangeStart.coerceIn(0, totalLen - 1)
+    var safeEnd = (rangeEndExclusive - 1).coerceIn(0, totalLen - 1)
+    while (safeStart <= safeEnd && rawText[safeStart].isInvisibleInlineCodeSpace()) safeStart++
+    while (safeEnd >= safeStart && rawText[safeEnd].isInvisibleInlineCodeSpace()) safeEnd--
+    if (safeStart > safeEnd) return emptyList()
+
+    val firstLine = lineForOffset(safeStart)
+    val lastLine = lineForOffset(safeEnd)
+    if (lastLine < firstLine) return emptyList()
+
+    val slices = ArrayList<InlineCodeLineSlice>(lastLine - firstLine + 1)
+    for (line in firstLine..lastLine) {
+        val visibleEnd = lineVisibleEndExclusive(line) - 1
+        var s = maxOf(safeStart, lineStart(line))
+        var e = minOf(safeEnd, visibleEnd)
+        if (e < s) continue
+        while (s <= e && rawText[s].isInvisibleInlineCodeSpace()) s++
+        while (e >= s && rawText[e].isInvisibleInlineCodeSpace()) e--
+        if (s <= e) {
+            slices.add(InlineCodeLineSlice(line = line, startOffset = s, endOffset = e))
+        }
+    }
+    return slices
+}
+
 @Composable
 private fun InlineCodeAwareText(
     text: AnnotatedString,
@@ -120,34 +169,42 @@ private fun InlineCodeAwareText(
         )
         return
     }
-    var textLayout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    val textLayoutState = remember(text) { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = text,
         inlineContent = inlineContent,
         style = style,
         color = color,
-        onTextLayout = { textLayout = it },
+        onTextLayout = { textLayoutState.value = it },
         modifier = modifier.drawBehind {
-            val layout = textLayout ?: return@drawBehind
-            val totalLen = layout.layoutInput.text.length
-            if (totalLen == 0) return@drawBehind
+            val layout = textLayoutState.value ?: return@drawBehind
+            val rawText = layout.layoutInput.text.text
+            if (rawText.isEmpty()) return@drawBehind
             val padX = 2.5.dp.toPx()
             val insetY = 1.75.dp.toPx()
             val corner = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
-            codeRanges.forEach { range ->
-                val safeStart = range.start.coerceIn(0, totalLen - 1)
-                val safeEnd = (range.end - 1).coerceIn(safeStart, totalLen - 1)
-                val firstLine = layout.getLineForOffset(safeStart)
-                val lastLine = layout.getLineForOffset(safeEnd)
-                for (line in firstLine..lastLine) {
-                    val lineStartOffset = maxOf(safeStart, layout.getLineStart(line))
-                    val lineEndOffset = minOf(safeEnd, (layout.getLineEnd(line, visibleEnd = true) - 1).coerceAtLeast(lineStartOffset))
-                    val startBox = layout.getBoundingBox(lineStartOffset)
-                    val endBox = layout.getBoundingBox(lineEndOffset)
-                    val left = (minOf(startBox.left, endBox.left) - padX).coerceAtLeast(0f)
-                    val right = (maxOf(startBox.right, endBox.right) + padX).coerceAtMost(size.width)
-                    val rawTop = layout.getLineTop(line)
-                    val rawBottom = layout.getLineBottom(line)
+            for (rIdx in codeRanges.indices) {
+                val range = codeRanges[rIdx]
+                val slices = computeVisibleInlineCodeLineSlices(
+                    rawText = rawText,
+                    rangeStart = range.start,
+                    rangeEndExclusive = range.end,
+                    lineForOffset = layout::getLineForOffset,
+                    lineStart = layout::getLineStart,
+                    lineVisibleEndExclusive = { line -> layout.getLineEnd(line, visibleEnd = true) },
+                )
+                for (sIdx in slices.indices) {
+                    val slice = slices[sIdx]
+                    val startBox = layout.getBoundingBox(slice.startOffset)
+                    val endBox = layout.getBoundingBox(slice.endOffset)
+                    val rawLeft = minOf(startBox.left, endBox.left)
+                    val rawRight = maxOf(startBox.right, endBox.right)
+                    // Never paint a sliver for a zero-width / degenerate glyph box
+                    if (rawRight - rawLeft <= 0.5f) continue
+                    val left = (rawLeft - padX).coerceAtLeast(0f)
+                    val right = (rawRight + padX).coerceAtMost(size.width)
+                    val rawTop = layout.getLineTop(slice.line)
+                    val rawBottom = layout.getLineBottom(slice.line)
                     val top = rawTop + insetY
                     val bottom = (rawBottom - insetY).coerceAtLeast(top + 2f)
                     if (right > left + 1f) {
@@ -1475,6 +1532,9 @@ fun buildInlineAnnotatedString(
                                 else -> null
                             }
                             val precededByOpenDelim = prevLastChar != null && prevLastChar in "([{"
+                            // Keep hair-space breathing room OUTSIDE the background tag so line wraps
+                            // never paint a detached vertical gray sliver on the preceding line (REM-02).
+                            if (!precededByOpenDelim) append("\u200A")
                             pushStringAnnotation(tag = INLINE_CODE_BG_TAG, annotation = "1")
                             withStyle(
                                 SpanStyle(
@@ -1484,11 +1544,10 @@ fun buildInlineAnnotatedString(
                                     color = codeColor,
                                 ),
                             ) {
-                                if (!precededByOpenDelim) append("\u200A")
                                 append(span.text)
-                                if (!followedByPunctuation) append("\u200A")
                             }
                             pop()
+                            if (!followedByPunctuation) append("\u200A")
                         }
                     }
                     is InlineSpan.Link -> {

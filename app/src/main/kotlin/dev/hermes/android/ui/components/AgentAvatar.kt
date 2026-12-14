@@ -79,28 +79,28 @@ fun AgentAvatar(
     boopTriggerTick: Int = 0,
     forcedBoopReaction: BuddyBoopReaction? = null,
     onBoop: ((BuddyBoopReaction) -> Unit)? = null,
+    animate: Boolean = true,
 ) {
-    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
-    val cacheKey = avatarDataUrl?.let { "${it.hashCode()}:${it.length}:$targetPx" }
-    val cachedNow = cacheKey?.let { avatarBitmapCache.get(it) }
-
-    val decodedBitmap by produceState<ImageBitmap?>(initialValue = cachedNow, key1 = cacheKey) {
-        if (avatarDataUrl.isNullOrBlank() || cacheKey == null) {
-            value = null
-            return@produceState
-        }
-        val existing = avatarBitmapCache.get(cacheKey)
-        if (existing != null) {
-            value = existing
-            return@produceState
-        }
-        val decoded = withContext(Dispatchers.Default) {
-            decodeAvatarDataUrl(avatarDataUrl, targetPx)
-        }
-        if (decoded != null) {
-            avatarBitmapCache.put(cacheKey, decoded)
-        }
-        value = decoded
+    val decodedBitmap: ImageBitmap? = if (avatarDataUrl.isNullOrBlank()) {
+        null
+    } else {
+        val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
+        val cacheKey = "${avatarDataUrl.hashCode()}:${avatarDataUrl.length}:$targetPx"
+        val cachedNow = avatarBitmapCache.get(cacheKey)
+        produceState<ImageBitmap?>(initialValue = cachedNow, key1 = cacheKey) {
+            val existing = avatarBitmapCache.get(cacheKey)
+            if (existing != null) {
+                value = existing
+                return@produceState
+            }
+            val decoded = withContext(Dispatchers.Default) {
+                decodeAvatarDataUrl(avatarDataUrl, targetPx)
+            }
+            if (decoded != null) {
+                avatarBitmapCache.put(cacheKey, decoded)
+            }
+            value = decoded
+        }.value
     }
 
     val interactiveModifier = if (onClick != null) {
@@ -159,6 +159,7 @@ fun AgentAvatar(
                 boopTriggerTick = boopTriggerTick,
                 forcedBoopReaction = forcedBoopReaction,
                 onBoop = onBoop,
+                animate = animate,
             )
         }
     }

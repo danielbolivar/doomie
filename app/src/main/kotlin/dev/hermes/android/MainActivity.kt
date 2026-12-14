@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.Display
 import android.view.animation.AccelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -25,6 +26,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -37,6 +40,7 @@ import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.ui.HermesApp
 import dev.hermes.android.widget.DoomieDeepLinks
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -124,6 +128,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
+        requestPreferredMaxRefreshRate()
         extractDeepLink(intent)?.let { deepLinkState.value = it }
 
         setContent {
@@ -135,6 +140,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.SYSTEM -> systemDark
             }
             val view = LocalView.current
+            var appliedInitialNightMode by remember { mutableStateOf(false) }
             LaunchedEffect(state.settings.themeMode, state.isHydrated) {
                 if (state.isHydrated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -142,6 +148,14 @@ class MainActivity : ComponentActivity() {
                         ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
                         ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
                         ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+                    }
+                    // Defer live night-mode persistence until after the 480ms circular reveal finishes
+                    // so OEM uiMode propagation never hitches the reveal animation; MainActivity also
+                    // handles configChanges="uiMode" so it is never recreated on theme switches.
+                    if (appliedInitialNightMode) {
+                        delay(560L)
+                    } else {
+                        appliedInitialNightMode = true
                     }
                     runCatching { uiModeManager?.setApplicationNightMode(nightMode) }
                 }
@@ -207,6 +221,42 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.repository.setAppInForeground(true)
+        requestPreferredMaxRefreshRate()
+    }
+
+    /**
+     * Explicitly requests the display's highest native refresh rate mode at the current physical
+     * resolution (e.g. 120Hz on LTPO/HyperOS panels like POCO F7 Ultra) so scrolling and
+     * animations are never throttled to 60Hz by OEM power profiles.
+     */
+    private fun requestPreferredMaxRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val activeDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            val currentMode = activeDisplay?.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: currentMode
+            val params = window.attributes
+            val desiredModeId = bestMode.modeId
+            val desiredRefreshRate = bestMode.refreshRate
+            if (params.preferredDisplayModeId != desiredModeId ||
+                params.preferredRefreshRate != desiredRefreshRate
+            ) {
+                params.preferredDisplayModeId = desiredModeId
+                params.preferredRefreshRate = desiredRefreshRate
+                window.attributes = params
+            }
+        }
     }
 
     override fun onStop() {

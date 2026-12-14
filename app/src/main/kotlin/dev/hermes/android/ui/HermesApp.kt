@@ -11,6 +11,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -339,7 +340,7 @@ fun HermesApp(
                         targetValue = 1f,
                         animationSpec = tween(
                             durationMillis = if (reducedMotionForTheme) 160 else 480,
-                            easing = FastOutSlowInEasing,
+                            easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
                         ),
                     )
                     themeRevealSnapshot = null
@@ -1326,6 +1327,7 @@ fun HermesApp(
                                     initialFocusMessageId = route.focusMessageId,
                                     initialHighlightQuery = route.highlightQuery,
                                     voiceState = state.voiceState,
+                                    voiceMeterState = repository.voiceMeterState,
                                     onStartDictation = {
                                         repository.startChatDictation(session.agentProfileId)
                                     },
@@ -1493,17 +1495,24 @@ fun HermesApp(
         val showFullScreenSinglePane = !isTwoPane ||
             currentRoute is ScreenRoute.QrScanner ||
             (currentRoute is ScreenRoute.Connect && ScreenRoute.Home !in backStack)
+        val recordThemeCapture = currentRoute is ScreenRoute.Settings && themeRevealSnapshot == null
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.bg)
-                .drawWithContent {
-                    themeCaptureLayer.record {
-                        this@drawWithContent.drawContent()
-                    }
-                    drawLayer(themeCaptureLayer)
-                },
+                .then(
+                    if (recordThemeCapture) {
+                        Modifier.drawWithContent {
+                            themeCaptureLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(themeCaptureLayer)
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             if (showFullScreenSinglePane) {
                 SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
@@ -1740,8 +1749,8 @@ fun HermesApp(
             // Smooth Circular Reveal overlay expanding from the tapped theme button
             val snap = themeRevealSnapshot
             if (snap != null) {
-                val p = themeRevealProgress.value.coerceIn(0f, 1f)
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val p = themeRevealProgress.value.coerceIn(0f, 1f)
                     val dst = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
                     if (reducedMotionForTheme) {
                         drawImage(

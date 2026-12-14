@@ -489,6 +489,13 @@ class HermesRepository(
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
+    /**
+     * High-frequency live voice metering flow (micRms & amplitudeBars at ~30–60Hz).
+     * Consumed strictly by isolated leaf composables (recording bar waveform & active header
+     * avatar) so recording NEVER triggers full-app or Chat LazyColumn recompositions.
+     */
+    val voiceMeterState: StateFlow<VoiceEngineState> get() = voiceEngine.state
+
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
     private val outboxFlushMutex = Mutex()
     private val chatScrollPositionsMap = ConcurrentHashMap<String, Pair<Int, Int>>()
@@ -624,7 +631,12 @@ class HermesRepository(
         }
         scope.launch {
             this@HermesRepository.voiceEngine.state.collect { vState ->
-                _state.update { it.copy(voiceState = vState) }
+                // Strip high-frequency metering fields (micRms / amplitudeBars) from root AppUiState
+                // so active recording only emits on lifecycle phase/transcript/error transitions.
+                val structural = vState.copy(micRms = 0f, amplitudeBars = emptyList())
+                if (_state.value.voiceState != structural) {
+                    _state.update { it.copy(voiceState = structural) }
+                }
             }
         }
         scope.launch {

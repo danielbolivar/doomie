@@ -439,7 +439,7 @@ fun ChangelogScreen(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     if (entry.htmlUrl.isNotBlank()) {
                                         val linkInteraction = remember { MutableInteractionSource() }
@@ -471,6 +471,7 @@ fun ChangelogScreen(
                                                 color = colors.ink,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
                                             )
                                             Icon(
                                                 imageVector = Icons.Rounded.NorthEast,
@@ -489,9 +490,9 @@ fun ChangelogScreen(
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                     }
-                                    Spacer(Modifier.weight(1f))
                                     if (!statusText.isNullOrBlank() || dateLabel.isNotBlank()) {
                                         Row(
+                                            modifier = Modifier.padding(start = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {

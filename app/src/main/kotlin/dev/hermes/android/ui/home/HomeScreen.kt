@@ -500,7 +500,7 @@ fun HomeScreen(
                 LazyColumn(
                     state = pageListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 2.dp, bottom = 156.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 172.dp),
                 ) {
                         if (isOfflineBannerVisible) {
                             item(key = "offline-banner-$pageIndex") {

@@ -507,8 +507,8 @@
     <string name="settings_background_sync">Sincronización en segundo plano</string>
     <string name="settings_sync_quiet">Silenciosa</string>
     <string name="settings_sync_live">En vivo</string>
-    <string name="settings_sync_quiet_desc">Sin notificación fija · sincronización periódica</string>
-    <string name="settings_sync_live_desc">Alertas instantáneas 24/7 · canal mínimo silencioso</string>
+    <string name="settings_sync_quiet_desc">Sin notificación fija, sincronización periódica</string>
+    <string name="settings_sync_live_desc">Alertas instantáneas 24/7, canal mínimo silencioso</string>
     <string name="settings_hide_bg_channel">Ocultar canal en segundo plano en Android</string>
     <string name="settings_push_relay_url">URL del relé UnifiedPush</string>
     <string name="settings_push_relay_hint">https://push.example.com</string>

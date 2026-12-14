@@ -507,8 +507,8 @@
     <string name="settings_background_sync">Background sync</string>
     <string name="settings_sync_quiet">Quiet</string>
     <string name="settings_sync_live">Live</string>
-    <string name="settings_sync_quiet_desc">No persistent notification · periodic sync</string>
-    <string name="settings_sync_live_desc">Instant 24/7 alerts · minimal silent channel</string>
+    <string name="settings_sync_quiet_desc">No persistent notification, periodic sync</string>
+    <string name="settings_sync_live_desc">Instant 24/7 alerts, minimal silent channel</string>
     <string name="settings_hide_bg_channel">Hide background channel in Android</string>
     <string name="settings_push_relay_url">UnifiedPush relay URL</string>
     <string name="settings_push_relay_hint">https://push.example.com</string>

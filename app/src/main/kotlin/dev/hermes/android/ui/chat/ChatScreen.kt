@@ -163,6 +163,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -331,6 +332,7 @@ import dev.hermes.android.ui.theme.tactilePress
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -388,6 +390,7 @@ fun ChatScreen(
     initialFocusMessageId: String? = null,
     initialHighlightQuery: String = "",
     voiceState: VoiceEngineState = VoiceEngineState(),
+    voiceMeterState: StateFlow<VoiceEngineState>? = null,
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
     onSendVoiceNote: (() -> Unit)? = null,
@@ -567,7 +570,6 @@ fun ChatScreen(
     var isVoiceLocked by remember { mutableStateOf(true) }
     var voiceDragX by remember { mutableFloatStateOf(0f) }
     var voiceDragY by remember { mutableFloatStateOf(0f) }
-    var dictationSeconds by remember { mutableIntStateOf(0) }
     var activeActionMessageId by remember(session.id) { mutableStateOf<String?>(null) }
     var activeOutboxMenuMessageId by remember(session.id) { mutableStateOf<String?>(null) }
     var showSearchBar by remember(session.id) { mutableStateOf(false) }
@@ -637,31 +639,39 @@ fun ChatScreen(
     var showFloatingDatePill by remember(session.id) { mutableStateOf(false) }
     val todayDateLabel = stringResource(R.string.chat_date_today)
     val yesterdayDateLabel = stringResource(R.string.chat_date_yesterday)
-    val floatingDateState by remember(timelineItems, todayDateLabel, yesterdayDateLabel) {
+    // Precompute day divider labels & group start indices once per timeline change (O(1) during 120Hz scroll)
+    val timelineDayIndex = remember(timelineItems, todayDateLabel, yesterdayDateLabel) {
+        val labels = ArrayList<String?>(timelineItems.size)
+        val groupStarts = IntArray(timelineItems.size)
+        var lastLabel: String? = null
+        var lastStart = 0
+        for (idx in timelineItems.indices) {
+            val lbl = extractDayDividerLabel(
+                timelineItems[idx].primaryTimestampLabel,
+                todayDateLabel,
+                yesterdayDateLabel,
+            )
+            labels.add(lbl)
+            if (idx == 0 || lbl != lastLabel) {
+                lastLabel = lbl
+                lastStart = idx
+            }
+            groupStarts[idx] = lastStart
+        }
+        labels to groupStarts
+    }
+    val floatingDateState by remember(timelineDayIndex) {
         derivedStateOf {
-            if (timelineItems.size < 4 || !listState.canScrollBackward) {
+            val (labels, groupStarts) = timelineDayIndex
+            if (labels.size < 4 || !listState.canScrollBackward) {
                 return@derivedStateOf Pair<String?, Boolean>(null, false)
             }
-            val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, (timelineItems.size - 1).coerceAtLeast(0))
-            val currentLabel = timelineItems.getOrNull(firstIdx)?.let {
-                extractDayDividerLabel(it.primaryTimestampLabel, todayDateLabel, yesterdayDateLabel)
-            } ?: return@derivedStateOf Pair<String?, Boolean>(null, false)
-
-            // Find the first item belonging to this day group (where the inline date chip is rendered)
-            var dividerItemIndex = firstIdx
-            while (dividerItemIndex > 0) {
-                val prevLabel = extractDayDividerLabel(
-                    timelineItems[dividerItemIndex - 1].primaryTimestampLabel,
-                    todayDateLabel,
-                    yesterdayDateLabel,
-                )
-                if (prevLabel != currentLabel) break
-                dividerItemIndex--
-            }
-            // If that inline date chip is currently visible on screen, never show a duplicate floating pill
-            val dividerVisibleInfo = listState.layoutInfo.visibleItemsInfo
-                .firstOrNull { it.index == dividerItemIndex }
-            val inlineDividerVisible = dividerVisibleInfo != null && dividerVisibleInfo.offset >= -16
+            val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
+            val currentLabel = labels[firstIdx] ?: return@derivedStateOf Pair<String?, Boolean>(null, false)
+            val groupStart = groupStarts[firstIdx]
+            // Avoid scanning layoutInfo.visibleItemsInfo on every scroll pixel:
+            // inline divider is visible iff we are still at the group's first item near its top edge.
+            val inlineDividerVisible = firstIdx == groupStart && listState.firstVisibleItemScrollOffset <= 40
             Pair(currentLabel, !inlineDividerVisible)
         }
     }
@@ -673,7 +683,7 @@ fun ChatScreen(
         } else if (!canShowFloatingDate) {
             showFloatingDatePill = false
         } else if (showFloatingDatePill) {
-            delay(450L)
+            delay(320L)
             showFloatingDatePill = false
         }
     }
@@ -711,13 +721,17 @@ fun ChatScreen(
             if (session.messages.lastOrNull()?.author == MessageAuthor.AGENT) {
                 MintHaptics.tick(view)
             }
-            if (stickToBottom && totalListItems > 0) {
+            if (stickToBottom && !isDictating && !listState.isScrollInProgress && totalListItems > 0) {
                 // Wait one layout frame so final markdown/collapsed tools finish measuring before scrolling
                 withFrameNanos { }
+                if (listState.isScrollInProgress || isDictating) {
+                    wasStreaming = session.isStreaming
+                    return@LaunchedEffect
+                }
                 val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                 val targetOffset = if (session.pendingClarify != null) 0 else 100_000
                 listState.animateScrollToItem(lastIdx, targetOffset)
-                if (listState.canScrollForward) {
+                if (listState.canScrollForward && !listState.isScrollInProgress && !isDictating) {
                     listState.scrollToItem(lastIdx, targetOffset)
                 }
             }
@@ -735,6 +749,7 @@ fun ChatScreen(
     // Keep chat content (including side-by-side attached image grids) cleanly above the composer + keyboard
     val hasPendingClarify by rememberUpdatedState(session.pendingClarify != null)
     val latestStickToBottom by rememberUpdatedState(stickToBottom)
+    val latestIsDictating by rememberUpdatedState(isDictating)
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     LaunchedEffect(session.id) {
         var prevViewportHeight = 0
@@ -747,22 +762,39 @@ fun ChatScreen(
             if (viewportHeight <= 0) return@collect
             if (prevViewportHeight > 0 && viewportHeight < prevViewportHeight && itemCount > 0) {
                 val shrinkPx = prevViewportHeight - viewportHeight
-                if (latestStickToBottom) {
-                    // Always scroll to bottom on IME open or composer growth so 2+ images stay above keyboard
-                    listState.scrollToItem((itemCount - 1).coerceAtLeast(0), 100_000)
-                } else {
-                    listState.scrollBy(shrinkPx.toFloat())
+                when (
+                    shouldAutoScrollOnViewportShrink(
+                        isScrollInProgress = listState.isScrollInProgress,
+                        isDictating = latestIsDictating,
+                        shrinkPx = shrinkPx,
+                        stickToBottom = latestStickToBottom,
+                    )
+                ) {
+                    ViewportShrinkScrollAction.SCROLL_TO_BOTTOM -> {
+                        // Always scroll to bottom on IME open or composer growth so 2+ images stay above keyboard
+                        listState.scrollToItem((itemCount - 1).coerceAtLeast(0), 100_000)
+                    }
+                    ViewportShrinkScrollAction.COMPENSATE_BY_DELTA -> {
+                        listState.scrollBy(shrinkPx.toFloat())
+                    }
+                    ViewportShrinkScrollAction.NONE -> Unit
                 }
             }
             prevViewportHeight = viewportHeight
         }
     }
     LaunchedEffect(imeBottomPx, session.stagedAttachments.size) {
-        if ((imeBottomPx > 0 || session.stagedAttachments.isNotEmpty()) && latestStickToBottom) {
+        if ((imeBottomPx > 0 || session.stagedAttachments.isNotEmpty()) &&
+            latestStickToBottom &&
+            !latestIsDictating &&
+            !listState.isScrollInProgress
+        ) {
             val itemCount = listState.layoutInfo.totalItemsCount
             if (itemCount > 0) {
                 withFrameNanos { }
-                listState.scrollToItem((itemCount - 1).coerceAtLeast(0), 100_000)
+                if (!listState.isScrollInProgress && !latestIsDictating && latestStickToBottom) {
+                    listState.scrollToItem((itemCount - 1).coerceAtLeast(0), 100_000)
+                }
             }
         }
     }
@@ -816,7 +848,6 @@ fun ChatScreen(
         if (granted) {
             isDictating = true
             isVoiceLocked = true
-            dictationSeconds = 0
             MintHaptics.voiceStart(view)
             onStartDictation()
         }
@@ -827,7 +858,6 @@ fun ChatScreen(
             MintHaptics.voiceSend(view)
             isDictating = false
             isVoiceLocked = true
-            dictationSeconds = 0
             stickToBottom = true
             forceScrollNextUpdate = true
             onSendVoiceNote()
@@ -842,7 +872,6 @@ fun ChatScreen(
                 }
                 isDictating = false
                 isVoiceLocked = true
-                dictationSeconds = 0
             }
         }
     }
@@ -851,13 +880,6 @@ fun ChatScreen(
         if (isDictating && voiceState.phase == VoicePhase.ERROR) {
             isDictating = false
             isVoiceLocked = true
-            return@LaunchedEffect
-        }
-        if (isDictating && voiceState.phase != VoicePhase.TRANSCRIBING) {
-            while (isDictating && voiceState.phase != VoicePhase.TRANSCRIBING) {
-                delay(1_000L)
-                dictationSeconds += 1
-            }
         }
     }
 
@@ -892,7 +914,6 @@ fun ChatScreen(
                 isVoiceLocked = true
                 voiceDragX = 0f
                 voiceDragY = 0f
-                dictationSeconds = 0
                 onCancelDictation()
             }
             showSearchBar -> {
@@ -983,7 +1004,11 @@ fun ChatScreen(
         val wasEmpty = previousTotalItems == 0
         previousTotalItems = totalListItems
         if (totalListItems > 0) {
-            if (stickToBottom || forceScrollNextUpdate || (wasEmpty && savedScrollPosition == null)) {
+            val allowAutoScroll = forceScrollNextUpdate ||
+                ((stickToBottom || (wasEmpty && savedScrollPosition == null)) &&
+                    !listState.isScrollInProgress &&
+                    !isDictating)
+            if (allowAutoScroll) {
                 forceScrollNextUpdate = false
                 stickToBottom = true
                 val targetOffset = if (session.pendingClarify != null) 0 else 100_000
@@ -1052,7 +1077,7 @@ fun ChatScreen(
             MintHaptics.tick(view)
             withFrameNanos { }
             val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-            if (stickToBottom || !listState.canScrollForward) {
+            if ((stickToBottom || !listState.canScrollForward) && !listState.isScrollInProgress && !isDictating) {
                 listState.animateScrollToItem(lastIdx)
             }
         }
@@ -1572,18 +1597,16 @@ fun ChatScreen(
                                 ),
                         ) {
                             when (session.kind) {
-                                HomeItemKind.AGENT -> AgentAvatar(
+                                HomeItemKind.AGENT -> ChatHeaderMicAvatar(
                                     mood = effectiveMood,
-                                    size = 38.dp,
                                     accentColor = agentAccent,
                                     visorColor = activeAgentVisor,
                                     avatarDataUrl = activeAgent?.avatarDataUrl,
                                     buddyShape = activeAgentShape,
                                     animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                    showDisc = false,
-                                    micAmplitude = if (isDictating) voiceState.micRms else 0f,
-                                    interactiveBoop = true,
-                                    modifier = Modifier.testTag("chat_header_buddy"),
+                                    isDictating = isDictating,
+                                    fallbackVoiceState = voiceState,
+                                    voiceMeterState = voiceMeterState,
                                 )
                                 HomeItemKind.GROUP -> {
                                     val duo = remember(session.title, session.groupMembers, allAgents, effectiveMood, session.groupId, session.targetId) {
@@ -2055,25 +2078,6 @@ fun ChatScreen(
                     onOpenKanbanPicker != null
                 val hasShelfItems = !isDictating &&
                     (session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty())
-                val recReducedMotion = LocalReducedMotion.current
-                val recDotAlpha = if (isDictating && !isTranscribing && !recReducedMotion) {
-                    val pulseTransition = rememberInfiniteTransition(label = "rec-dot-pulse")
-                    val alphaAnim by pulseTransition.animateFloat(
-                        initialValue = 1f,
-                        targetValue = 0.25f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(650, easing = LinearEasing),
-                            repeatMode = RepeatMode.Reverse,
-                        ),
-                        label = "rec-dot-alpha",
-                    )
-                    alphaAnim
-                } else {
-                    1f
-                }
-                val mins = dictationSeconds / 60
-                val secs = dictationSeconds % 60
-                val timerLabel = String.format(Locale.US, "%d:%02d", mins, secs)
 
                 Box(
                     modifier = Modifier
@@ -2368,7 +2372,15 @@ fun ChatScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 52.dp)
+                                .then(
+                                    if (isDictating) {
+                                        // Lock composer height during active recording so LazyColumn viewport
+                                        // height never jitters while scrolling a thread during voice capture.
+                                        Modifier.height(56.dp)
+                                    } else {
+                                        Modifier.defaultMinSize(minHeight = 52.dp)
+                                    },
+                                )
                                 .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = if (isDictating) Alignment.CenterVertically else Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(if (isDictating) 10.dp else 6.dp),
@@ -2430,7 +2442,7 @@ fun ChatScreen(
                                         .weight(1f)
                                         .defaultMinSize(minHeight = MintTouch.icon)
                                         .padding(vertical = 8.dp, horizontal = 0.dp)
-                                        .heightIn(max = 92.dp)
+                                        .heightIn(max = if (isDictating) 44.dp else 92.dp)
                                         .clipToBounds()
                                         .verticalScroll(composerScrollState),
                                     contentAlignment = Alignment.CenterStart,
@@ -2517,131 +2529,23 @@ fun ChatScreen(
                             }
 
                             if (isDictating) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = MintTouch.icon)
-                                        .background(colors.surface)
-                                        .pointerInput(Unit) {
-                                            awaitEachGesture {
-                                                val down = awaitFirstDown(requireUnconsumed = false)
-                                                down.consume()
-                                            }
-                                        },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    if (isLockedDictating) {
-                                        val cancelInteraction = remember { MutableInteractionSource() }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(MintTouch.icon)
-                                                .tactilePress(cancelInteraction, 0.90f)
-                                                .clip(CircleShape)
-                                                .background(colors.surfaceElevated)
-                                                .clickable(interactionSource = cancelInteraction, indication = null) {
-                                                    MintHaptics.reject(view)
-                                                    isDictating = false
-                                                    isVoiceLocked = true
-                                                    voiceDragX = 0f
-                                                    voiceDragY = 0f
-                                                    dictationSeconds = 0
-                                                    onCancelDictation()
-                                                }
-                                                .testTag("dictation_cancel_button"),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = stringResource(R.string.chat_dictate_cancel),
-                                                tint = colors.ink,
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                    } else {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-
-                                    if (isTranscribing) {
-                                        Row(
-                                            modifier = Modifier.weight(1f),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = colors.ink,
-                                            )
-                                            Text(
-                                                text = stringResource(R.string.chat_voice_transcribing),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = colors.inkSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.danger.copy(alpha = recDotAlpha)),
-                                        )
-                                        RollingCounterText(
-                                            text = timerLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.Medium,
-                                            ),
-                                            color = colors.ink,
-                                        )
-                                        if (isHoldingVoice) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clipToBounds(),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .offset { IntOffset((voiceDragX * 0.45f).roundToInt(), 0) },
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    AudioWaveformBar(
-                                                        amplitudes = voiceState.amplitudeBars,
-                                                        barCount = 24,
-                                                        barColor = colors.ink,
-                                                        inactiveColor = colors.inkMuted.copy(alpha = 0.28f),
-                                                        height = 26.dp,
-                                                        isActive = true,
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .testTag("dictation_waveform"),
-                                                    )
-                                                    Text(
-                                                        text = stringResource(R.string.chat_dictate_slide_cancel),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = if (cancelProgress > 0.5f) colors.danger else colors.inkMuted,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            AudioWaveformBar(
-                                                amplitudes = voiceState.amplitudeBars,
-                                                barCount = 42,
-                                                barColor = colors.ink,
-                                                inactiveColor = colors.inkMuted.copy(alpha = 0.28f),
-                                                height = 30.dp,
-                                                isActive = true,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("dictation_waveform"),
-                                            )
-                                        }
-                                    }
-                                }
+                                ChatDictationStatusBar(
+                                    isLockedDictating = isLockedDictating,
+                                    isHoldingVoice = isHoldingVoice,
+                                    isTranscribing = isTranscribing,
+                                    voiceDragXProvider = { voiceDragX },
+                                    cancelProgressProvider = { cancelProgress },
+                                    fallbackVoiceState = voiceState,
+                                    voiceMeterState = voiceMeterState,
+                                    onCancel = {
+                                        MintHaptics.reject(view)
+                                        isDictating = false
+                                        isVoiceLocked = true
+                                        voiceDragX = 0f
+                                        voiceDragY = 0f
+                                        onCancelDictation()
+                                    },
+                                )
                             }
                         }
 
@@ -2842,7 +2746,6 @@ fun ChatScreen(
                                                 voiceDragY = 0f
                                                 isDictating = true
                                                 isVoiceLocked = false
-                                                dictationSeconds = 0
                                                 MintHaptics.voiceStart(view)
                                                 latestStartDictation()
 
@@ -2868,7 +2771,6 @@ fun ChatScreen(
                                                             voiceDragY = 0f
                                                             isDictating = false
                                                             isVoiceLocked = true
-                                                            dictationSeconds = 0
                                                             MintHaptics.reject(view)
                                                             latestCancelDictation()
                                                             break
@@ -2909,7 +2811,6 @@ fun ChatScreen(
                                                     voiceDragY = 0f
                                                     isDictating = true
                                                     isVoiceLocked = true
-                                                    dictationSeconds = 0
                                                     MintHaptics.voiceStart(view)
                                                     onStartDictation()
                                                 } else {
@@ -3087,9 +2988,7 @@ fun ChatScreen(
                             }
 
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItem(),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (showDayDivider && currentDay != null) {
@@ -3178,9 +3077,7 @@ fun ChatScreen(
                             }
 
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItem(),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 if (showDayDivider && currentDay != null) {
@@ -3466,53 +3363,59 @@ fun ChatScreen(
             }
             }
 
-            // Subtle top edge dissolve right below header — visible whenever messages scroll behind the top bar (VIS-05)
+            // Subtle top edge dissolve right below header — softens messages & headers beneath top bar / floating date pill (VIS-05 / REM-04)
             AnimatedVisibility(
                 visible = session.messages.isNotEmpty() && canScrollBackward,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(150)),
+                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+                exit = fadeOut(tween(160)),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 EdgeFadeOverlay(
                     color = colors.bg,
                     fromBottom = false,
-                    height = 22.dp,
+                    height = 40.dp,
                     modifier = Modifier.testTag("chat_top_edge_fade"),
                 )
             }
 
-            // Subtle bottom edge dissolve right above composer — only mounted when messages extend below
+            // Subtle bottom edge dissolve right above composer — softens text behind composer & Jump-to-latest FAB (REM-04)
             AnimatedVisibility(
                 visible = session.messages.isNotEmpty() && canScrollForward,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(150)),
+                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+                exit = fadeOut(tween(160)),
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 EdgeFadeOverlay(
                     color = colors.bg,
                     fromBottom = true,
-                    height = 24.dp,
+                    height = 42.dp,
                     modifier = Modifier.testTag("chat_bottom_edge_fade"),
                 )
             }
 
-            // Discreet sticky floating date pill while scrolling long conversations (VIS-03: elevated above top scrim, quick fade)
+            // Discreet sticky floating date pill while actively scrolling long conversations (REM-04: borderless Tinta, sits inside softened top fade zone)
             AnimatedVisibility(
                 visible = showFloatingDatePill && canShowFloatingDate && !floatingDateLabel.isNullOrBlank() && !showCopiedFeedback,
-                enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { -it / 2 },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(180)) { -it / 2 },
+                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { -it / 2 },
+                exit = fadeOut(tween(220)) + slideOutVertically(tween(200)) { -it / 2 },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 6.dp),
             ) {
+                val pillHaloColor = colors.bg
                 Surface(
                     shape = CircleShape,
                     color = colors.surfaceElevated.copy(alpha = 0.96f),
-                    border = BorderStroke(
-                        width = 0.75.dp,
-                        color = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.06f),
-                    ),
-                    shadowElevation = 6.dp,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.drawBehind {
+                        drawRoundRect(
+                            color = pillHaloColor.copy(alpha = 0.72f),
+                            topLeft = Offset(-4.dp.toPx(), -3.dp.toPx()),
+                            size = Size(size.width + 8.dp.toPx(), size.height + 6.dp.toPx()),
+                            cornerRadius = CornerRadius((size.height + 6.dp.toPx()) / 2f),
+                        )
+                    },
                 ) {
                     Text(
                         text = floatingDateLabel.orEmpty(),
@@ -3633,26 +3536,40 @@ fun ChatScreen(
                 }
             }
 
-            // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom (VIS-03: crisp elevation & halo separation)
+            // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom (REM-04: sits cleanly in bottom scrim with soft radial halo)
             AnimatedVisibility(
                 visible = !isAtBottom && !clarifyVisible && hasAnyListItems,
-                enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.86f),
-                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.86f),
+                enter = fadeIn(tween(190, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                    scaleIn(tween(210, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.88f),
+                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.88f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 26.dp),
+                    .padding(end = 16.dp, bottom = 12.dp),
             ) {
                 val jumpInteraction = remember { MutableInteractionSource() }
+                val fabHaloColor = colors.bg
                 Surface(
                     shape = CircleShape,
                     color = colors.surfaceElevated,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = colors.ink.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
-                    ),
-                    shadowElevation = 10.dp,
+                    shadowElevation = 6.dp,
                     tonalElevation = 0.dp,
-                    modifier = Modifier.tactilePress(jumpInteraction, 0.92f),
+                    modifier = Modifier
+                        .drawBehind {
+                            val haloPad = 7.dp.toPx()
+                            drawRoundRect(
+                                brush = Brush.radialGradient(
+                                    0.0f to fabHaloColor.copy(alpha = 0.92f),
+                                    0.72f to fabHaloColor.copy(alpha = 0.68f),
+                                    1.0f to Color.Transparent,
+                                    center = center,
+                                    radius = (maxOf(size.width, size.height) / 2f) + haloPad,
+                                ),
+                                topLeft = Offset(-haloPad, -haloPad),
+                                size = Size(size.width + haloPad * 2f, size.height + haloPad * 2f),
+                                cornerRadius = CornerRadius((size.height + haloPad * 2f) / 2f),
+                            )
+                        }
+                        .tactilePress(jumpInteraction, 0.92f),
                 ) {
                 Row(
                     modifier = Modifier
@@ -4981,19 +4898,18 @@ private fun ChatMessageRow(
     }
     val rowAlpha by animateFloatAsState(
         targetValue = if (isDimmed) 0.34f else 1f,
-        animationSpec = tween(170),
+        animationSpec = tween(190, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
         label = "chat-row-dim",
-    )
-    val spotlightScale by animateFloatAsState(
-        targetValue = if (isSpotlighted) 1.015f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        label = "chat-row-spotlight",
     )
     val jumpHighlightAlpha by animateFloatAsState(
         targetValue = if (isJumpHighlighted) 1f else 0f,
-        animationSpec = tween(220),
+        animationSpec = tween(240, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
         label = "chat-row-jump-highlight",
     )
+    var actionPopoverEverOpened by remember(message.id) { mutableStateOf(false) }
+    if (isActionMenuOpen) actionPopoverEverOpened = true
+    var outboxPopoverEverOpened by remember(message.id) { mutableStateOf(false) }
+    if (isOutboxMenuOpen) outboxPopoverEverOpened = true
 
     // Swipe-right-to-quote gesture (only activates on rightward pull, leaves leftward drags untouched)
     val swipeOffsetX = remember(message.id) { Animatable(0f) }
@@ -5052,9 +4968,13 @@ private fun ChatMessageRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                alpha = rowAlpha
-            }
+            .then(
+                if (rowAlpha < 0.999f) {
+                    Modifier.graphicsLayer { alpha = rowAlpha }
+                } else {
+                    Modifier
+                },
+            )
             .drawBehind {
                 val bandColor = when {
                     isSpotlighted -> colors.surface
@@ -5168,6 +5088,7 @@ private fun ChatMessageRow(
                         buddyShape = speakerShape,
                         animationSeed = speakerAnimationSeed,
                         showDisc = false,
+                        animate = false,
                     )
                 }
                 Text(
@@ -5258,19 +5179,23 @@ private fun ChatMessageRow(
                             )
                         }
                     }
-                    OutboxActionsPopover(
-                        expanded = isOutboxMenuOpen,
-                        isFailed = isOutboxFailed,
-                        onDismiss = onDismissOutboxMenu,
-                        onRetry = onRetryOutbox,
-                        onEdit = onEditOutbox,
-                        onCancel = onCancelOutbox,
-                    )
+                    if (isOutboxMenuOpen || outboxPopoverEverOpened) {
+                        OutboxActionsPopover(
+                            expanded = isOutboxMenuOpen,
+                            isFailed = isOutboxFailed,
+                            onDismiss = onDismissOutboxMenu,
+                            onRetry = onRetryOutbox,
+                            onEdit = onEditOutbox,
+                            onCancel = onCancelOutbox,
+                        )
+                    }
                 }
             }
             Box(
-                modifier = Modifier.graphicsLayer {
-                    alpha = if (effectiveOutboxStatus == OutboxStatus.PENDING) 0.78f else 1f
+                modifier = if (effectiveOutboxStatus == OutboxStatus.PENDING) {
+                    Modifier.graphicsLayer { alpha = 0.78f }
+                } else {
+                    Modifier
                 },
             ) {
                 var bubbleCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
@@ -5414,17 +5339,19 @@ private fun ChatMessageRow(
                     }
                 }
 
-                EditorialMessagePopover(
-                    expanded = isActionMenuOpen && hasCopyableContent,
-                    pressPositionPx = pressPositionPx,
-                    detectedLink = detectedLink,
-                    onDismiss = onDismissActionMenu,
-                    onCopyLink = onCopyLink,
-                    onCopy = onCopyMessage,
-                    onSelect = onSelectMessage,
-                    onQuote = onQuoteMessage,
-                    onShare = onShareMessage,
-                )
+                if ((isActionMenuOpen || actionPopoverEverOpened) && hasCopyableContent) {
+                    EditorialMessagePopover(
+                        expanded = isActionMenuOpen && hasCopyableContent,
+                        pressPositionPx = pressPositionPx,
+                        detectedLink = detectedLink,
+                        onDismiss = onDismissActionMenu,
+                        onCopyLink = onCopyLink,
+                        onCopy = onCopyMessage,
+                        onSelect = onSelectMessage,
+                        onQuote = onQuoteMessage,
+                        onShare = onShareMessage,
+                    )
+                }
             }
             }
 
@@ -5513,6 +5440,7 @@ private fun ChatMessageRow(
                             buddyShape = speakerShape,
                             animationSeed = speakerAnimationSeed,
                             showDisc = false,
+                            animate = message.isStreaming,
                         )
                         Text(
                             text = speakerName,
@@ -5565,27 +5493,31 @@ private fun ChatMessageRow(
                 val shouldRevealReply = message.text.isNotBlank() && !hideStreamingDraft
 
                 // Option 5 · Blur-to-Crisp Ink Settle when a completed reply transitions out of Thinking…
-                val inkReveal = remember(message.id) {
-                    Animatable(if (wasHiddenStreaming && !reducedMotion) 0f else 1f)
-                }
-                LaunchedEffect(message.id, shouldRevealReply, wasHiddenStreaming, reducedMotion) {
-                    if (shouldRevealReply && wasHiddenStreaming) {
-                        if (reducedMotion) {
-                            inkReveal.snapTo(1f)
-                        } else {
-                            inkReveal.snapTo(0f)
-                            inkReveal.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(
-                                    durationMillis = 360,
-                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
-                                ),
-                            )
-                        }
-                        wasHiddenStreaming = false
-                    } else if (!wasHiddenStreaming && inkReveal.value < 1f) {
-                        inkReveal.snapTo(1f)
+                // Skip Animatable + LaunchedEffect completely on settled historical messages for 120Hz scroll.
+                val inkRevealValue = if (wasHiddenStreaming) {
+                    val inkReveal = remember(message.id) {
+                        Animatable(if (!reducedMotion) 0f else 1f)
                     }
+                    LaunchedEffect(message.id, shouldRevealReply, wasHiddenStreaming, reducedMotion) {
+                        if (shouldRevealReply && wasHiddenStreaming) {
+                            if (reducedMotion) {
+                                inkReveal.snapTo(1f)
+                            } else {
+                                inkReveal.snapTo(0f)
+                                inkReveal.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(
+                                        durationMillis = 360,
+                                        easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                                    ),
+                                )
+                            }
+                            wasHiddenStreaming = false
+                        }
+                    }
+                    inkReveal.value
+                } else {
+                    1f
                 }
 
                 if (showInlineThinking) {
@@ -5613,7 +5545,7 @@ private fun ChatMessageRow(
                 }
 
                 if (shouldRevealReply) {
-                    val progress = inkReveal.value
+                    val progress = inkRevealValue
                     val settleModifier = if (progress < 0.999f) {
                         val blurDp = ((1f - progress) * 7f).dp
                         val fadeAlpha = (progress / 0.82f).coerceIn(0f, 1f)
@@ -5667,8 +5599,8 @@ private fun ChatMessageRow(
                         }
                     }
                     if (exactTimeLabel.isNotBlank() || !usageText.isNullOrBlank()) {
-                        val metaAlpha = if (inkReveal.value < 0.999f) {
-                            ((inkReveal.value - 0.32f) / 0.68f).coerceIn(0f, 1f)
+                        val metaAlpha = if (inkRevealValue < 0.999f) {
+                            ((inkRevealValue - 0.32f) / 0.68f).coerceIn(0f, 1f)
                         } else {
                             1f
                         }
@@ -5702,17 +5634,19 @@ private fun ChatMessageRow(
                 }
             }
 
-            EditorialMessagePopover(
-                expanded = isActionMenuOpen && hasCopyableContent,
-                pressPositionPx = pressPositionPx,
-                detectedLink = detectedLink,
-                onDismiss = onDismissActionMenu,
-                onCopyLink = onCopyLink,
-                onCopy = onCopyMessage,
-                onSelect = onSelectMessage,
-                onQuote = onQuoteMessage,
-                onShare = onShareMessage,
-            )
+            if ((isActionMenuOpen || actionPopoverEverOpened) && hasCopyableContent) {
+                EditorialMessagePopover(
+                    expanded = isActionMenuOpen && hasCopyableContent,
+                    pressPositionPx = pressPositionPx,
+                    detectedLink = detectedLink,
+                    onDismiss = onDismissActionMenu,
+                    onCopyLink = onCopyLink,
+                    onCopy = onCopyMessage,
+                    onSelect = onSelectMessage,
+                    onQuote = onQuoteMessage,
+                    onShare = onShareMessage,
+                )
+            }
         }
     }
         }
@@ -9529,6 +9463,7 @@ private fun SilentReceiptRow(
                                     buddyShape = entry.buddyShape,
                                     animationSeed = entry.animationSeed,
                                     showDisc = false,
+                                    animate = false,
                                 )
                             }
                         }
@@ -9641,6 +9576,7 @@ private fun SilentReceiptRow(
                                     buddyShape = entry.buddyShape,
                                     animationSeed = entry.animationSeed,
                                     showDisc = false,
+                                    animate = false,
                                 )
                                 Text(
                                     text = entry.displayName,
@@ -9979,6 +9915,244 @@ private fun FlatQueuedMessageRow(
                 tint = colors.inkMuted,
                 modifier = Modifier.size(16.dp),
             )
+        }
+    }
+}
+
+internal enum class ViewportShrinkScrollAction {
+    NONE,
+    SCROLL_TO_BOTTOM,
+    COMPENSATE_BY_DELTA,
+}
+
+/**
+ * Decides whether a viewport shrink should adjust Chat's LazyColumn scroll position.
+ * Never interrupts active user scrolling, active voice recording, or sub-24px chrome jitter.
+ */
+internal fun shouldAutoScrollOnViewportShrink(
+    isScrollInProgress: Boolean,
+    isDictating: Boolean,
+    shrinkPx: Int,
+    stickToBottom: Boolean,
+): ViewportShrinkScrollAction {
+    if (isScrollInProgress || isDictating || shrinkPx < 24) {
+        return ViewportShrinkScrollAction.NONE
+    }
+    return if (stickToBottom) {
+        ViewportShrinkScrollAction.SCROLL_TO_BOTTOM
+    } else {
+        ViewportShrinkScrollAction.COMPENSATE_BY_DELTA
+    }
+}
+
+/**
+ * Isolated leaf composable for the Chat header Buddy so live `micRms` updates during
+ * voice recording ONLY recompose this 38dp avatar, never the Chat screen or LazyColumn.
+ */
+@Composable
+private fun ChatHeaderMicAvatar(
+    mood: BuddyMood,
+    accentColor: Color,
+    visorColor: Color,
+    avatarDataUrl: String?,
+    buddyShape: BuddyShape,
+    animationSeed: String,
+    isDictating: Boolean,
+    fallbackVoiceState: VoiceEngineState,
+    voiceMeterState: StateFlow<VoiceEngineState>?,
+) {
+    val liveAmp = if (isDictating) {
+        if (voiceMeterState != null) {
+            voiceMeterState.collectAsState().value.micRms
+        } else {
+            fallbackVoiceState.micRms
+        }
+    } else {
+        0f
+    }
+    AgentAvatar(
+        mood = mood,
+        size = 38.dp,
+        accentColor = accentColor,
+        visorColor = visorColor,
+        avatarDataUrl = avatarDataUrl,
+        buddyShape = buddyShape,
+        animationSeed = animationSeed,
+        showDisc = false,
+        micAmplitude = liveAmp,
+        interactiveBoop = true,
+        modifier = Modifier.testTag("chat_header_buddy"),
+    )
+}
+
+/**
+ * Strictly isolated recording bar leaf composable: owns the 1s timer, pulsing record dot,
+ * and live waveform StateFlow collection at a fixed 44dp height so recording ticks and
+ * 60Hz mic amplitude updates NEVER recompose or resize Chat's LazyColumn.
+ */
+@Composable
+private fun ChatDictationStatusBar(
+    isLockedDictating: Boolean,
+    isHoldingVoice: Boolean,
+    isTranscribing: Boolean,
+    voiceDragXProvider: () -> Float,
+    cancelProgressProvider: () -> Float,
+    fallbackVoiceState: VoiceEngineState,
+    voiceMeterState: StateFlow<VoiceEngineState>?,
+    onCancel: () -> Unit,
+) {
+    val colors = Tinta.colors
+    val reducedMotion = LocalReducedMotion.current
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isTranscribing) {
+        if (!isTranscribing) {
+            while (true) {
+                delay(1_000L)
+                elapsedSeconds += 1
+            }
+        }
+    }
+    val recDotAlphaState = if (!isTranscribing && !reducedMotion) {
+        val pulseTransition = rememberInfiniteTransition(label = "rec-dot-pulse")
+        pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(650, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "rec-dot-alpha",
+        )
+    } else {
+        null
+    }
+    val liveVoiceState = if (voiceMeterState != null) {
+        voiceMeterState.collectAsState().value
+    } else {
+        fallbackVoiceState
+    }
+    val mins = elapsedSeconds / 60
+    val secs = elapsedSeconds % 60
+    val timerLabel = String.format(Locale.US, "%d:%02d", mins, secs)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(MintTouch.icon)
+            .background(colors.surface)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (isLockedDictating) {
+            val cancelInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .size(MintTouch.icon)
+                    .tactilePress(cancelInteraction, 0.90f)
+                    .clip(CircleShape)
+                    .background(colors.surfaceElevated)
+                    .clickable(interactionSource = cancelInteraction, indication = null, onClick = onCancel)
+                    .testTag("dictation_cancel_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.chat_dictate_cancel),
+                    tint = colors.ink,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
+        if (isTranscribing) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.ink,
+                )
+                Text(
+                    text = stringResource(R.string.chat_voice_transcribing),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .graphicsLayer { alpha = recDotAlphaState?.value ?: 1f }
+                    .clip(CircleShape)
+                    .background(colors.danger),
+            )
+            Text(
+                text = timerLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            if (isHoldingVoice) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clipToBounds(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset { IntOffset((voiceDragXProvider() * 0.45f).roundToInt(), 0) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AudioWaveformBar(
+                            amplitudes = liveVoiceState.amplitudeBars,
+                            barCount = 24,
+                            barColor = colors.ink,
+                            inactiveColor = colors.inkMuted.copy(alpha = 0.28f),
+                            height = 28.dp,
+                            isActive = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dictation_waveform"),
+                        )
+                        Text(
+                            text = stringResource(R.string.chat_dictate_slide_cancel),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (cancelProgressProvider() > 0.5f) colors.danger else colors.inkMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                AudioWaveformBar(
+                    amplitudes = liveVoiceState.amplitudeBars,
+                    barCount = 42,
+                    barColor = colors.ink,
+                    inactiveColor = colors.inkMuted.copy(alpha = 0.28f),
+                    height = 28.dp,
+                    isActive = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dictation_waveform"),
+                )
+            }
         }
     }
 }

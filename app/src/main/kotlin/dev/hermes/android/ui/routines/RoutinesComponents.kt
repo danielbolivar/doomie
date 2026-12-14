@@ -695,7 +695,7 @@ fun RoutinesListContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("routines_list"),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 156.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 172.dp),
             ) {
                 if (routines.isEmpty()) {
                     item(key = "routines-empty") {
