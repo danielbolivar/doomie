@@ -1,0 +1,67 @@
+name: Set up Android & Gradle
+description: Configures JDK 21, caches Android SDK 37.1 & sherpa-onnx AAR, and sets up Gradle with CI tuning
+
+inputs:
+  cache-read-only:
+    description: Whether Gradle cache should be read-only
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "21"
+
+    - name: Cache Android SDK 37.1 & Build Tools 37.0.0
+      id: sdk-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ env.ANDROID_HOME }}/platforms/android-37.1
+          ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+          ${{ env.ANDROID_HOME }}/licenses
+        key: android-sdk-37.1-bt-37.0.0-v1
+
+    - name: Install Android SDK 37.1 & Build Tools 37.0.0
+      if: steps.sdk-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;37.0.0"
+
+    - name: Cache sherpa-onnx AAR
+      id: sherpa-cache
+      uses: actions/cache@v4
+      with:
+        path: app/libs/sherpa-onnx-2.0.4.aar
+        key: sherpa-onnx-aar-v2.0.4
+
+    - name: Download sherpa-onnx AAR
+      if: steps.sherpa-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p app/libs
+        curl -fsSL \
+          -o app/libs/sherpa-onnx-2.0.4.aar \
+          "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        cache-read-only: ${{ inputs.cache-read-only }}
+        cache-cleanup: always
+
+    - name: Tune Gradle for GitHub Actions runner
+      shell: bash
+      run: |
+        mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}"
+        cat <<'EOF' > "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+        org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
+        kotlin.daemon.jvmargs=-Xmx3g -XX:+UseParallelGC
+        org.gradle.vfs.watch=false
+        org.gradle.console=plain
+        EOF

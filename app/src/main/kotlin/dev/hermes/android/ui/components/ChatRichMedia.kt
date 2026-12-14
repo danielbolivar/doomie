@@ -1200,26 +1200,6 @@ private fun SandboxedHtmlWebView(
         label = "widgetWebViewHeight",
     )
 
-    val bridgeObj = remember {
-        object {
-            @JavascriptInterface
-            fun reportHeight(px: Int) {
-                if (px in 60..2400) {
-                    val clamped = (px + 14).coerceIn(120, maxHeightDp)
-                    measuredHeightDp = clamped
-                }
-            }
-
-            @JavascriptInterface
-            fun sendPrompt(prompt: String) {
-                val clean = prompt.trim()
-                if (clean.isNotEmpty()) {
-                    latestOnPrompt?.invoke(clean)
-                }
-            }
-        }
-    }
-
     AndroidView(
         modifier = if (enableZoom) {
             modifier.fillMaxSize()
@@ -1268,7 +1248,21 @@ private fun SandboxedHtmlWebView(
                         return true
                     }
                 }
-                addJavascriptInterface(bridgeObj, "DoomiePreview")
+                val jsBridge = DoomiePreviewJsBridge(
+                    onReportHeight = { px ->
+                        if (px in 60..2400) {
+                            val clamped = (px + 14).coerceIn(120, maxHeightDp)
+                            measuredHeightDp = clamped
+                        }
+                    },
+                    onSendPrompt = { prompt ->
+                        val clean = prompt.trim()
+                        if (clean.isNotEmpty()) {
+                            latestOnPrompt?.invoke(clean)
+                        }
+                    },
+                )
+                addJavascriptInterface(jsBridge, "DoomiePreview")
                 tag = html.hashCode()
                 loadDataWithBaseURL("https://doomie.local/", html, "text/html", "UTF-8", null)
             }
@@ -1348,5 +1342,20 @@ private fun FullscreenPreviewDialog(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
+    }
+}
+
+private class DoomiePreviewJsBridge(
+    private val onReportHeight: (Int) -> Unit,
+    private val onSendPrompt: (String) -> Unit,
+) {
+    @JavascriptInterface
+    fun reportHeight(px: Int) {
+        onReportHeight(px)
+    }
+
+    @JavascriptInterface
+    fun sendPrompt(prompt: String) {
+        onSendPrompt(prompt)
     }
 }

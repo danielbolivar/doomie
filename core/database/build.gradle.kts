@@ -21,6 +21,20 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+
+    lint {
+        checkReleaseBuilds = false
+        ignoreTestSources = true
+    }
+}
+
+androidComponents {
+    beforeVariants { variantBuilder ->
+        variantBuilder.androidTest.enable = false
+        if (variantBuilder.buildType == "release") {
+            variantBuilder.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = false
+        }
+    }
 }
 
 dependencies {

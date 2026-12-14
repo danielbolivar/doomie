@@ -6,17 +6,40 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-// Auto-fetch official sherpa-onnx static Android AAR (for on-device NVIDIA Parakeet TDT v3 STT)
-val sherpaOnnxVersion = "2.0.4"
-val sherpaOnnxAar = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaOnnxVersion.aar").asFile
-if (!sherpaOnnxAar.exists() || sherpaOnnxAar.length() < 10_000_000L) {
-    sherpaOnnxAar.parentFile.mkdirs()
-    val tmpFile = File(sherpaOnnxAar.parentFile, "${sherpaOnnxAar.name}.tmp")
-    val url = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/sherpa-onnx-static-link-onnxruntime-$sherpaOnnxVersion.aar").toURL()
-    url.openStream().use { input ->
-        tmpFile.outputStream().use { output -> input.copyTo(output) }
+abstract class DownloadSherpaOnnxAarTask : DefaultTask() {
+    @get:Input
+    abstract val downloadUrl: Property<String>
+
+    @get:OutputFile
+    abstract val outputFile: RegularFileProperty
+
+    @TaskAction
+    fun download() {
+        val target = outputFile.get().asFile
+        if (target.exists() && target.length() >= 10_000_000L) return
+        target.parentFile.mkdirs()
+        val tmpFile = File(target.parentFile, "${target.name}.tmp")
+        URI(downloadUrl.get()).toURL().openStream().use { input ->
+            tmpFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        if (!tmpFile.renameTo(target)) {
+            tmpFile.copyTo(target, overwrite = true)
+            tmpFile.delete()
+        }
     }
-    tmpFile.renameTo(sherpaOnnxAar)
+}
+
+// Auto-fetch official sherpa-onnx static Android AAR (for on-device NVIDIA Parakeet TDT v3 STT)
+// Executed lazily as a Gradle task (Configuration Cache safe) and skipped when restored from CI cache.
+val sherpaOnnxVersion = "2.0.4"
+val sherpaOnnxAarFile = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaOnnxVersion.aar")
+val downloadSherpaOnnxAar = tasks.register<DownloadSherpaOnnxAarTask>("downloadSherpaOnnxAar") {
+    downloadUrl.set("https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/sherpa-onnx-static-link-onnxruntime-$sherpaOnnxVersion.aar")
+    outputFile.set(sherpaOnnxAarFile)
+    onlyIf {
+        val f = outputFile.get().asFile
+        !f.exists() || f.length() < 10_000_000L
+    }
 }
 
 android {
@@ -27,26 +50,25 @@ android {
         }
     }
 
+    val envVersionCode = providers.environmentVariable("HERMES_VERSION_CODE").orNull?.toIntOrNull()
+    val envVersionName = providers.environmentVariable("HERMES_VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+
     defaultConfig {
         applicationId = "dev.hermes.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = (System.getenv("HERMES_VERSION_CODE")?.toIntOrNull()) ?: 63
-        versionName = (System.getenv("HERMES_VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "0.6.11"
+        versionCode = envVersionCode ?: 63
+        versionName = envVersionName ?: "0.6.11"
 
         vectorDrawables {
             useSupportLibrary = true
         }
-
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
     }
 
-    val keystorePath = System.getenv("HERMES_KEYSTORE_PATH")
-    val keystorePassword = System.getenv("HERMES_KEYSTORE_PASSWORD")
-    val keyAliasName = System.getenv("HERMES_KEY_ALIAS")
-    val keyAliasPassword = System.getenv("HERMES_KEY_PASSWORD")
+    val keystorePath = providers.environmentVariable("HERMES_KEYSTORE_PATH").orNull
+    val keystorePassword = providers.environmentVariable("HERMES_KEYSTORE_PASSWORD").orNull
+    val keyAliasName = providers.environmentVariable("HERMES_KEY_ALIAS").orNull
+    val keyAliasPassword = providers.environmentVariable("HERMES_KEY_PASSWORD").orNull
     val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
         !keystorePassword.isNullOrBlank() &&
         !keyAliasName.isNullOrBlank() &&
@@ -67,10 +89,16 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -97,9 +125,35 @@ android {
         }
     }
 
+    lint {
+        checkDependencies = false
+        checkReleaseBuilds = false
+        ignoreTestSources = true
+        abortOnError = true
+    }
+
+    val isCi = providers.environmentVariable("CI").orNull.equals("true", ignoreCase = true)
+
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                it.maxParallelForks = if (isCi) {
+                    (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(2)
+                } else {
+                    1
+                }
+                it.jvmArgs("-Xmx1536m")
+            }
+        }
+    }
+}
+
+androidComponents {
+    beforeVariants { variantBuilder ->
+        variantBuilder.androidTest.enable = false
+        if (variantBuilder.buildType == "release") {
+            variantBuilder.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = false
         }
     }
 }
@@ -140,7 +194,7 @@ dependencies {
     implementation(libs.zxing.core)
 
     // On-device NVIDIA Parakeet TDT v3 INT8 Speech-to-Text (sherpa-onnx static runtime)
-    implementation(files(sherpaOnnxAar))
+    implementation(files(downloadSherpaOnnxAar.flatMap { it.outputFile }))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -148,7 +202,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.compose.material.icons.core)
 
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)

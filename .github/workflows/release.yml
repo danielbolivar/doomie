@@ -9,27 +9,40 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  verify:
+    name: Run Unit Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Android & Gradle
+        uses: ./.github/actions/setup-android
         with:
-          fetch-depth: 0
+          cache-read-only: true
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: Run unit tests
+        run: >
+          ./gradlew
+          :core:model:test
+          :core:protocol:test
+          :core:database:testDebugUnitTest
+          :core:updater:testDebugUnitTest
+          :app:testDebugUnitTest
+          --stacktrace
+
+  build-release:
+    name: Build Release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Android & Gradle
+        uses: ./.github/actions/setup-android
         with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Install Android SDK 37.1 & Build Tools 37
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;37.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+          # Allow release builds to persist release-variant build cache entries across tags
+          cache-read-only: false
 
       - name: Decode signing keystore (if secrets configured)
         id: signing
@@ -45,7 +58,7 @@ jobs:
             echo "::warning::Signing secrets not configured; building unsigned release APK. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD for smooth in-place self-updates."
           fi
 
-      - name: Run tests & build Release APK
+      - name: Build Release APK
         env:
           HERMES_VERSION_NAME: ${{ github.ref_name }}
           HERMES_VERSION_CODE: ${{ github.run_number }}
@@ -55,7 +68,7 @@ jobs:
           HERMES_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           VERSION_CLEAN="${HERMES_VERSION_NAME#v}"
-          HERMES_VERSION_NAME="$VERSION_CLEAN" ./gradlew test :app:assembleRelease --stacktrace
+          HERMES_VERSION_NAME="$VERSION_CLEAN" ./gradlew :app:assembleRelease --stacktrace
 
       - name: Prepare release artifacts & SHA256SUMS.txt
         env:
@@ -70,6 +83,30 @@ jobs:
           fi
           (cd dist && sha256sum doomie-*.apk > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
+
+      - name: Upload release dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, build-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download release dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
 
       - name: Generate release notes
         env:

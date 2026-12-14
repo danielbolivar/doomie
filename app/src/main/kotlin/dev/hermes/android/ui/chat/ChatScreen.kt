@@ -213,6 +213,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalTextToolbar
@@ -401,6 +402,7 @@ fun ChatScreen(
     onOpenKanbanTask: ((projectId: String, taskId: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val view = LocalView.current
     val colors = Tinta.colors
     val scope = rememberCoroutineScope()
@@ -3092,13 +3094,13 @@ fun ChatScreen(
                                                 )
                                                 if (!jumped) {
                                                     quoteReturnAnchorMessageId = null
-                                                    quoteFeedbackMessage = context.getString(R.string.chat_quoted_not_loaded)
+                                                    quoteFeedbackMessage = resources.getString(R.string.chat_quoted_not_loaded)
                                                     quoteFeedbackTick++
                                                 }
                                             }
                                         } else {
                                             MintHaptics.tap(view)
-                                            quoteFeedbackMessage = context.getString(R.string.chat_quoted_not_loaded)
+                                            quoteFeedbackMessage = resources.getString(R.string.chat_quoted_not_loaded)
                                             quoteFeedbackTick++
                                         }
                                     },
@@ -6850,7 +6852,7 @@ private fun C1QuietActivityRow(
     onImageClick: (String) -> Unit = {},
 ) {
     val colors = Tinta.colors
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val view = LocalView.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -6873,35 +6875,35 @@ private fun C1QuietActivityRow(
         isActive,
         activeToolLabel,
         usingToolText,
-        context,
+        resources,
     ) {
         when {
-            runningStep != null -> usingToolText ?: context.getString(R.string.chat_status_using_tool, runningStep.name)
+            runningStep != null -> usingToolText ?: resources.getString(R.string.chat_status_using_tool, runningStep.name)
             isActive && usingToolText != null -> usingToolText
             isActive -> thinkingTextLabel
             toolSteps.isNotEmpty() -> {
                 val displayNames = coalescedEntries.map { entry ->
                     when (entry) {
                         is DisplayToolEntry.CoalescedReadFile ->
-                            context.getString(R.string.chat_read_file_grouped, entry.steps.size)
+                            resources.getString(R.string.chat_read_file_grouped, entry.steps.size)
                         is DisplayToolEntry.Single -> entry.step.name
                     }
                 }.distinct()
                 val shown = if (displayNames.size <= 2) {
                     displayNames.joinToString(", ")
                 } else {
-                    context.getString(
+                    resources.getString(
                         R.string.chat_tools_more_suffix,
                         displayNames.take(2).joinToString(", "),
                         displayNames.size - 2,
                     )
                 }
                 val dur = if (totalDuration > 0.05) {
-                    context.getString(R.string.chat_duration_suffix, totalDuration)
+                    resources.getString(R.string.chat_duration_suffix, totalDuration)
                 } else {
                     ""
                 }
-                context.getString(R.string.chat_status_used_tools, "$shown$dur")
+                resources.getString(R.string.chat_status_used_tools, "$shown$dur")
             }
             !thinkingText.isNullOrBlank() -> thoughtLabel
             else -> activityLabel
@@ -9229,7 +9231,7 @@ private fun GroupLiveChorusIndicator(
     fallbackToolLabel: String?,
 ) {
     val colors = Tinta.colors
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val reducedMotion = LocalReducedMotion.current
     val wavePhase = if (reducedMotion) {
         0f
@@ -9246,32 +9248,32 @@ private fun GroupLiveChorusIndicator(
         ).value
     }
 
-    val (namesPrefix, actionSuffix) = remember(activeMembers, fallbackToolLabel, context) {
+    val (namesPrefix, actionSuffix) = remember(activeMembers, fallbackToolLabel, resources) {
         when (activeMembers.size) {
             0 -> "" to (
-                fallbackToolLabel?.let { context.getString(R.string.chat_status_using_tool, it) }
-                    ?: context.getString(R.string.chat_status_thinking).trimEnd('…', '.')
+                fallbackToolLabel?.let { resources.getString(R.string.chat_status_using_tool, it) }
+                    ?: resources.getString(R.string.chat_status_thinking).trimEnd('…', '.')
                 )
             1 -> {
                 val m = activeMembers[0]
                 val action = when (m.mood) {
                     BuddyMood.USING_TOOL -> fallbackToolLabel?.let {
-                        context.getString(R.string.chat_member_using_tool_suffix, it)
-                    } ?: context.getString(R.string.chat_member_working_suffix)
-                    BuddyMood.SPEAKING -> context.getString(R.string.chat_member_writing_suffix)
-                    else -> context.getString(R.string.chat_member_thinking_suffix)
+                        resources.getString(R.string.chat_member_using_tool_suffix, it)
+                    } ?: resources.getString(R.string.chat_member_working_suffix)
+                    BuddyMood.SPEAKING -> resources.getString(R.string.chat_member_writing_suffix)
+                    else -> resources.getString(R.string.chat_member_thinking_suffix)
                 }
                 m.displayName to action
             }
             2 -> {
-                val pairNames = context.getString(
+                val pairNames = resources.getString(
                     R.string.chat_members_pair_names,
                     activeMembers[0].displayName,
                     activeMembers[1].displayName,
                 )
-                pairNames to context.getString(R.string.chat_members_writing_suffix)
+                pairNames to resources.getString(R.string.chat_members_writing_suffix)
             }
-            else -> "" to context.getString(R.string.chat_members_writing_count, activeMembers.size)
+            else -> "" to resources.getString(R.string.chat_members_writing_count, activeMembers.size)
         }
     }
 

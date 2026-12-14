@@ -2012,7 +2012,8 @@ fun RoutineRunDetailScreen(
             }
 
             Text(
-                text = stringResource(R.string.routine_run_output_label).uppercase(Locale.getDefault()),
+                text = stringResource(R.string.routine_run_output_label)
+                    .uppercase(androidx.compose.ui.platform.LocalLocale.current.platformLocale),
                 style = MaterialTheme.typography.labelSmall.copy(
                     letterSpacing = 0.8.sp,
                     fontWeight = FontWeight.SemiBold,

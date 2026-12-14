@@ -97,6 +97,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -298,6 +299,7 @@ fun HermesApp(
 ) {
     val state by repository.state.collectAsState()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val view = LocalView.current
     val coroutineScope = rememberCoroutineScope()
     var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
@@ -637,7 +639,7 @@ fun HermesApp(
                     } else {
                         Toast.makeText(
                             context,
-                            context.getString(R.string.deep_link_invalid),
+                            resources.getString(R.string.deep_link_invalid),
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
@@ -917,7 +919,7 @@ fun HermesApp(
                                     title = project.label,
                                     agentProfileId = resolvedAgentId,
                                     preview = "",
-                                    lastActiveLabel = context.getString(R.string.chat_time_now),
+                                    lastActiveLabel = resources.getString(R.string.chat_time_now),
                                 )
                                 repository.openProjectSession(project.id, newSummary)
                                 val key = HermesRepository.projectSessionKey(project.id, newSummary.id)
@@ -932,7 +934,7 @@ fun HermesApp(
                                     title = project.label,
                                     agentProfileId = resolvedAgentId,
                                     preview = "",
-                                    lastActiveLabel = context.getString(R.string.chat_time_now),
+                                    lastActiveLabel = resources.getString(R.string.chat_time_now),
                                 )
                                 repository.openProjectSession(project.id, newSummary)
                                 val key = HermesRepository.projectSessionKey(project.id, newSummary.id)

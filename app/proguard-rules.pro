@@ -20,7 +20,6 @@
 # ==========================================
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class *
--keep class dev.hermes.android.core.database.** { *; }
 
 # ==========================================
 # Ktor, OkHttp & Coroutines
@@ -32,34 +31,30 @@
 -keep class io.ktor.client.engine.okhttp.** { *; }
 
 # ==========================================
-# CameraX & ZXing (FOSS QR Scanner)
+# CameraX & ZXing (consumer rules bundled in CameraX; ZXing direct calls only)
 # ==========================================
--keep class androidx.camera.** { *; }
--keep class com.google.zxing.** { *; }
 -dontwarn com.google.zxing.**
 
 # ==========================================
-# Google Tink & Android Keystore
+# Google Tink & Android Keystore (protobuf consumer rules bundled in Tink)
 # ==========================================
--keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.**
 -dontwarn java.lang.ClassValue
 
 # ==========================================
 # Jetpack Glance, WorkManager, UnifiedPush & Coil
 # ==========================================
--keep class androidx.glance.** { *; }
 -keep class * extends androidx.glance.appwidget.GlanceAppWidget
 -keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver
 -keep class * extends androidx.work.CoroutineWorker { *; }
 -keep class * extends androidx.work.Worker { *; }
--keep class org.unifiedpush.android.** { *; }
 -dontwarn org.unifiedpush.android.**
--keep class coil3.** { *; }
+-keep class * implements coil3.util.DecoderServiceLoaderTarget { *; }
+-keep class * implements coil3.util.FetcherServiceLoaderTarget { *; }
 -dontwarn coil3.**
 
 # ==========================================
-# Sherpa-ONNX (On-device Parakeet TDT STT)
+# Sherpa-ONNX (On-device Parakeet TDT STT — JNI native bridge)
 # ==========================================
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**

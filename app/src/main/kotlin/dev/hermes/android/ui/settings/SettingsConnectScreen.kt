@@ -130,6 +130,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -244,6 +245,7 @@ fun SettingsConnectScreen(
     onDownloadParakeet: (allowMetered: Boolean) -> Unit = { _ -> onDownloadParakeetModel() },
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val view = LocalView.current
     val colors = Tinta.colors
     var activeSection by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
@@ -282,7 +284,7 @@ fun SettingsConnectScreen(
                 onGranted()
             } else {
                 pendingPermissionAction = onGranted
-                pendingPermissionLabel = context.getString(R.string.settings_permission_notifications)
+                pendingPermissionLabel = resources.getString(R.string.settings_permission_notifications)
                 runtimePermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         } else {
@@ -305,7 +307,7 @@ fun SettingsConnectScreen(
                     onSetCapabilityEnabled(kind, true)
                 } else {
                     pendingPermissionAction = { onSetCapabilityEnabled(kind, true) }
-                    pendingPermissionLabel = context.getString(R.string.settings_cap_calendar)
+                    pendingPermissionLabel = resources.getString(R.string.settings_cap_calendar)
                     runtimePermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
                 }
             }
