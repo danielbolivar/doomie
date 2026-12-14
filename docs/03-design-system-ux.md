@@ -171,6 +171,7 @@ flowchart TD
   - **Active-tab tap:** scrolls smoothly to top; if already at top, jumps to the next unread conversation.
   - **`+` button:** rotates smoothly `0° → 45°` and reveals **Speed-Dial Pills** (`New agent`, `New group`, `New project`, `New routine`) aligned directly above the `+` button, each opening a **full-screen** create view.
 - **Pull-to-Search (iOS Spotlight gesture):** Pulling down from the top of the list crosses a tactile threshold (`MintHaptics.thresholdPop`) and opens `FocusedSearchOverlay` with keyboard ready — keeping Home mounted beneath so tab scroll positions are never lost.
+- **Chronological recency ordering (`All` & tabs):** Pinned items stay on top (ordered by most recent), and all other conversations across agents, groups, and projects sort strictly by **most recent activity first** (`lastActivityEpochMillis`) — never bucketed by entity type.
 
 ### 5.2. Unified Full-Bleed Horizontal Band Spotlight + Finger-Anchored Popover (Home, Routines & Chat)
 - Long-pressing a conversation row in Home, a routine row in Routines, **or** a message in Chat triggers the exact same calm visual choreography:
@@ -182,7 +183,7 @@ flowchart TD
 - **Where NOT to use full-bleed bands:** Morph Dock, user bubbles, Settings tonal blocks, and Kanban cards remain rounded tonal surfaces to preserve clear hierarchy.
 
 ### 5.3. Chat & Reading Experience (`ChatScreen` & `RichMarkdown`)
-- **Top bar:** Back, Hero Buddy (`sharedBuddyElement`) with subtle **Electric Sky Blue pulse during `USING_TOOL`**, title + live status (`Thinking…`, `Using <tool>…`, `Needs your OK`), History, New chat. In **Group chats**, tapping the duo-buddy/title opens **full-screen Manage Group** (freeing top-bar space).
+- **Top bar:** Back, Hero Buddy (`sharedBuddyElement`) with subtle **Electric Sky Blue pulse during `USING_TOOL`**, title + live status (`Thinking…`, `Using <tool>…`, `Needs your OK`), History, New chat. In **Group chats**, tapping the duo-buddy/title opens **full-screen Manage Group** (freeing top-bar space), with no redundant horizontal member-chip strip below the header (`@` handles mentions cleanly).
 - **Messages & Markdown:**
   - Agent replies write directly on `bg`; user messages sit in tucked `userBubble`.
   - Inline links use **Electric Sky Blue** (`colors.accent`) + underline.

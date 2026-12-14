@@ -637,6 +637,7 @@ data class GroupSummaryDto(
             lastPreview = lastMessage?.takeIf { it.isNotBlank() }
                 ?: "${members.size} agents in room",
             lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(updatedAt),
+            lastActiveIso = updatedAt,
             latestSeq = latestSeq ?: 0L,
             authorityEpoch = authorityEpoch,
             driverStatus = driverStatus.orEmpty(),
@@ -908,6 +909,7 @@ data class ProjectTreeNodeDto(
         val accents = listOf(0xFF60A5FA, 0xFFA78BFA, 0xFFF0B45A)
         val firstSession = previewSessions.firstOrNull()
         val resolvedLabel = label.ifBlank { name }.ifBlank { id }
+        val resolvedLastActive = lastActive?.takeIf { it.isNotBlank() } ?: firstSession?.lastActive
         return HermesProject(
             id = id,
             label = resolvedLabel,
@@ -918,7 +920,8 @@ data class ProjectTreeNodeDto(
             lastPreview = firstSession?.preview
                 ?: firstSession?.title
                 ?: "$sessionCount sessions",
-            lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(lastActive),
+            lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(resolvedLastActive),
+            lastActiveIso = resolvedLastActive,
             accentHex = accents[index % accents.size],
             path = path,
             isAuto = isAuto,

@@ -49,6 +49,7 @@ data class WidgetInboxItem(
     val shape: BuddyShape,
     val unreadCount: Int,
     val hasPendingApproval: Boolean,
+    val lastActivityEpochMillis: Long = 0L,
     val openIntent: Intent,
 )
 
@@ -94,11 +95,15 @@ class DoomieInboxWidget : GlanceAppWidget() {
                         maxChars = 72,
                     )
                 }
-                val ts = TimestampFormat.formatSmartTimestamp(
-                    sess?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
-                        ?: ag.lastActiveIso?.takeIf { it.isNotBlank() }
-                        ?: ag.lastUpdatedLabel,
-                )
+                val tsRaw = sess?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
+                    ?: ag.lastActiveIso?.takeIf { it.isNotBlank() }
+                    ?: ag.lastUpdatedLabel
+                val ts = TimestampFormat.formatSmartTimestamp(tsRaw)
+                val activityMillis = listOfNotNull(
+                    TimestampFormat.parseEpochMillis(ag.lastActiveIso),
+                    TimestampFormat.parseEpochMillis(sess?.messages?.lastOrNull()?.timestampLabel),
+                    TimestampFormat.parseEpochMillis(ag.lastUpdatedLabel),
+                ).maxOrNull() ?: 0L
                 WidgetInboxItem(
                     key = key,
                     title = ag.displayName.ifBlank { ag.id },
@@ -109,6 +114,7 @@ class DoomieInboxWidget : GlanceAppWidget() {
                     shape = ag.buddyShape,
                     unreadCount = ag.unreadCount,
                     hasPendingApproval = pending,
+                    lastActivityEpochMillis = activityMillis,
                     openIntent = DoomieDeepLinks.openChatIntent(
                         context = context,
                         agentId = ag.id,
@@ -129,10 +135,15 @@ class DoomieInboxWidget : GlanceAppWidget() {
                     fallbackPreview = g.lastPreview,
                     maxChars = 72,
                 )
-                val ts = TimestampFormat.formatSmartTimestamp(
-                    sess?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
-                        ?: g.lastUpdatedLabel,
-                )
+                val tsRaw = sess?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
+                    ?: g.lastActiveIso?.takeIf { it.isNotBlank() }
+                    ?: g.lastUpdatedLabel
+                val ts = TimestampFormat.formatSmartTimestamp(tsRaw)
+                val activityMillis = listOfNotNull(
+                    TimestampFormat.parseEpochMillis(g.lastActiveIso),
+                    TimestampFormat.parseEpochMillis(sess?.messages?.lastOrNull()?.timestampLabel),
+                    TimestampFormat.parseEpochMillis(g.lastUpdatedLabel),
+                ).maxOrNull() ?: 0L
                 WidgetInboxItem(
                     key = key,
                     title = g.name,
@@ -143,6 +154,7 @@ class DoomieInboxWidget : GlanceAppWidget() {
                     shape = leadAgent?.buddyShape ?: BuddyShape.CLASSIC,
                     unreadCount = g.unreadCount,
                     hasPendingApproval = pending,
+                    lastActivityEpochMillis = activityMillis,
                     openIntent = DoomieDeepLinks.openChatIntent(
                         context = context,
                         sessionKey = key,
@@ -154,7 +166,8 @@ class DoomieInboxWidget : GlanceAppWidget() {
                 .sortedWith(
                     compareByDescending<WidgetInboxItem> { it.hasPendingApproval }
                         .thenByDescending { it.unreadCount }
-                        .thenByDescending { it.key in ws.pinnedKeys },
+                        .thenByDescending { it.key in ws.pinnedKeys }
+                        .thenByDescending { it.lastActivityEpochMillis },
                 )
                 .take(3)
 

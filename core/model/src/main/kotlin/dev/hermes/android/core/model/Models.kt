@@ -282,6 +282,7 @@ data class GroupRoom(
     val memberNames: List<String> = emptyList(),
     val lastPreview: String = "",
     val lastUpdatedLabel: String = "",
+    val lastActiveIso: String? = null,
     val unreadCount: Int = 0,
     val isActive: Boolean = false,
     val latestSeq: Long = 0L,
@@ -321,6 +322,7 @@ data class HermesProject(
     val lastSessionId: String? = null,
     val lastPreview: String = "",
     val lastUpdatedLabel: String = "",
+    val lastActiveIso: String? = null,
     val accentHex: Long = 0xFF60A5FA,
     val unreadCount: Int = 0,
     val path: String = "",
@@ -732,11 +734,12 @@ data class HomeListItem(
     val draftPreview: String? = null,
     val visorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
     val secondaryVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
+    val lastActivityEpochMillis: Long = 0L,
 )
 
 /**
- * Sorts Home items with pinned rows grouped cleanly at the top while preserving original order
- * within each group.
+ * Sorts Home items with pinned rows at the top and all rows ordered strictly by most recent
+ * activity first (regardless of whether an item is an agent, group, or project).
  */
 fun sortHomeItems(
     items: List<HomeListItem>,
@@ -761,6 +764,9 @@ fun sortHomeItems(
                 item.preview.lowercase().contains(trimmed) ||
                 (item.badgeText?.lowercase()?.contains(trimmed) == true)
         }
-        .sortedByDescending { it.isPinned }
+        .sortedWith(
+            compareByDescending<HomeListItem> { it.isPinned }
+                .thenByDescending { it.lastActivityEpochMillis },
+        )
         .toList()
 }

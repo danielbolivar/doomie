@@ -1589,32 +1589,6 @@ fun ChatScreen(
 
                 HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
 
-                if (session.kind == HomeItemKind.GROUP && session.groupMembers.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .testTag("group_roster"),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        session.groupMembers.forEach { member ->
-                            val memberAgent = allAgents.firstOrNull { it.id == member.agentId }
-                            GroupRosterChip(
-                                member = member,
-                                avatarDataUrl = memberAgent?.avatarDataUrl,
-                                buddyShape = memberAgent?.buddyShape ?: member.buddyShape,
-                                onClick = {
-                                    MintHaptics.tap(view)
-                                    insertMention(member)
-                                },
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = colors.hairline, thickness = 0.75.dp)
-                }
-
                 // Only show GroupTurnStatusBar when paused or stalled/retryable (never redundant Thinking/Stop)
                 if (session.kind == HomeItemKind.GROUP) {
                     val isGroupPaused = !session.pausedDiscussionEventId.isNullOrBlank()
@@ -4436,55 +4410,6 @@ private fun C1ThinkingInline(
                     val w = layout.size.width.toFloat()
                     if (w > 0f) labelWidthPx = w
                 },
-            )
-        }
-    }
-}
-
-@Composable
-private fun GroupRosterChip(
-    member: GroupMemberStatus,
-    avatarDataUrl: String? = null,
-    buddyShape: BuddyShape = member.buddyShape,
-    onClick: () -> Unit,
-) {
-    val colors = Tinta.colors
-    val dotColor = when (member.mood) {
-        BuddyMood.WAITING_APPROVAL -> colors.amber
-        BuddyMood.THINKING, BuddyMood.USING_TOOL, BuddyMood.SPEAKING, BuddyMood.LISTENING -> colors.ink
-        else -> colors.inkMuted
-    }
-    Surface(
-        shape = CircleShape,
-        color = colors.surface,
-        modifier = Modifier
-            .defaultMinSize(minHeight = MintTouch.chip)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            AgentAvatar(
-                mood = member.mood,
-                size = 22.dp,
-                accentColor = Color(member.accentHex),
-                avatarDataUrl = avatarDataUrl,
-                buddyShape = buddyShape,
-                animationSeed = member.agentId,
-            )
-            Text(
-                text = member.displayName,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.ink,
-            )
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
             )
         }
     }

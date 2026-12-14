@@ -104,6 +104,64 @@ class ModelsTest {
     }
 
     @Test
+    fun `sortHomeItems orders All feed strictly by most recent activity across agents groups and projects`() {
+        val items = listOf(
+            HomeListItem(
+                key = "agent:older",
+                kind = HomeItemKind.AGENT,
+                targetId = "older",
+                title = "Older Agent",
+                preview = "Yesterday",
+                timestampLabel = "Yesterday",
+                lastActivityEpochMillis = 1_700_000_000_000L,
+            ),
+            HomeListItem(
+                key = "agent:recent",
+                kind = HomeItemKind.AGENT,
+                targetId = "recent",
+                title = "Chief of Staff",
+                preview = "22:10",
+                timestampLabel = "22:10",
+                lastActivityEpochMillis = 1_700_005_000_000L,
+            ),
+            HomeListItem(
+                key = "group:winpos",
+                kind = HomeItemKind.GROUP,
+                targetId = "winpos",
+                title = "Winpos",
+                preview = "22:18",
+                timestampLabel = "22:18",
+                lastActivityEpochMillis = 1_700_009_000_000L,
+            ),
+            HomeListItem(
+                key = "project:doomie",
+                kind = HomeItemKind.PROJECT,
+                targetId = "doomie",
+                title = "doomie",
+                preview = "22:15",
+                timestampLabel = "22:15",
+                lastActivityEpochMillis = 1_700_007_000_000L,
+            ),
+            HomeListItem(
+                key = "agent:pinned",
+                kind = HomeItemKind.AGENT,
+                targetId = "pinned",
+                title = "Pinned",
+                preview = "Older pinned",
+                timestampLabel = "Dec 4",
+                isPinned = true,
+                lastActivityEpochMillis = 1_699_000_000_000L,
+            ),
+        )
+
+        val sorted = sortHomeItems(items, HomeFilter.ALL, "")
+        assertEquals(
+            listOf("agent:pinned", "group:winpos", "project:doomie", "agent:recent", "agent:older"),
+            sorted.map { it.key },
+        )
+    }
+
+    @Test
     fun `new clarify sensitive prompt group project attachment auth and capability models serialize cleanly`() {
         val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 

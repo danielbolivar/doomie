@@ -233,6 +233,11 @@ data class AppUiState(
             } else {
                 dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(rawPreview)
             }
+            val agentActivityMillis = listOfNotNull(
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(a.lastActiveIso),
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp),
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(a.lastUpdatedLabel),
+            ).maxOrNull() ?: 0L
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.AGENT,
@@ -249,6 +254,7 @@ data class AppUiState(
                 buddyShape = a.buddyShape,
                 isMuted = isMuted,
                 draftPreview = draft,
+                lastActivityEpochMillis = agentActivityMillis,
             )
         }
         val groupItems = groups.map { g ->
@@ -291,6 +297,11 @@ data class AppUiState(
             } else {
                 dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(rawGroupPreview)
             }
+            val groupActivityMillis = listOfNotNull(
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(g.lastActiveIso),
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(liveTimestamp),
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(g.lastUpdatedLabel),
+            ).maxOrNull() ?: 0L
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.GROUP,
@@ -298,7 +309,7 @@ data class AppUiState(
                 title = g.name,
                 preview = cleanGroupPreview,
                 timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(
-                    liveTimestamp ?: g.lastUpdatedLabel,
+                    liveTimestamp ?: g.lastActiveIso ?: g.lastUpdatedLabel,
                 ),
                 badgeText = "${g.memberIds.size} agents",
                 unreadCount = g.unreadCount,
@@ -312,6 +323,7 @@ data class AppUiState(
                 buddyShape = firstShape,
                 secondaryBuddyShape = secondShape,
                 draftPreview = groupDraft,
+                lastActivityEpochMillis = groupActivityMillis,
             )
         }
         val projectItems = projects.map { p ->
@@ -339,19 +351,36 @@ data class AppUiState(
                     append(" · $cleanProjLast")
                 }
             }
+            val projectSessionMillis = sessions.values
+                .asSequence()
+                .filter { it.projectId == p.id }
+                .mapNotNull { sess ->
+                    dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(
+                        sess.messages.lastOrNull()?.timestampLabel,
+                    )
+                }
+                .maxOrNull()
+            val projectActivityMillis = listOfNotNull(
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(p.lastActiveIso),
+                projectSessionMillis,
+                dev.hermes.android.core.model.TimestampFormat.parseEpochMillis(p.lastUpdatedLabel),
+            ).maxOrNull() ?: 0L
             HomeListItem(
                 key = key,
                 kind = HomeItemKind.PROJECT,
                 targetId = p.id,
                 title = p.label,
                 preview = preview,
-                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(p.lastUpdatedLabel),
+                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatSmartTimestamp(
+                    p.lastActiveIso ?: p.lastUpdatedLabel,
+                ),
                 badgeText = p.branch,
                 unreadCount = p.unreadCount,
                 isPinned = key in pinned,
                 accentHex = p.accentHex,
                 visorHex = projAgent?.visorHex ?: dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX,
                 buddyShape = projAgent?.buddyShape ?: BuddyShape.defaultFor(p.agentProfileId),
+                lastActivityEpochMillis = projectActivityMillis,
             )
         }
         return agentItems + groupItems + projectItems
@@ -2347,6 +2376,9 @@ class HermesRepository(
             isStreaming = !isCurrentlyOffline,
             activeMood = if (isCurrentlyOffline) session.activeMood else BuddyMood.THINKING,
         )
+        val sentNowMs = nowMillis()
+        val sentNowIso = java.time.Instant.ofEpochMilli(sentNowMs).toString()
+        val sentNowClock = dev.hermes.android.core.model.TimestampFormat.formatClockTime(sentNowMs)
         chatScrollPositionsMap.remove(sessionKey)
         _state.update { st ->
             val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
@@ -2354,8 +2386,45 @@ class HermesRepository(
             } else {
                 st.settings
             }
+            val nextAgents = if (session.kind == HomeItemKind.AGENT) {
+                st.agents.map { ag ->
+                    if (ag.id == session.targetId) {
+                        ag.copy(lastActiveIso = sentNowIso, lastUpdatedLabel = sentNowClock)
+                    } else {
+                        ag
+                    }
+                }
+            } else {
+                st.agents
+            }
+            val nextGroups = if (session.kind == HomeItemKind.GROUP) {
+                val gid = session.groupId ?: session.targetId
+                st.groups.map { g ->
+                    if (g.id == gid) {
+                        g.copy(lastActiveIso = sentNowIso, lastUpdatedLabel = sentNowClock)
+                    } else {
+                        g
+                    }
+                }
+            } else {
+                st.groups
+            }
+            val nextProjects = if (!session.projectId.isNullOrBlank()) {
+                st.projects.map { p ->
+                    if (p.id == session.projectId) {
+                        p.copy(lastActiveIso = sentNowIso, lastUpdatedLabel = sentNowClock)
+                    } else {
+                        p
+                    }
+                }
+            } else {
+                st.projects
+            }
             st.copy(
                 settings = nextSettings,
+                agents = nextAgents,
+                groups = nextGroups,
+                projects = nextProjects,
                 sessions = st.sessions + (sessionKey to updated),
             )
         }
@@ -3720,6 +3789,10 @@ class HermesRepository(
                                 if (m.author == MessageAuthor.AGENT) "${m.senderName}: ${m.text.take(80)}"
                                 else m.text.take(80)
                             } ?: g.lastPreview,
+                            lastUpdatedLabel = latestPreviewMsg?.timestampLabel?.takeIf { it.isNotBlank() }
+                                ?: g.lastUpdatedLabel,
+                            lastActiveIso = logEvents.lastOrNull { it.createdAt.isNotBlank() }?.createdAt
+                                ?: g.lastActiveIso,
                             pausedDiscussionEventId = resolvedPausedDiscussionId,
                             pendingGroupRetries = pendingRetries,
                             groupLastError = groupLastError,
@@ -6469,6 +6542,7 @@ class HermesRepository(
                                             else -> ag.lastPreview
                                         },
                                         lastUpdatedLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+                                        lastActiveIso = java.time.Instant.ofEpochMilli(nowMillis()).toString(),
                                         unreadCount = if (!isViewingChat && !suppressNoiseAlert && finalPreviewText.isNotBlank()) ag.unreadCount + 1 else ag.unreadCount,
                                     )
                                 } else {

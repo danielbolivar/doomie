@@ -96,6 +96,85 @@ object TimestampFormat {
         return clean.take(16)
     }
 
+    /**
+     * Parses raw ISO / epoch timestamps or formatted smart labels (`HH:mm`, `Today`, `Yesterday`,
+     * `Mon`, `Dec 4`, `Dec 4, 18:52`) into epoch milliseconds for unified chronological sorting.
+     */
+    fun parseEpochMillis(
+        raw: String?,
+        nowMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Long? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        if (clean.lowercase(Locale.US) in PLACEHOLDER_LABELS) return null
+
+        parseZonedDateTime(clean, zoneId)?.let { zoned ->
+            val millis = zoned.toInstant().toEpochMilli()
+            return if (millis >= MIN_VALID_EPOCH_MILLIS) millis else null
+        }
+        parseDateOnly(clean)?.let { date ->
+            return if (date.year >= 2000) date.atStartOfDay(zoneId).toInstant().toEpochMilli() else null
+        }
+
+        val nowZoned = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val today = nowZoned.toLocalDate()
+
+        // Already-formatted HH:mm (today, or yesterday if >5m ahead of now)
+        if (clean.length == 5 && clean[2] == ':') {
+            val hh = clean.substring(0, 2).toIntOrNull()
+            val mm = clean.substring(3, 5).toIntOrNull()
+            if (hh != null && mm != null && hh in 0..23 && mm in 0..59) {
+                var candidate = today.atTime(hh, mm).atZone(zoneId)
+                if (candidate.toInstant().toEpochMilli() > nowMillis + 5 * 60_000L) {
+                    candidate = candidate.minusDays(1)
+                }
+                return candidate.toInstant().toEpochMilli()
+            }
+        }
+
+        if (clean.equals("Today", ignoreCase = true)) {
+            return today.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        }
+        if (clean.equals("Yesterday", ignoreCase = true)) {
+            return today.minusDays(1).atTime(23, 59).atZone(zoneId).toInstant().toEpochMilli()
+        }
+
+        // Short weekday ("Mon" .. "Sun") -> most recent matching day within last 2..7 days
+        for (daysAgo in 1L..7L) {
+            val d = today.minusDays(daysAgo)
+            if (WEEKDAY_FMT.format(d).equals(clean, ignoreCase = true)) {
+                return d.atTime(23, 59).atZone(zoneId).toInstant().toEpochMilli()
+            }
+        }
+
+        // "MMM d, HH:mm" or "MMM d"
+        val monthMap = mapOf(
+            "jan" to 1, "feb" to 2, "mar" to 3, "apr" to 4, "may" to 5, "jun" to 6,
+            "jul" to 7, "aug" to 8, "sep" to 9, "oct" to 10, "nov" to 11, "dec" to 12,
+        )
+        val parts = clean.split(",", limit = 2)
+        val dateTokens = parts[0].trim().split(" ").filter { it.isNotBlank() }
+        if (dateTokens.size == 2) {
+            val month = monthMap[dateTokens[0].lowercase(Locale.US)]
+            val day = dateTokens[1].toIntOrNull()
+            if (month != null && day != null && day in 1..31) {
+                val timePart = parts.getOrNull(1)?.trim().orEmpty()
+                val hh = timePart.takeIf { it.length == 5 && it[2] == ':' }?.substring(0, 2)?.toIntOrNull() ?: 12
+                val mm = timePart.takeIf { it.length == 5 && it[2] == ':' }?.substring(3, 5)?.toIntOrNull() ?: 0
+                val candidate = runCatching {
+                    var dt = LocalDate.of(today.year, month, day).atTime(hh.coerceIn(0, 23), mm.coerceIn(0, 59)).atZone(zoneId)
+                    if (dt.toInstant().toEpochMilli() > nowMillis + 24 * 60 * 60_000L) {
+                        dt = LocalDate.of(today.year - 1, month, day).atTime(hh.coerceIn(0, 23), mm.coerceIn(0, 59)).atZone(zoneId)
+                    }
+                    dt.toInstant().toEpochMilli()
+                }.getOrNull()
+                if (candidate != null) return candidate
+            }
+        }
+        return null
+    }
+
     private fun formatZonedRelative(zoned: ZonedDateTime, today: LocalDate): String {
         val date = zoned.toLocalDate()
         val daysAgo = ChronoUnit.DAYS.between(date, today)

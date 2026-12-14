@@ -128,7 +128,7 @@ class ApprovalCardAndGroupChatTest {
     }
 
     @Test
-    fun `group chat roster inserts mention, groups consecutive turns, and mention picker submits mentions`() {
+    fun `group chat hides redundant top roster strip, groups consecutive turns, and mention picker submits mentions`() {
         val baseGroup = TestFixtures.groupRoomSession()
         val groupedSession = baseGroup.copy(
             messages = listOf(
@@ -191,18 +191,11 @@ class ApprovalCardAndGroupChatTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("group_roster").assertExists()
-        composeRule.onNode(hasText("Doomie") and hasAnyAncestor(hasTestTag("group_roster"))).assertExists()
-        composeRule.onNode(hasText("Spark") and hasAnyAncestor(hasTestTag("group_roster"))).assertExists()
-        composeRule.onNode(hasText("Coder") and hasAnyAncestor(hasTestTag("group_roster"))).assertExists()
+        // Top horizontal group_roster chip strip is intentionally removed (use @mention picker instead)
+        composeRule.onNodeWithTag("group_roster").assertDoesNotExist()
 
         // 3 agent messages from 2 speaker turns (Doomie x2, Spark x1) -> 2 turn headers
         composeRule.onAllNodesWithTag("group_turn_header").assertCountEquals(2)
-
-        // Tap Spark in roster -> inserts "@Spark " into composer
-        composeRule.onNode(hasText("Spark") and hasAnyAncestor(hasTestTag("group_roster"))).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNode(hasTestTag("chat_composer_input") and hasText("@Spark ", substring = true)).assertExists()
 
         // Typing "@" opens mention_picker; selecting "@coder" adds mention and submits mentions list
         composeRule.onNodeWithTag("chat_composer_input").performTextReplacement("@")
@@ -239,8 +232,10 @@ class ApprovalCardAndGroupChatTest {
         }
         composeRule.waitForIdle()
 
-        // Tap Spark in roster -> inserts "@Spark "
-        composeRule.onNode(hasText("Spark") and hasAnyAncestor(hasTestTag("group_roster"))).performClick()
+        // Select @Spark via mention picker, then delete it and manually type "@coder please check"
+        composeRule.onNodeWithTag("chat_composer_input").performTextReplacement("@")
+        composeRule.waitForIdle()
+        composeRule.onNode(hasText("@spark") and hasAnyAncestor(hasTestTag("mention_picker"))).performClick()
         composeRule.waitForIdle()
 
         // User deletes "@Spark " and manually types "@coder please check"
