@@ -8,7 +8,7 @@
         android:shortcutLongLabel="@string/shortcut_new_chat_long">
         <intent
             android:action="dev.hermes.android.action.NEW_CHAT"
-            android:targetPackage="dev.hermes.android.debug"
+            android:targetPackage="dev.doomie.app.debug"
             android:targetClass="dev.hermes.android.MainActivity" />
     </shortcut>
 

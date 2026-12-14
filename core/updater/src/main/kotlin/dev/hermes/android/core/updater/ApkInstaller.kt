@@ -50,7 +50,11 @@ object ApkInstaller {
      * [ApkInstallReceiver] handling [PackageInstaller.STATUS_PENDING_USER_ACTION],
      * falling back to FileProvider + ACTION_VIEW if session creation fails.
      */
-    fun installApk(context: Context, apkFile: File): Result<Unit> {
+    fun installApk(
+        context: Context,
+        apkFile: File,
+        targetPackageName: String? = null,
+    ): Result<Unit> {
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             val err = IllegalStateException("Update package file is missing.")
             _installStatus.value = ApkInstallStatus.Failed(err.message ?: "Update package missing")
@@ -60,17 +64,25 @@ object ApkInstaller {
         _installStatus.value = ApkInstallStatus.Installing
 
         return runCatching {
+            val archivePkg = targetPackageName?.takeIf { it.isNotBlank() }
+                ?: runCatching {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName
+                }.getOrNull()
+            val isSelfUpdate = archivePkg == null || archivePkg == context.packageName
             val installer = context.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            params.setAppPackageName(context.packageName)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!archivePkg.isNullOrBlank()) {
+                params.setAppPackageName(archivePkg)
+            }
+            if (isSelfUpdate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             }
 
             val sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
                 apkFile.inputStream().use { input ->
-                    session.openWrite("hermes_update", 0, apkFile.length()).use { output ->
+                    session.openWrite("doomie_update", 0, apkFile.length()).use { output ->
                         input.copyTo(output)
                         session.fsync(output)
                     }

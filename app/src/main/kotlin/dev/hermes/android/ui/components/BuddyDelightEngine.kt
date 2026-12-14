@@ -66,16 +66,52 @@ enum class BuddyIdleMicroMode {
 }
 
 /**
- * 6 rotating flat-Tinta WORKING animations shown while an agent is actively running tools:
- * preserves the original classic spinning gear alongside 5 additive cute working variants.
+ * 10 flat-Tinta WORKING animations (1 locked per working turn, never repeating back-to-back):
+ * preserves the original classic spinning gear + 5 v1.0 variants + 4 cozy new working styles.
  */
 enum class BuddyWorkingStyle {
     CLASSIC_GEAR,
     LAPTOP_TYPING,
     MAGNIFYING_DETECTIVE,
-    WRENCH_AND_GEAR,
+    TWIN_GEARS,
     READING_NOTEBOOK,
     ORBITING_IDEA_ORBS,
+    WARM_MUG_SIP,
+    MINI_TERMINAL_CURSOR,
+    SKETCHING_PENCIL,
+    TINY_TELESCOPE_SCAN,
+}
+
+/**
+ * Locks ONE [BuddyWorkingStyle] across an entire working turn (`THINKING` / `USING_TOOL` /
+ * `SPEAKING`) so mid-turn tool transitions never swap animations, while each new turn picks
+ * a fresh non-repeating style from all 10 [BuddyWorkingStyle] entries.
+ */
+internal class BuddyWorkingTurnLocker(
+    initialStyle: BuddyWorkingStyle = BuddyWorkingStyle.CLASSIC_GEAR,
+    private val random: Random = Random.Default,
+) {
+    var activeStyle: BuddyWorkingStyle = initialStyle
+        private set
+    private var lastTurnStyle: BuddyWorkingStyle? = null
+    private var inWorkingTurn: Boolean = false
+
+    fun onMood(mood: dev.hermes.android.core.model.BuddyMood): BuddyWorkingStyle {
+        val isTurnActive = mood == dev.hermes.android.core.model.BuddyMood.THINKING ||
+            mood == dev.hermes.android.core.model.BuddyMood.USING_TOOL ||
+            mood == dev.hermes.android.core.model.BuddyMood.SPEAKING
+        if (isTurnActive) {
+            if (!inWorkingTurn) {
+                val next = BuddyDelightRandomizer.nextWorkingStyle(lastTurnStyle, random)
+                activeStyle = next
+                lastTurnStyle = next
+                inWorkingTurn = true
+            }
+        } else {
+            inWorkingTurn = false
+        }
+        return activeStyle
+    }
 }
 
 /**
@@ -960,12 +996,17 @@ internal fun DrawScope.drawSalutePaw(
 }
 
 /**
- * Draws all 5 rotating flat-Tinta WORKING Buddy animations (zero harsh borders, silky smoothness):
- * 1. LAPTOP_TYPING: flat-Tinta tiny laptop + typing nub-paws + floating progress dots
- * 2. MAGNIFYING_DETECTIVE: minimalist magnifying glass inspecting left-to-right
- * 3. WRENCH_AND_GEAR: flat minimalist wrench tilting + spinning Tinta gear
- * 4. READING_NOTEBOOK: cute open flat notebook with page-turn rhythm
- * 5. ORBITING_IDEA_ORBS: 3 smooth orbiting light orbs above antenna
+ * Draws all 10 flat-Tinta WORKING Buddy animations (zero harsh borders, silky smoothness):
+ * 1. CLASSIC_GEAR: original classic single spinning gear
+ * 2. LAPTOP_TYPING: flat-Tinta tiny laptop + typing nub-paws + floating progress dots
+ * 3. MAGNIFYING_DETECTIVE: minimalist magnifying glass inspecting left-to-right
+ * 4. TWIN_GEARS: two cleanly meshing interlocking gears spinning above-right
+ * 5. READING_NOTEBOOK: cute open flat notebook with page-turn rhythm
+ * 6. ORBITING_IDEA_ORBS: 3 smooth orbiting light orbs above antenna
+ * 7. WARM_MUG_SIP: cozy steaming mug with gentle sips
+ * 8. MINI_TERMINAL_CURSOR: borderless mini terminal with blinking `>_` cursor
+ * 9. SKETCHING_PENCIL: rhythmic flat pencil drawing with tiny trailing sparkles
+ * 10. TINY_TELESCOPE_SCAN: minimalist brass-accented telescope scanning ahead
  */
 internal fun DrawScope.drawWorkingOverlay(
     style: BuddyWorkingStyle,
@@ -1119,38 +1160,42 @@ internal fun DrawScope.drawWorkingOverlay(
             }
         }
 
-        BuddyWorkingStyle.WRENCH_AND_GEAR -> {
-            val slideY = (1f - vis) * 16f * s
-            // Spinning gear upper-right
-            val gearCenter = Offset(96f * s, (32f - slideY * 0.5f) * s)
-            rotate(degrees = gearDeg, pivot = gearCenter) {
-                val gearPath = buildDelightGearPath(center = gearCenter, innerR = 6.2f * s, outerR = 8.4f * s)
-                drawPath(path = gearPath, color = highlightColor.copy(alpha = vis))
-                drawCircle(color = holeColor.copy(alpha = vis), radius = 2.4f * s, center = gearCenter)
+        BuddyWorkingStyle.TWIN_GEARS -> {
+            val slideY = (1f - vis) * 14f * s
+            val sc = 0.72f + vis * 0.28f
+
+            // Primary 8-tooth gear upper-right (clear of all silhouettes including CAT ears)
+            val gear1Center = Offset(100.5f * s, (27.5f - slideY * 0.35f) * s)
+            // Secondary 6-tooth meshing gear tucked neatly below-right, counter-rotating 8:6
+            val gear2Center = Offset(106.0f * s, (39.2f - slideY * 0.2f) * s)
+            val gear2Color = if (isDark) {
+                lerp(accentColor, Color.White, 0.36f)
+            } else {
+                lerp(accentColor, Color(0xFF09090B), 0.08f)
             }
 
-            // Cute flat minimalist wrench tilting playfully on lower-left
-            val wrenchTilt = sin(tSec * 5.2).toFloat() * 18f
-            val wrenchPivot = Offset(26f * s, (88f + slideY) * s)
-            val wrenchColor = if (isDark) Color(0xFFD4D4DC) else Color(0xFF3F3F4B)
-            rotate(degrees = -26f + wrenchTilt, pivot = wrenchPivot) {
-                drawLine(
-                    color = wrenchColor.copy(alpha = vis),
-                    start = Offset(wrenchPivot.x - 4f * s, wrenchPivot.y + 8f * s),
-                    end = Offset(wrenchPivot.x + 8f * s, wrenchPivot.y - 8f * s),
-                    strokeWidth = 4.4f * s,
-                    cap = StrokeCap.Round,
-                )
-                // C-shaped open wrench head
-                drawArc(
-                    color = wrenchColor.copy(alpha = vis),
-                    startAngle = 20f,
-                    sweepAngle = 285f,
-                    useCenter = false,
-                    topLeft = Offset(wrenchPivot.x + 2.5f * s, wrenchPivot.y - 16.5f * s),
-                    size = Size(12.5f * s, 12.5f * s),
-                    style = Stroke(width = 3.2f * s, cap = StrokeCap.Round),
-                )
+            scale(scaleX = sc, scaleY = sc, pivot = gear1Center) {
+                rotate(degrees = gearDeg, pivot = gear1Center) {
+                    val gear1Path = buildDelightGearPath(
+                        center = gear1Center,
+                        innerR = 6.0f * s,
+                        outerR = 8.4f * s,
+                        teeth = 8,
+                    )
+                    drawPath(path = gear1Path, color = highlightColor.copy(alpha = vis))
+                    drawCircle(color = holeColor.copy(alpha = vis), radius = 2.5f * s, center = gear1Center)
+                }
+
+                rotate(degrees = -gearDeg * (8f / 6f) + 4.8f, pivot = gear2Center) {
+                    val gear2Path = buildDelightGearPath(
+                        center = gear2Center,
+                        innerR = 4.3f * s,
+                        outerR = 6.1f * s,
+                        teeth = 6,
+                    )
+                    drawPath(path = gear2Path, color = gear2Color.copy(alpha = vis))
+                    drawCircle(color = holeColor.copy(alpha = vis), radius = 1.9f * s, center = gear2Center)
+                }
             }
         }
 
@@ -1210,13 +1255,216 @@ internal fun DrawScope.drawWorkingOverlay(
             for (i in 0..2) {
                 val a = baseAngle + i * (2.0 * PI / 3.0)
                 val ox = (60f + cos(a).toFloat() * 24f * vis) * s
-                val oy = (15f + sin(a).toFloat() * 7.5f) * s
+                val oy = (15f + sin(a).toFloat() * 7.5f * vis) * s
                 val depthScale = 0.78f + 0.32f * ((sin(a).toFloat() + 1f) * 0.5f)
                 val alpha = (0.45f + 0.55f * ((sin(a).toFloat() + 1f) * 0.5f)) * vis
                 drawCircle(
                     color = orbColors[i].copy(alpha = alpha),
                     radius = orbRadii[i] * depthScale * s,
                     center = Offset(ox, oy),
+                )
+            }
+        }
+
+        BuddyWorkingStyle.WARM_MUG_SIP -> {
+            val slideY = (1f - vis) * 18f * s
+            val sipTilt = sin(tSec * 2.1).toFloat() * 5.5f * vis
+            val sipLift = (-sin(tSec * 2.1).toFloat().coerceAtLeast(0f) * 3.4f) * s
+            val mugBody = if (isDark) Color(0xFFF4EFE6) else Color(0xFF27272E)
+            val mugTrim = if (isDark) Color(0xFFD6CFC3) else Color(0xFF3A3A44)
+            val steamColor = if (isDark) Color(0xFFF4EFE6) else Color(0xFF71717A)
+
+            translate(left = 0f, top = slideY + sipLift) {
+                rotate(degrees = sipTilt, pivot = Offset(60f * s, 91f * s)) {
+                    // C-handle on right side
+                    drawArc(
+                        color = mugBody.copy(alpha = vis),
+                        startAngle = -80f,
+                        sweepAngle = 160f,
+                        useCenter = false,
+                        topLeft = Offset(68.5f * s, 86.5f * s),
+                        size = Size(8.5f * s, 10.5f * s),
+                        style = Stroke(width = 2.6f * s, cap = StrokeCap.Round),
+                    )
+                    // Flat cozy rounded mug body
+                    drawRoundRect(
+                        color = mugBody.copy(alpha = vis),
+                        topLeft = Offset(48.5f * s, 83f * s),
+                        size = Size(23f * s, 18.5f * s),
+                        cornerRadius = CornerRadius(6f * s, 6f * s),
+                    )
+                    // Soft inner rim
+                    drawRoundRect(
+                        color = mugTrim.copy(alpha = 0.55f * vis),
+                        topLeft = Offset(51f * s, 84.8f * s),
+                        size = Size(18f * s, 3f * s),
+                        cornerRadius = CornerRadius(1.5f * s, 1.5f * s),
+                    )
+                    // Cute nub-paws hugging mug sides
+                    drawOval(accentColor.copy(alpha = vis), Offset(43f * s, 89.5f * s), Size(9f * s, 6.8f * s))
+                    drawOval(accentColor.copy(alpha = vis), Offset(68f * s, 89.5f * s), Size(9f * s, 6.8f * s))
+                }
+                // Two gentle rising steam curls
+                for (i in 0..1) {
+                    val phase = ((tSec * 0.72 + i * 0.5) % 1.0).toFloat()
+                    val sx = (55.5f + i * 9f + sin(phase * PI * 2.0 + i).toFloat() * 2.1f) * s
+                    val sy = (80.5f - phase * 11f) * s
+                    val alpha = sin(phase * PI).toFloat().coerceIn(0f, 1f) * 0.52f * vis
+                    drawCircle(
+                        color = steamColor.copy(alpha = alpha),
+                        radius = (1.6f + phase * 0.9f) * s,
+                        center = Offset(sx, sy),
+                    )
+                }
+            }
+        }
+
+        BuddyWorkingStyle.MINI_TERMINAL_CURSOR -> {
+            val slideY = (1f - vis) * 20f * s
+            val termBg = if (isDark) Color(0xFF141418) else Color(0xFF18181E)
+            val termTop = if (isDark) Color(0xFF202026) else Color(0xFF272730)
+            val cursorBlink = if (sin(tSec * 5.8) >= -0.15) 1f else 0.18f
+
+            translate(left = 0f, top = slideY) {
+                // Borderless mini terminal card
+                drawRoundRect(
+                    color = termBg.copy(alpha = vis),
+                    topLeft = Offset(34f * s, 80.5f * s),
+                    size = Size(52f * s, 23.5f * s),
+                    cornerRadius = CornerRadius(6.5f * s, 6.5f * s),
+                )
+                // Soft top bar strip
+                drawRoundRect(
+                    color = termTop.copy(alpha = vis),
+                    topLeft = Offset(34f * s, 80.5f * s),
+                    size = Size(52f * s, 5.5f * s),
+                    cornerRadius = CornerRadius(4f * s, 4f * s),
+                )
+                // Tiny flat status dots
+                drawCircle(Color(0xFFE06C6C).copy(alpha = 0.75f * vis), 1.2f * s, Offset(39.5f * s, 83.2f * s))
+                drawCircle(Color(0xFFE5AE58).copy(alpha = 0.75f * vis), 1.2f * s, Offset(43.5f * s, 83.2f * s))
+                drawCircle(Color(0xFF4ADE80).copy(alpha = 0.75f * vis), 1.2f * s, Offset(47.5f * s, 83.2f * s))
+
+                // Crisp Electric Sky `>` prompt chevron
+                val chevron = Path().apply {
+                    moveTo(42.5f * s, 90.2f * s)
+                    lineTo(47.8f * s, 93.8f * s)
+                    lineTo(42.5f * s, 97.4f * s)
+                }
+                drawPath(
+                    path = chevron,
+                    color = Color(0xFF60A5FA).copy(alpha = vis),
+                    style = Stroke(width = 2.4f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                // Blinking `_` cursor block
+                drawRoundRect(
+                    color = Color(0xFFFAFAFA).copy(alpha = cursorBlink * vis),
+                    topLeft = Offset(52f * s, 95.8f * s),
+                    size = Size(9.5f * s, 2.3f * s),
+                    cornerRadius = CornerRadius(1.1f * s, 1.1f * s),
+                )
+                // Subtle trailing command line
+                drawRoundRect(
+                    color = Color(0xFF8E8E96).copy(alpha = 0.55f * vis),
+                    topLeft = Offset(65f * s, 92.6f * s),
+                    size = Size(14f * s, 2.2f * s),
+                    cornerRadius = CornerRadius(1.1f * s, 1.1f * s),
+                )
+            }
+        }
+
+        BuddyWorkingStyle.SKETCHING_PENCIL -> {
+            val slideY = (1f - vis) * 16f * s
+            val drawX = sin(tSec * 4.4).toFloat() * 7.5f * s
+            val drawY = sin(tSec * 8.8).toFloat() * 2.2f * s
+            val tilt = -28f + cos(tSec * 4.4).toFloat() * 8f
+            val tipCenter = Offset(72f * s + drawX, 88f * s + slideY + drawY)
+
+            // 3 tiny floating sparkle / ink dots trailing behind the tip
+            for (i in 0..2) {
+                val p = ((tSec * 1.1 + i * 0.33) % 1.0).toFloat()
+                val dx = (46f + i * 8f - p * 4f) * s
+                val dy = (95f - p * 8f + sin(p * PI * 2.0).toFloat() * 2f) * s
+                val a = sin(p * PI).toFloat().coerceIn(0f, 1f) * 0.8f * vis
+                drawCircle(
+                    color = if (i == 1) Color(0xFFE5AE58).copy(alpha = a) else accentColor.copy(alpha = a),
+                    radius = (1.6f + (1f - p) * 1.1f) * s,
+                    center = Offset(dx, dy),
+                )
+            }
+
+            rotate(degrees = tilt, pivot = tipCenter) {
+                // Warm amber pencil body
+                drawRoundRect(
+                    color = Color(0xFFE5AE58).copy(alpha = vis),
+                    topLeft = Offset(tipCenter.x - 2f * s, tipCenter.y - 19f * s),
+                    size = Size(7f * s, 15.5f * s),
+                    cornerRadius = CornerRadius(2f * s, 2f * s),
+                )
+                // Soft coral eraser cap
+                drawRoundRect(
+                    color = Color(0xFFE06C6C).copy(alpha = vis),
+                    topLeft = Offset(tipCenter.x - 2f * s, tipCenter.y - 23.5f * s),
+                    size = Size(7f * s, 4.8f * s),
+                    cornerRadius = CornerRadius(2.2f * s, 2.2f * s),
+                )
+                // Cream wooden cone + ink lead tip
+                val tipCone = Path().apply {
+                    moveTo(tipCenter.x - 2f * s, tipCenter.y - 3.8f * s)
+                    lineTo(tipCenter.x + 5f * s, tipCenter.y - 3.8f * s)
+                    lineTo(tipCenter.x + 1.5f * s, tipCenter.y + 3.2f * s)
+                    close()
+                }
+                drawPath(tipCone, color = Color(0xFFF4EFE6).copy(alpha = vis))
+                drawCircle(
+                    color = Color(0xFF09090B).copy(alpha = vis),
+                    radius = 1.4f * s,
+                    center = Offset(tipCenter.x + 1.5f * s, tipCenter.y + 2.4f * s),
+                )
+            }
+        }
+
+        BuddyWorkingStyle.TINY_TELESCOPE_SCAN -> {
+            val slideX = (1f - vis) * 18f * s
+            val scanDeg = -14f + sin(tSec * 2.0).toFloat() * 11f
+            val pivot = Offset(72f * s + slideX, 74f * s)
+            val barrelMain = if (isDark) Color(0xFF334155) else Color(0xFF1E293B)
+            val barrelBand = Color(0xFFE5AE58)
+            val lensGlass = Color(0xFF60A5FA)
+
+            rotate(degrees = scanDeg, pivot = pivot) {
+                // Eyepiece tube
+                drawRoundRect(
+                    color = barrelMain.copy(alpha = vis),
+                    topLeft = Offset(pivot.x - 5f * s, pivot.y - 3.5f * s),
+                    size = Size(11f * s, 7f * s),
+                    cornerRadius = CornerRadius(2.8f * s, 2.8f * s),
+                )
+                // Wider front barrel
+                drawRoundRect(
+                    color = barrelMain.copy(alpha = vis),
+                    topLeft = Offset(pivot.x + 4f * s, pivot.y - 5.2f * s),
+                    size = Size(16f * s, 10.4f * s),
+                    cornerRadius = CornerRadius(3.5f * s, 3.5f * s),
+                )
+                // Warm brass collar accent
+                drawRoundRect(
+                    color = barrelBand.copy(alpha = vis),
+                    topLeft = Offset(pivot.x + 11.5f * s, pivot.y - 5.4f * s),
+                    size = Size(3f * s, 10.8f * s),
+                    cornerRadius = CornerRadius(1.2f * s, 1.2f * s),
+                )
+                // Electric sky objective lens + tiny glint
+                drawOval(
+                    color = lensGlass.copy(alpha = 0.88f * vis),
+                    topLeft = Offset(pivot.x + 18.2f * s, pivot.y - 4.4f * s),
+                    size = Size(4.6f * s, 8.8f * s),
+                )
+                val glintAlpha = (0.35f + 0.55f * ((sin(tSec * 3.6).toFloat() + 1f) * 0.5f)) * vis
+                drawCircle(
+                    color = Color.White.copy(alpha = glintAlpha),
+                    radius = 1.4f * s,
+                    center = Offset(pivot.x + 20.4f * s, pivot.y - 1.6f * s),
                 )
             }
         }
@@ -1227,14 +1475,18 @@ private fun buildDelightGearPath(
     center: Offset,
     innerR: Float,
     outerR: Float,
+    teeth: Int = 8,
 ): Path = Path().apply {
-    for (i in 0 until 8) {
-        val a = i * (PI / 4.0)
+    val step = (2.0 * PI) / teeth
+    val halfValley = step * 0.45
+    val halfTip = step * 0.22
+    for (i in 0 until teeth) {
+        val a = i * step
         val pts = listOf(
-            innerR to (a - 0.36),
-            outerR to (a - 0.18),
-            outerR to (a + 0.18),
-            innerR to (a + 0.36),
+            innerR to (a - halfValley),
+            outerR to (a - halfTip),
+            outerR to (a + halfTip),
+            innerR to (a + halfValley),
         )
         pts.forEachIndexed { j, (r, t) ->
             val x = center.x + (r * cos(t)).toFloat()

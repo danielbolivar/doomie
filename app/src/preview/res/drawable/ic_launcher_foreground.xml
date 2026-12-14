@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Doomie Preview I1: Gear / Tuerca Buddy (Cool Slate/Cobalt Tinta + Crisp Corner Gear Badge) -->
+    <group
+        android:scaleX="0.62"
+        android:scaleY="0.62"
+        android:translateX="16.8"
+        android:translateY="18.04">
+
+        <!-- Side oval ears -->
+        <path
+            android:fillColor="#3B5378"
+            android:pathData="M25,54.5 A7.5,11.5 0 1,0 25,77.5 A7.5,11.5 0 1,0 25,54.5 Z" />
+        <path
+            android:fillColor="#3B5378"
+            android:pathData="M95,54.5 A7.5,11.5 0 1,0 95,77.5 A7.5,11.5 0 1,0 95,54.5 Z" />
+
+        <!-- Top antenna stem & cobalt tip -->
+        <path
+            android:pathData="M60,33 L60,20"
+            android:strokeColor="#3B5378"
+            android:strokeLineCap="round"
+            android:strokeWidth="3.2" />
+        <path
+            android:fillColor="#2563EB"
+            android:pathData="M60,11.3 A5.2,5.2 0 1,0 60,21.7 A5.2,5.2 0 1,0 60,11.3 Z" />
+
+        <!-- Plush rounded cool slate body -->
+        <path
+            android:fillColor="#17253D"
+            android:pathData="M60,31 C85,31 97,44 97,67 C97,89 82,103 60,103 C38,103 23,89 23,67 C23,44 35,31 60,31 Z" />
+
+        <!-- Clipped lower chin depth -->
+        <group>
+            <clip-path android:pathData="M60,31 C85,31 97,44 97,67 C97,89 82,103 60,103 C38,103 23,89 23,67 C23,44 35,31 60,31 Z" />
+            <path
+                android:fillColor="#0E182B"
+                android:pathData="M60,90 A48,22 0 1,0 60,134 A48,22 0 1,0 60,90 Z" />
+        </group>
+
+        <!-- Cream faceplate visor with subtle hairline -->
+        <path
+            android:fillColor="#F4EFE6"
+            android:pathData="M49.5,50 L70.5,50 A17.5,17.5 0 0,1 70.5,85 L49.5,85 A17.5,17.5 0 0,1 49.5,50 Z"
+            android:strokeColor="#1F09090B"
+            android:strokeWidth="1.1" />
+
+        <!-- Rosy cheek blush -->
+        <path
+            android:fillColor="#4AE11D48"
+            android:pathData="M38.5,73 A3.4,2.0 0 1,0 38.5,77 A3.4,2.0 0 1,0 38.5,73 Z" />
+        <path
+            android:fillColor="#4AE11D48"
+            android:pathData="M81.5,73 A3.4,2.0 0 1,0 81.5,77 A3.4,2.0 0 1,0 81.5,73 Z" />
+
+        <!-- Pill eyes & smile -->
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M48,59 A4,4 0 0,1 52,63 L52,67 A4,4 0 0,1 44,67 L44,63 A4,4 0 0,1 48,59 Z" />
+        <path
+            android:fillColor="#09090B"
+            android:pathData="M72,59 A4,4 0 0,1 76,63 L76,67 A4,4 0 0,1 68,67 L68,63 A4,4 0 0,1 72,59 Z" />
+        <path
+            android:pathData="M55.5,77 Q60,80.2 64.5,77"
+            android:strokeColor="#09090B"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.3" />
+    </group>
+
+    <!-- Clean flat cutout + Cobalt 6-tooth Gear / Tuerca Badge safely inside adaptive circle mask -->
+    <path
+        android:fillColor="#E7EFFA"
+        android:pathData="M71.5,60.3 A11.2,11.2 0 1,0 71.5,82.7 A11.2,11.2 0 1,0 71.5,60.3 Z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M71.5,62.2 A9.3,9.3 0 1,0 71.5,80.8 A9.3,9.3 0 1,0 71.5,62.2 Z" />
+
+    <group
+        android:translateX="71.5"
+        android:translateY="71.5">
+        <!-- 0° tooth bar -->
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M-0.55,-6.1 L0.55,-6.1 A1.1,1.1 0 0,1 1.65,-5.0 L1.65,5.0 A1.1,1.1 0 0,1 0.55,6.1 L-0.55,6.1 A1.1,1.1 0 0,1 -1.65,5.0 L-1.65,-5.0 A1.1,1.1 0 0,1 -0.55,-6.1 Z" />
+        <!-- 60° tooth bar -->
+        <group android:rotation="60">
+            <path
+                android:fillColor="#F8FAFC"
+                android:pathData="M-0.55,-6.1 L0.55,-6.1 A1.1,1.1 0 0,1 1.65,-5.0 L1.65,5.0 A1.1,1.1 0 0,1 0.55,6.1 L-0.55,6.1 A1.1,1.1 0 0,1 -1.65,5.0 L-1.65,-5.0 A1.1,1.1 0 0,1 -0.55,-6.1 Z" />
+        </group>
+        <!-- 120° tooth bar -->
+        <group android:rotation="120">
+            <path
+                android:fillColor="#F8FAFC"
+                android:pathData="M-0.55,-6.1 L0.55,-6.1 A1.1,1.1 0 0,1 1.65,-5.0 L1.65,5.0 A1.1,1.1 0 0,1 0.55,6.1 L-0.55,6.1 A1.1,1.1 0 0,1 -1.65,5.0 L-1.65,-5.0 A1.1,1.1 0 0,1 -0.55,-6.1 Z" />
+        </group>
+        <!-- Gear hub -->
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M0,-4.35 A4.35,4.35 0 1,0 0,4.35 A4.35,4.35 0 1,0 0,-4.35 Z" />
+        <!-- Hex nut center hole -->
+        <path
+            android:fillColor="#2563EB"
+            android:pathData="M0,-2.35 L2.04,-1.18 L2.04,1.18 L0,2.35 L-2.04,1.18 L-2.04,-1.18 Z" />
+    </group>
+</vector>

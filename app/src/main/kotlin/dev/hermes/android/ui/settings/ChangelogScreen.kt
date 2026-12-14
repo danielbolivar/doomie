@@ -3,9 +3,12 @@ package dev.hermes.android.ui.settings
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,7 +52,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,15 +94,21 @@ fun ChangelogScreen(
     errorMessage: String?,
     availableUpdate: ReleaseInfo?,
     updateStatusMessage: String? = null,
+    isPreviewBuild: Boolean = BuildConfig.IS_PREVIEW_BUILD,
+    isCheckingPreviewRelease: Boolean = false,
+    previewInstallError: String? = null,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
+    onInstallPreview: () -> Unit = {},
 ) {
     val colors = Tinta.colors
     val view = LocalView.current
     val context = LocalContext.current
     val installedVer = remember { SemVer.parse(BuildConfig.VERSION_NAME) }
+    var versionTapCount by rememberSaveable { mutableIntStateOf(0) }
+    var earlyAccessUnlocked by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (entries.isEmpty() && !isLoading) {
@@ -150,18 +164,73 @@ fun ChangelogScreen(
                         )
                         val versionLine = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME)
                         val headerSubtitle = updateStatusMessage?.takeIf { it.isNotBlank() } ?: versionLine
-                        AnimatedContent(
-                            targetState = headerSubtitle,
-                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-                            label = "changelog-header-subtitle",
-                        ) { subtitleText ->
-                            Text(
-                                text = subtitleText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (subtitleText == versionLine) colors.inkMuted else colors.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .then(
+                                    if (!isPreviewBuild) {
+                                        Modifier.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            if (!earlyAccessUnlocked) {
+                                                versionTapCount += 1
+                                                if (versionTapCount >= 5) {
+                                                    earlyAccessUnlocked = true
+                                                    MintHaptics.confirm(view)
+                                                } else {
+                                                    MintHaptics.tick(view)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .testTag("changelog_version_subtitle"),
+                        ) {
+                            AnimatedContent(
+                                targetState = headerSubtitle,
+                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                                label = "changelog-header-subtitle",
+                                modifier = Modifier.weight(1f, fill = false),
+                            ) { subtitleText ->
+                                Text(
+                                    text = subtitleText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (subtitleText == versionLine) colors.inkMuted else colors.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isPreviewBuild) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        .testTag("changelog_preview_badge"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.accent),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.changelog_preview_pill),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -405,6 +474,20 @@ fun ChangelogScreen(
                                             color = colors.ink,
                                         )
                                     }
+                                    if (entry.isPreview) {
+                                        Text(
+                                            text = stringResource(R.string.changelog_preview_pill),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 11.sp,
+                                            ),
+                                            color = colors.inkMuted,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.surface)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
                                     if (isInstalled) {
                                         Text(
                                             text = stringResource(R.string.changelog_installed_badge),
@@ -449,6 +532,23 @@ fun ChangelogScreen(
                                 )
                             }
                         }
+
+                        item(key = "changelog-channel-footer") {
+                            ChangelogChannelFooter(
+                                isPreviewBuild = isPreviewBuild,
+                                earlyAccessUnlocked = earlyAccessUnlocked,
+                                isCheckingPreviewRelease = isCheckingPreviewRelease,
+                                previewInstallError = previewInstallError,
+                                onUnlockEarlyAccess = {
+                                    MintHaptics.confirm(view)
+                                    earlyAccessUnlocked = true
+                                },
+                                onInstallPreview = {
+                                    MintHaptics.tap(view)
+                                    onInstallPreview()
+                                },
+                            )
+                        }
                     }
                     EdgeFadeOverlay(
                         color = colors.bg,
@@ -471,3 +571,126 @@ private val SLASH_COMMAND_WRAP_REGEX = Regex("(?<=\\s|^|\\(|`|\\*)/([A-Za-z0-9_-
  */
 internal fun protectSlashTokensForWrap(markdown: String): String =
     SLASH_COMMAND_WRAP_REGEX.replace(markdown) { m -> "/\u2060${m.groupValues[1]}" }
+
+/**
+ * `C4` Side-by-Side Preview footer:
+ * - Inside Stable: zero-noise by default with only a tiny muted "Early access" link (or 5× version
+ *   tap in the header) that smoothly reveals the borderless "Try Doomie Preview" install card.
+ * - Inside Preview: calm muted uninstall note reminding the user Doomie Stable stays untouched.
+ */
+@Composable
+private fun ChangelogChannelFooter(
+    isPreviewBuild: Boolean,
+    earlyAccessUnlocked: Boolean,
+    isCheckingPreviewRelease: Boolean,
+    previewInstallError: String?,
+    onUnlockEarlyAccess: () -> Unit,
+    onInstallPreview: () -> Unit,
+) {
+    val colors = Tinta.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (isPreviewBuild) {
+            Text(
+                text = stringResource(R.string.changelog_preview_footer_note),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkDim,
+                modifier = Modifier.testTag("changelog_preview_footer_note"),
+            )
+        } else {
+            AnimatedVisibility(
+                visible = earlyAccessUnlocked,
+                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.surface)
+                        .padding(horizontal = 18.dp, vertical = 16.dp)
+                        .testTag("changelog_preview_card"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.changelog_preview_card_title),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = stringResource(R.string.changelog_preview_card_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    if (!previewInstallError.isNullOrBlank()) {
+                        Text(
+                            text = previewInstallError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.danger,
+                            modifier = Modifier.testTag("changelog_preview_error"),
+                        )
+                    }
+                    val installInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .tintaMinTouchTarget()
+                            .tactilePress(installInteraction, 0.95f)
+                            .clip(CircleShape)
+                            .background(colors.primary)
+                            .clickable(
+                                enabled = !isCheckingPreviewRelease,
+                                interactionSource = installInteraction,
+                                indication = null,
+                                onClick = onInstallPreview,
+                            )
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                            .testTag("changelog_install_preview_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isCheckingPreviewRelease) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 1.8.dp,
+                                color = colors.onPrimary,
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.changelog_install_preview),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!earlyAccessUnlocked) {
+                val earlyInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = earlyInteraction,
+                            indication = null,
+                            onClick = onUnlockEarlyAccess,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .testTag("changelog_early_access_link"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.changelog_early_access),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkDim,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -58,7 +58,15 @@ class GitHubReleaseUpdater(
     suspend fun checkLatestRelease(
         currentVersionName: String,
         previousEtag: String? = null,
+        previewChannel: Boolean = false,
     ): UpdateCheckResult {
+        if (previewChannel) {
+            return checkLatestPreviewRelease(
+                currentVersionName = currentVersionName,
+                previousEtag = previousEtag,
+                requireNewerThanCurrent = true,
+            )
+        }
         return try {
             val apiResponse: HttpResponse = try {
                 client.get("https://api.github.com/repos/$owner/$repo/releases/latest") {
@@ -98,35 +106,10 @@ class GitHubReleaseUpdater(
                 return UpdateCheckResult.UpToDate(etag)
             }
 
-            val apkAsset = selectApkAsset(dto.assets)
+            val releaseInfo = buildReleaseInfo(dto = dto, etag = etag, previewChannel = false)
                 ?: return UpdateCheckResult.Failed("No APK asset found in ${dto.tagName}")
 
-            val sumsAsset = dto.assets.firstOrNull {
-                it.name.equals("SHA256SUMS.txt", ignoreCase = true) ||
-                    it.name.endsWith(".sha256", ignoreCase = true)
-            }
-
-            val notes = parseChangelogNotes(dto.body)
-                .ifEmpty { listOf("Stability improvements and bug fixes.") }
-
-            val releaseHtmlUrl = dto.htmlUrl.ifBlank {
-                "https://github.com/$owner/$repo/releases/tag/${dto.tagName}"
-            }
-
-            UpdateCheckResult.UpdateAvailable(
-                ReleaseInfo(
-                    versionTag = dto.tagName,
-                    title = dto.name.ifBlank { dto.tagName },
-                    changelogNotes = notes,
-                    apkAssetName = apkAsset.name,
-                    apkDownloadUrl = apkAsset.downloadUrl,
-                    apkSizeBytes = apkAsset.size,
-                    checksumsUrl = sumsAsset?.downloadUrl,
-                    expectedSha256FromApi = Sha256Verifier.normalizeApiDigest(apkAsset.digest),
-                    releaseHtmlUrl = releaseHtmlUrl,
-                    etag = etag,
-                ),
-            )
+            UpdateCheckResult.UpdateAvailable(releaseInfo)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
@@ -134,9 +117,107 @@ class GitHubReleaseUpdater(
         }
     }
 
+    /**
+     * Fetches the newest published `v*-preview.*` pre-release APK so Stable Doomie can install
+     * Doomie Preview side-by-side (`dev.doomie.app.preview`) with SHA-256 verification.
+     */
+    suspend fun fetchLatestPreviewRelease(
+        currentVersionName: String,
+    ): UpdateCheckResult = checkLatestPreviewRelease(
+        currentVersionName = currentVersionName,
+        previousEtag = null,
+        requireNewerThanCurrent = false,
+    )
+
+    private suspend fun checkLatestPreviewRelease(
+        currentVersionName: String,
+        previousEtag: String?,
+        requireNewerThanCurrent: Boolean,
+    ): UpdateCheckResult {
+        return try {
+            val response: HttpResponse = client.get(
+                "https://api.github.com/repos/$owner/$repo/releases?per_page=20",
+            ) {
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                header(HttpHeaders.UserAgent, "doomie-android/$currentVersionName")
+                if (!previousEtag.isNullOrBlank()) {
+                    header(HttpHeaders.IfNoneMatch, previousEtag)
+                }
+            }
+            val etag = response.headers[HttpHeaders.ETag]
+            if (response.status == HttpStatusCode.NotModified) {
+                return UpdateCheckResult.NotModified(etag ?: previousEtag)
+            }
+            if (!response.status.isSuccess()) {
+                return UpdateCheckResult.Failed("GitHub API returned ${response.status.value}")
+            }
+
+            val dtos: List<GitHubReleaseDto> = response.body()
+            val candidates = dtos
+                .filterNot { it.draft }
+                .filter { it.prerelease || isPreviewTag(it.tagName) }
+                .mapNotNull { dto ->
+                    val ver = SemVer.parse(dto.tagName) ?: return@mapNotNull null
+                    val info = buildReleaseInfo(dto = dto, etag = etag, previewChannel = true) ?: return@mapNotNull null
+                    ver to info
+                }
+                .sortedByDescending { it.first }
+
+            val newest = candidates.firstOrNull()
+                ?: return if (requireNewerThanCurrent) {
+                    UpdateCheckResult.UpToDate(etag)
+                } else {
+                    UpdateCheckResult.Failed("No Doomie Preview release is published yet.")
+                }
+
+            if (requireNewerThanCurrent) {
+                val localVer = SemVer.parse(currentVersionName)
+                if (localVer == null || newest.first <= localVer) {
+                    return UpdateCheckResult.UpToDate(etag)
+                }
+            }
+            UpdateCheckResult.UpdateAvailable(newest.second)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            UpdateCheckResult.Failed(formatUserFacingError(err, fallback = "Could not check for preview updates"))
+        }
+    }
+
+    private fun buildReleaseInfo(
+        dto: GitHubReleaseDto,
+        etag: String?,
+        previewChannel: Boolean,
+    ): ReleaseInfo? {
+        val apkAsset = selectApkAsset(dto.assets, previewChannel = previewChannel) ?: return null
+        val sumsAsset = dto.assets.firstOrNull {
+            it.name.equals("SHA256SUMS.txt", ignoreCase = true) ||
+                it.name.endsWith(".sha256", ignoreCase = true)
+        }
+        val notes = parseChangelogNotes(dto.body)
+            .ifEmpty { listOf("Stability improvements and bug fixes.") }
+        val releaseHtmlUrl = dto.htmlUrl.ifBlank {
+            "https://github.com/$owner/$repo/releases/tag/${dto.tagName}"
+        }
+        return ReleaseInfo(
+            versionTag = dto.tagName,
+            title = dto.name.ifBlank { dto.tagName },
+            changelogNotes = notes,
+            apkAssetName = apkAsset.name,
+            apkDownloadUrl = apkAsset.downloadUrl,
+            apkSizeBytes = apkAsset.size,
+            checksumsUrl = sumsAsset?.downloadUrl,
+            expectedSha256FromApi = Sha256Verifier.normalizeApiDigest(apkAsset.digest),
+            releaseHtmlUrl = releaseHtmlUrl,
+            etag = etag,
+            isPreview = previewChannel || dto.prerelease || isPreviewTag(dto.tagName),
+        )
+    }
+
     suspend fun fetchReleaseHistory(
         currentVersionName: String,
         limit: Int = 20,
+        includePrereleases: Boolean = false,
     ): Result<List<ReleaseChangelogEntry>> {
         return try {
             val response: HttpResponse = client.get(
@@ -151,6 +232,10 @@ class GitHubReleaseUpdater(
             val dtos: List<GitHubReleaseDto> = response.body()
             val entries = dtos
                 .filterNot { it.draft }
+                .filter { dto ->
+                    val isPre = dto.prerelease || isPreviewTag(dto.tagName)
+                    includePrereleases || !isPre
+                }
                 .map { dto ->
                     val cleanedBody = sanitizeReleaseBodyForChangelog(dto.body, dto.tagName)
                     ReleaseChangelogEntry(
@@ -161,6 +246,7 @@ class GitHubReleaseUpdater(
                         htmlUrl = dto.htmlUrl.ifBlank {
                             "https://github.com/$owner/$repo/releases/tag/${dto.tagName}"
                         },
+                        isPreview = dto.prerelease || isPreviewTag(dto.tagName),
                     )
                 }
             Result.success(entries)
@@ -564,20 +650,41 @@ class GitHubReleaseUpdater(
             return parseChangelogNotes(bullets, maxItems = maxItems)
         }
 
-        internal fun selectApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
+        internal fun isPreviewTag(tagName: String): Boolean =
+            tagName.contains("-preview", ignoreCase = true)
+
+        internal fun selectApkAsset(
+            assets: List<GitHubReleaseAssetDto>,
+            previewChannel: Boolean = false,
+        ): GitHubReleaseAssetDto? {
             val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
             val signedApks = apkAssets.filterNot { it.name.contains("unsigned", ignoreCase = true) }
-            val candidates = signedApks.ifEmpty { apkAssets }
+            val allCandidates = signedApks.ifEmpty { apkAssets }
+            val isPreviewAsset: (String) -> Boolean = { name ->
+                name.startsWith("doomie-preview-", ignoreCase = true) ||
+                    name.contains("-preview", ignoreCase = true)
+            }
             val isArm64: (String) -> Boolean = { name ->
                 name.contains("arm64-v8a", ignoreCase = true) || name.contains("arm64", ignoreCase = true)
             }
-            return candidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) && isArm64(it.name) }
-                ?: candidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) && isArm64(it.name) }
-                ?: candidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) && it.name.contains("release", ignoreCase = true) }
-                ?: candidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) }
-                ?: candidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) }
-                ?: candidates.firstOrNull { isArm64(it.name) }
-                ?: candidates.firstOrNull()
+
+            if (previewChannel) {
+                val previewCandidates = allCandidates.filter { isPreviewAsset(it.name) }
+                if (previewCandidates.isEmpty()) return null
+                return previewCandidates.firstOrNull { it.name.startsWith("doomie-preview-", ignoreCase = true) && isArm64(it.name) }
+                    ?: previewCandidates.firstOrNull { it.name.startsWith("doomie-preview-", ignoreCase = true) && it.name.contains("release", ignoreCase = true) }
+                    ?: previewCandidates.firstOrNull { it.name.startsWith("doomie-preview-", ignoreCase = true) }
+                    ?: previewCandidates.firstOrNull()
+            }
+
+            val stableCandidates = allCandidates.filterNot { isPreviewAsset(it.name) }.ifEmpty { allCandidates }
+            return stableCandidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) && isArm64(it.name) }
+                ?: stableCandidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) && isArm64(it.name) }
+                ?: stableCandidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) && it.name.contains("release", ignoreCase = true) }
+                ?: stableCandidates.firstOrNull { it.name.startsWith("doomie-", ignoreCase = true) }
+                ?: stableCandidates.firstOrNull { it.name.startsWith("hermes-android-", ignoreCase = true) }
+                ?: stableCandidates.firstOrNull { isArm64(it.name) }
+                ?: stableCandidates.firstOrNull()
         }
     }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- I1: Gear / Tuerca Buddy cool slate-tinted paper background for Doomie Preview -->
+    <color name="launcher_paper_bg">#E7EFFA</color>
+</resources>

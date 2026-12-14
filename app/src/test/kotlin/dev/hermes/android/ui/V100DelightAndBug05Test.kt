@@ -24,6 +24,7 @@ import dev.hermes.android.ui.components.BuddyBoopReaction
 import dev.hermes.android.ui.components.BuddyDelightRandomizer
 import dev.hermes.android.ui.components.BuddyIdleMicroMode
 import dev.hermes.android.ui.components.BuddyWorkingStyle
+import dev.hermes.android.ui.components.BuddyWorkingTurnLocker
 import dev.hermes.android.ui.components.evaluateBoopPose
 import dev.hermes.android.ui.connect.ConnectScreen
 import dev.hermes.android.ui.settings.SettingsConnectScreen
@@ -82,8 +83,12 @@ class V100DelightAndBug05Test {
     fun idleAndWorkingRandomizers_preserveClassicAndCoverAllAdditiveModesWithoutBackToBackRepeats() {
         assertEquals(6, BuddyIdleMicroMode.entries.size)
         assertTrue(BuddyIdleMicroMode.CLASSIC_LIVING_IDLE in BuddyIdleMicroMode.entries)
-        assertEquals(6, BuddyWorkingStyle.entries.size)
+        assertEquals(10, BuddyWorkingStyle.entries.size)
         assertTrue(BuddyWorkingStyle.CLASSIC_GEAR in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.WARM_MUG_SIP in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.MINI_TERMINAL_CURSOR in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.SKETCHING_PENCIL in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.TINY_TELESCOPE_SCAN in BuddyWorkingStyle.entries)
         val rng = Random(42)
 
         var lastIdle: BuddyIdleMicroMode? = null
@@ -105,6 +110,28 @@ class V100DelightAndBug05Test {
             lastWork = next
         }
         assertEquals(BuddyWorkingStyle.entries.toSet(), seenWork)
+    }
+
+    @Test
+    fun workingTurnLocker_locksOneAnimationMidTurnAndPicksFreshStyleNextTurn() {
+        val locker = BuddyWorkingTurnLocker(random = Random(99))
+
+        // Turn 1: THINKING -> USING_TOOL -> THINKING -> USING_TOOL -> SPEAKING must stay locked on 1 style
+        val turn1Style = locker.onMood(dev.hermes.android.core.model.BuddyMood.THINKING)
+        assertEquals(turn1Style, locker.onMood(dev.hermes.android.core.model.BuddyMood.USING_TOOL))
+        assertEquals(turn1Style, locker.onMood(dev.hermes.android.core.model.BuddyMood.THINKING))
+        assertEquals(turn1Style, locker.onMood(dev.hermes.android.core.model.BuddyMood.USING_TOOL))
+        assertEquals(turn1Style, locker.onMood(dev.hermes.android.core.model.BuddyMood.SPEAKING))
+
+        // Turn 1 finishes
+        locker.onMood(dev.hermes.android.core.model.BuddyMood.HAPPY)
+        locker.onMood(dev.hermes.android.core.model.BuddyMood.IDLE)
+
+        // Turn 2 starts: picks a DIFFERENT style and stays locked across its own tool transitions
+        val turn2Style = locker.onMood(dev.hermes.android.core.model.BuddyMood.USING_TOOL)
+        assertNotEquals("Back-to-back turns must not repeat the same WORKING animation", turn1Style, turn2Style)
+        assertEquals(turn2Style, locker.onMood(dev.hermes.android.core.model.BuddyMood.THINKING))
+        assertEquals(turn2Style, locker.onMood(dev.hermes.android.core.model.BuddyMood.USING_TOOL))
     }
 
     @Test

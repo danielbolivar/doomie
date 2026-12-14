@@ -1454,10 +1454,17 @@ fun HermesApp(
                         errorMessage = state.changelogError,
                         availableUpdate = state.availableUpdate,
                         updateStatusMessage = state.updateStatusMessage,
+                        isCheckingPreviewRelease = state.isCheckingPreviewRelease,
+                        previewInstallError = state.previewInstallError,
                         onBack = ::popRoute,
                         onRefresh = { repository.loadChangelog(force = true) },
                         onCheckUpdates = { repository.checkForUpdates(force = true) },
                         onOpenUpdateSheet = { showUpdateSheet = true },
+                        onInstallPreview = {
+                            repository.fetchPreviewReleaseForInstall {
+                                showUpdateSheet = true
+                            }
+                        },
                     )
                 }
 
@@ -1667,7 +1674,7 @@ fun HermesApp(
                 }
             }
 
-            val release = state.availableUpdate
+            val release = state.previewInstallRelease ?: state.availableUpdate
             if (showUpdateSheet && release != null) {
                 UpdateBottomSheet(
                     release = release,
@@ -1675,6 +1682,7 @@ fun HermesApp(
                     onDismiss = {
                         showUpdateSheet = false
                         repository.resetUpdateDownloadState()
+                        repository.clearPreviewInstallRelease()
                     },
                     onDownload = { repository.downloadUpdate(release) },
                     onCancelDownload = { repository.cancelUpdateDownload() },

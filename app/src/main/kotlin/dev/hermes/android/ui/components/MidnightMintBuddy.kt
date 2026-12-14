@@ -283,9 +283,13 @@ fun MidnightMintBuddy(
                 BuddyWorkingStyle.CLASSIC_GEAR -> 0f
                 BuddyWorkingStyle.LAPTOP_TYPING -> (-4.6f - abs(sin(workTimeSec * 7.25)).toFloat() * 1.4f) * workProgress
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> (-1.8f + cos(workTimeSec * 4.6).toFloat() * 0.9f) * workProgress
-                BuddyWorkingStyle.WRENCH_AND_GEAR -> (-2.2f * abs(sin(workTimeSec * 5.2)).toFloat()) * workProgress
+                BuddyWorkingStyle.TWIN_GEARS -> (-1.9f * abs(sin(workTimeSec * 3.2)).toFloat()) * workProgress
                 BuddyWorkingStyle.READING_NOTEBOOK -> (-3.4f - abs(sin(workTimeSec * 2.6)).toFloat() * 1.1f) * workProgress
                 BuddyWorkingStyle.ORBITING_IDEA_ORBS -> (-2.4f - sin(workTimeSec * 2.4).toFloat() * 1.6f) * workProgress
+                BuddyWorkingStyle.WARM_MUG_SIP -> (-1.6f - sin(workTimeSec * 2.2).toFloat() * 1.1f) * workProgress
+                BuddyWorkingStyle.MINI_TERMINAL_CURSOR -> (-3.2f - abs(sin(workTimeSec * 4.4)).toFloat() * 0.9f) * workProgress
+                BuddyWorkingStyle.SKETCHING_PENCIL -> (-2.4f - abs(sin(workTimeSec * 6.0)).toFloat() * 1.1f) * workProgress
+                BuddyWorkingStyle.TINY_TELESCOPE_SCAN -> (-2.0f + sin(workTimeSec * 2.0).toFloat() * 0.8f) * workProgress
             }
         } else {
             0f
@@ -295,9 +299,13 @@ fun MidnightMintBuddy(
                 BuddyWorkingStyle.CLASSIC_GEAR -> 0f
                 BuddyWorkingStyle.LAPTOP_TYPING -> sin(workTimeSec * 2.1).toFloat() * 1.8f * workProgress
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> sin(workTimeSec * 2.3).toFloat() * 4.2f * workProgress
-                BuddyWorkingStyle.WRENCH_AND_GEAR -> sin(workTimeSec * 5.2).toFloat() * 2.4f * workProgress
+                BuddyWorkingStyle.TWIN_GEARS -> (1.6f + sin(workTimeSec * 2.2).toFloat() * 1.8f) * workProgress
                 BuddyWorkingStyle.READING_NOTEBOOK -> sin(workTimeSec * 1.8).toFloat() * 1.6f * workProgress
                 BuddyWorkingStyle.ORBITING_IDEA_ORBS -> sin(workTimeSec * 1.5).toFloat() * 2.5f * workProgress
+                BuddyWorkingStyle.WARM_MUG_SIP -> (-1.5f + sin(workTimeSec * 1.7).toFloat() * 2.2f) * workProgress
+                BuddyWorkingStyle.MINI_TERMINAL_CURSOR -> sin(workTimeSec * 1.9).toFloat() * 1.5f * workProgress
+                BuddyWorkingStyle.SKETCHING_PENCIL -> (-2.2f + sin(workTimeSec * 4.2).toFloat() * 2.6f) * workProgress
+                BuddyWorkingStyle.TINY_TELESCOPE_SCAN -> (2.8f + sin(workTimeSec * 1.6).toFloat() * 3.0f) * workProgress
             }
         } else {
             0f
@@ -305,7 +313,10 @@ fun MidnightMintBuddy(
         val workEyeScanX = if (workProgress > 0.01f) {
             when (workStyle) {
                 BuddyWorkingStyle.CLASSIC_GEAR -> 0f
-                BuddyWorkingStyle.LAPTOP_TYPING, BuddyWorkingStyle.READING_NOTEBOOK -> {
+                BuddyWorkingStyle.LAPTOP_TYPING,
+                BuddyWorkingStyle.READING_NOTEBOOK,
+                BuddyWorkingStyle.MINI_TERMINAL_CURSOR,
+                -> {
                     val scanCycle = ((workTimeSec * 0.55f) % 1f + 1f) % 1f
                     val scan = if (scanCycle < 0.82f) {
                         -2.8f + (scanCycle / 0.82f) * 5.6f
@@ -315,8 +326,11 @@ fun MidnightMintBuddy(
                     scan * workProgress
                 }
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> sin(workTimeSec * 2.3).toFloat() * 3.1f * workProgress
-                BuddyWorkingStyle.WRENCH_AND_GEAR -> -1.4f * workProgress
+                BuddyWorkingStyle.TWIN_GEARS -> (2.0f + sin(workTimeSec * 2.2).toFloat() * 0.6f) * workProgress
                 BuddyWorkingStyle.ORBITING_IDEA_ORBS -> cos(workTimeSec * 2.4).toFloat() * 1.8f * workProgress
+                BuddyWorkingStyle.WARM_MUG_SIP -> sin(workTimeSec * 1.4).toFloat() * 1.4f * workProgress
+                BuddyWorkingStyle.SKETCHING_PENCIL -> (0.8f + sin(workTimeSec * 4.8).toFloat() * 2.4f) * workProgress
+                BuddyWorkingStyle.TINY_TELESCOPE_SCAN -> (2.4f + sin(workTimeSec * 1.8).toFloat() * 1.6f) * workProgress
             }
         } else {
             0f
@@ -324,10 +338,16 @@ fun MidnightMintBuddy(
         val workEyeScanY = if (workProgress > 0.01f) {
             when (workStyle) {
                 BuddyWorkingStyle.CLASSIC_GEAR -> 0f
-                BuddyWorkingStyle.LAPTOP_TYPING, BuddyWorkingStyle.READING_NOTEBOOK -> 2.4f * workProgress
+                BuddyWorkingStyle.LAPTOP_TYPING,
+                BuddyWorkingStyle.READING_NOTEBOOK,
+                BuddyWorkingStyle.MINI_TERMINAL_CURSOR,
+                -> 2.4f * workProgress
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> 1.8f * workProgress
                 BuddyWorkingStyle.ORBITING_IDEA_ORBS -> -1.8f * workProgress
-                BuddyWorkingStyle.WRENCH_AND_GEAR -> 0.8f * workProgress
+                BuddyWorkingStyle.TWIN_GEARS -> -1.6f * workProgress
+                BuddyWorkingStyle.WARM_MUG_SIP -> 1.6f * workProgress
+                BuddyWorkingStyle.SKETCHING_PENCIL -> 2.6f * workProgress
+                BuddyWorkingStyle.TINY_TELESCOPE_SCAN -> -1.4f * workProgress
             }
         } else {
             0f
@@ -372,7 +392,12 @@ fun MidnightMintBuddy(
         val showFrontFace = rawSpinX > 0.08f
         val antennaDeg = anim.antennaDeg() + gazeX * 1.1f + (boopPose?.antennaDeg ?: 0f)
         val antennaGlow = (boopPose?.antennaGlow ?: 0f).coerceAtLeast(
-            if (workProgress > 0.01f && (workStyle == BuddyWorkingStyle.LAPTOP_TYPING || workStyle == BuddyWorkingStyle.ORBITING_IDEA_ORBS)) {
+            if (workProgress > 0.01f && (
+                    workStyle == BuddyWorkingStyle.LAPTOP_TYPING ||
+                        workStyle == BuddyWorkingStyle.ORBITING_IDEA_ORBS ||
+                        workStyle == BuddyWorkingStyle.MINI_TERMINAL_CURSOR
+                    )
+            ) {
                 (0.42f + 0.25f * sin(workTimeSec * 4.2).toFloat()) * workProgress
             } else {
                 0f
@@ -462,8 +487,12 @@ fun MidnightMintBuddy(
                                     size = Size(faceSpec.width * s, faceSpec.height * s),
                                     cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
                                 )
-                                // Soft screen glow reflected on Buddy's visor during Laptop Working
-                                if (workProgress > 0.02f && workStyle == BuddyWorkingStyle.LAPTOP_TYPING) {
+                                // Soft screen glow reflected on Buddy's visor during Laptop / Terminal Working
+                                if (workProgress > 0.02f && (
+                                        workStyle == BuddyWorkingStyle.LAPTOP_TYPING ||
+                                            workStyle == BuddyWorkingStyle.MINI_TERMINAL_CURSOR
+                                        )
+                                ) {
                                     val shimmer = 0.78f + 0.22f * sin(workTimeSec * 9.5).toFloat() * sin(workTimeSec * 3.7).toFloat()
                                     val glowAlpha = (workProgress * shimmer * (if (isLightVisor) 0.56f else 0.44f)).coerceIn(0f, 0.65f)
                                     val visorClipPath = Path().apply {
@@ -532,6 +561,7 @@ fun MidnightMintBuddy(
 
                                         val overrideEyeStyle = when {
                                             boopPose != null && boopPose.eyeStyle != BuddyEyeStyle.DEFAULT -> boopPose.eyeStyle
+                                            workProgress > 0.35f && workStyle == BuddyWorkingStyle.WARM_MUG_SIP && sin(workTimeSec * 2.1) > 0.45 -> BuddyEyeStyle.COZY_CLOSED
                                             workProgress > 0.35f && workStyle != BuddyWorkingStyle.CLASSIC_GEAR -> BuddyEyeStyle.FOCUSED
                                             mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB && sin(idlePhaseRad * 0.9) > 0.40 -> BuddyEyeStyle.HAPPY_ARC
                                             mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK && idleDrowsyWave > 0.22f -> BuddyEyeStyle.COZY_CLOSED
@@ -539,6 +569,7 @@ fun MidnightMintBuddy(
                                         }
                                         val overrideMouthStyle = when {
                                             boopPose != null && boopPose.mouthStyle != BuddyMouthStyle.DEFAULT -> boopPose.mouthStyle
+                                            workProgress > 0.35f && workStyle == BuddyWorkingStyle.WARM_MUG_SIP -> BuddyMouthStyle.COZY
                                             workProgress > 0.35f && workStyle != BuddyWorkingStyle.CLASSIC_GEAR -> BuddyMouthStyle.FOCUSED
                                             mood == BuddyMood.IDLE && (idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB || idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK) -> BuddyMouthStyle.COZY
                                             else -> BuddyMouthStyle.DEFAULT
@@ -962,38 +993,43 @@ private fun DrawScope.drawBuddyAppendages(
         }
 
         BuddyShape.CAT -> {
-            // Pointy rounded cat ears that wiggle with leftEarDeg / rightEarDeg!
-            rotate(degrees = leftEarDeg * 0.55f, pivot = Offset(38f * s, 44f * s)) {
+            // Pointy rounded cat ears deeply anchored inside the head interior so no gap can ever
+            // open during bob, tilt, ear wiggle, or squash-and-stretch.
+            val clampedLeftDeg = (leftEarDeg * 0.42f).coerceIn(-10f, 10f)
+            val clampedRightDeg = (rightEarDeg * 0.42f).coerceIn(-10f, 10f)
+            rotate(degrees = clampedLeftDeg, pivot = Offset(42f * s, 52f * s)) {
                 val leftOuter = Path().apply {
-                    moveTo(25f * s, 52f * s)
-                    quadraticTo(25f * s, 27f * s, 32f * s, 21f * s)
-                    quadraticTo(37f * s, 17.5f * s, 43f * s, 25f * s)
-                    lineTo(52f * s, 41f * s)
+                    moveTo(28.5f * s, 62f * s)
+                    cubicTo(26.8f * s, 48f * s, 26.8f * s, 29f * s, 32.5f * s, 21.5f * s)
+                    quadraticTo(37.5f * s, 17.5f * s, 43.5f * s, 25.5f * s)
+                    lineTo(54f * s, 48f * s)
+                    lineTo(42f * s, 62f * s)
                     close()
                 }
                 val leftInner = Path().apply {
-                    moveTo(31f * s, 45f * s)
-                    quadraticTo(31f * s, 31f * s, 35f * s, 28f * s)
-                    quadraticTo(37.5f * s, 26.5f * s, 40.5f * s, 31f * s)
-                    lineTo(46f * s, 41f * s)
+                    moveTo(32.5f * s, 49f * s)
+                    quadraticTo(31.5f * s, 32f * s, 35.5f * s, 27.5f * s)
+                    quadraticTo(38.0f * s, 25.8f * s, 41.2f * s, 30.8f * s)
+                    lineTo(48f * s, 46f * s)
                     close()
                 }
                 drawPath(leftOuter, color = accentColor)
                 drawPath(leftInner, color = earAndStemColor)
             }
-            rotate(degrees = rightEarDeg * 0.55f, pivot = Offset(82f * s, 44f * s)) {
+            rotate(degrees = clampedRightDeg, pivot = Offset(78f * s, 52f * s)) {
                 val rightOuter = Path().apply {
-                    moveTo(95f * s, 52f * s)
-                    quadraticTo(95f * s, 27f * s, 88f * s, 21f * s)
-                    quadraticTo(83f * s, 17.5f * s, 77f * s, 25f * s)
-                    lineTo(68f * s, 41f * s)
+                    moveTo(91.5f * s, 62f * s)
+                    cubicTo(93.2f * s, 48f * s, 93.2f * s, 29f * s, 87.5f * s, 21.5f * s)
+                    quadraticTo(82.5f * s, 17.5f * s, 76.5f * s, 25.5f * s)
+                    lineTo(66f * s, 48f * s)
+                    lineTo(78f * s, 62f * s)
                     close()
                 }
                 val rightInner = Path().apply {
-                    moveTo(89f * s, 45f * s)
-                    quadraticTo(89f * s, 31f * s, 85f * s, 28f * s)
-                    quadraticTo(82.5f * s, 26.5f * s, 79.5f * s, 31f * s)
-                    lineTo(74f * s, 41f * s)
+                    moveTo(87.5f * s, 49f * s)
+                    quadraticTo(88.5f * s, 32f * s, 84.5f * s, 27.5f * s)
+                    quadraticTo(82.0f * s, 25.8f * s, 78.8f * s, 30.8f * s)
+                    lineTo(72f * s, 46f * s)
                     close()
                 }
                 drawPath(rightOuter, color = accentColor)
@@ -1428,18 +1464,17 @@ private fun rememberBuddyAnimationState(
     val clampedAmp = micAmplitude.coerceIn(0f, 1f)
     val timing = remember(seedKey) { computeBuddyTimingProfile(seedKey) }
 
-    // Rotate cleanly across all 5 WORKING styles per working session (never repeating back-to-back)
-    var lastWorkingStyle by remember(seedKey) { mutableStateOf<BuddyWorkingStyle?>(null) }
-    var activeWorkingStyle by remember(seedKey) {
+    // Lock ONE of all 10 WORKING styles for the entire duration of each working turn
+    // (never swaps mid-turn across THINKING <-> USING_TOOL <-> SPEAKING; picks a fresh style next turn).
+    val workingTurnLocker = remember(seedKey) {
         val initialIdx = abs(timing.seedInt) % BuddyWorkingStyle.entries.size
-        mutableStateOf(BuddyWorkingStyle.entries[initialIdx])
+        BuddyWorkingTurnLocker(initialStyle = BuddyWorkingStyle.entries[initialIdx])
     }
+    var activeWorkingStyle by remember(seedKey) { mutableStateOf(workingTurnLocker.activeStyle) }
     val workEnterAnim = remember(seedKey) { Animatable(if (mood == BuddyMood.USING_TOOL) 1f else 0f) }
     LaunchedEffect(mood, reducedMotion) {
+        activeWorkingStyle = workingTurnLocker.onMood(mood)
         if (mood == BuddyMood.USING_TOOL) {
-            val next = BuddyDelightRandomizer.nextWorkingStyle(lastWorkingStyle)
-            lastWorkingStyle = next
-            activeWorkingStyle = next
             if (reducedMotion) {
                 workEnterAnim.snapTo(1f)
             } else {

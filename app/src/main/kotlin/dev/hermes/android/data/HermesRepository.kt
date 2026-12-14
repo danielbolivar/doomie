@@ -169,6 +169,9 @@ data class AppUiState(
     val isLiveSttPreferred: Boolean = true,
     val activeVoiceAgentId: String? = null,
     val availableUpdate: ReleaseInfo? = null,
+    val previewInstallRelease: ReleaseInfo? = null,
+    val isCheckingPreviewRelease: Boolean = false,
+    val previewInstallError: String? = null,
     val updateStatusMessage: String? = null,
     val updateDownloadState: UpdateDownloadState = UpdateDownloadState.Idle,
     val changelogEntries: List<ReleaseChangelogEntry> = emptyList(),
@@ -5598,6 +5601,7 @@ class HermesRepository(
             val result = updater.fetchReleaseHistory(
                 currentVersionName = BuildConfig.VERSION_NAME,
                 limit = 20,
+                includePrereleases = BuildConfig.IS_PREVIEW_BUILD,
             )
             result.fold(
                 onSuccess = { entries ->
@@ -6596,6 +6600,7 @@ class HermesRepository(
         val result = updater.checkLatestRelease(
             currentVersionName = BuildConfig.VERSION_NAME,
             previousEtag = if (force) null else currentSettings.lastReleaseEtag,
+            previewChannel = BuildConfig.IS_PREVIEW_BUILD,
         )
         prefs.saveLastUpdateCheckAt(now)
 
@@ -6679,6 +6684,55 @@ class HermesRepository(
         updateDownloadJob?.cancel()
         updateDownloadJob = null
         _state.update { it.copy(updateDownloadState = UpdateDownloadState.Idle) }
+    }
+
+    fun fetchPreviewReleaseForInstall(onReady: () -> Unit = {}) {
+        if (_state.value.isCheckingPreviewRelease) return
+        _state.update {
+            it.copy(
+                isCheckingPreviewRelease = true,
+                previewInstallError = null,
+            )
+        }
+        scope.launch(ioDispatcher) {
+            when (val result = updater.fetchLatestPreviewRelease(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _state.update {
+                        it.copy(
+                            previewInstallRelease = result.release,
+                            isCheckingPreviewRelease = false,
+                            previewInstallError = null,
+                        )
+                    }
+                    withContext(Dispatchers.Main) { onReady() }
+                }
+                is UpdateCheckResult.Failed -> {
+                    _state.update {
+                        it.copy(
+                            isCheckingPreviewRelease = false,
+                            previewInstallError = result.message,
+                        )
+                    }
+                }
+                else -> {
+                    _state.update {
+                        it.copy(
+                            isCheckingPreviewRelease = false,
+                            previewInstallError = "No Doomie Preview release is published yet.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearPreviewInstallRelease() {
+        _state.update {
+            it.copy(
+                previewInstallRelease = null,
+                previewInstallError = null,
+            )
+        }
     }
 
     fun resetUpdateDownloadState() {

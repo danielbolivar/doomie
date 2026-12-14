@@ -958,6 +958,12 @@
     <string name="changelog_installed_badge">Installed</string>
     <string name="changelog_new_badge">New</string>
     <string name="changelog_view_on_github">View on GitHub</string>
+    <string name="changelog_early_access">Early access</string>
+    <string name="changelog_preview_pill">Preview</string>
+    <string name="changelog_preview_card_title">Try Doomie Preview</string>
+    <string name="changelog_preview_card_body">Installs side-by-side as a separate app. Your Stable Doomie stays untouched.</string>
+    <string name="changelog_install_preview">Install Preview</string>
+    <string name="changelog_preview_footer_note">Side-by-side preview · Uninstall anytime without touching Doomie</string>
     <string name="settings_open_changelog_a11y">Open changelog</string>
 
     <!-- v0.6.11: Divider-Free Tinta, P1b/K1 Composer, Kanban Picker, Share to Agent & A3 Inline Media -->

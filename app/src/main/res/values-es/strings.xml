@@ -958,6 +958,12 @@
     <string name="changelog_installed_badge">Instalada</string>
     <string name="changelog_new_badge">Nueva</string>
     <string name="changelog_view_on_github">Ver en GitHub</string>
+    <string name="changelog_early_access">Acceso anticipado</string>
+    <string name="changelog_preview_pill">Preview</string>
+    <string name="changelog_preview_card_title">Probar Doomie Preview</string>
+    <string name="changelog_preview_card_body">Se instala en paralelo como una app separada. Tu Doomie estable queda intacto.</string>
+    <string name="changelog_install_preview">Instalar Preview</string>
+    <string name="changelog_preview_footer_note">Preview en paralelo · Desinstálala cuando quieras sin tocar Doomie</string>
     <string name="settings_open_changelog_a11y">Abrir historial de cambios</string>
 
     <!-- v0.6.11: Tinta sin líneas, Compositor P1b/K1, Selector Kanban, Compartir a Agente y A3 Inline -->

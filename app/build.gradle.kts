@@ -54,7 +54,7 @@ android {
     val envVersionName = providers.environmentVariable("HERMES_VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
 
     defaultConfig {
-        applicationId = "dev.hermes.android"
+        applicationId = "dev.doomie.app"
         minSdk = 26
         targetSdk = 37
         versionCode = envVersionCode ?: 63
@@ -62,6 +62,21 @@ android {
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    flavorDimensions += "channel"
+    productFlavors {
+        create("stable") {
+            dimension = "channel"
+            buildConfigField("boolean", "IS_PREVIEW_BUILD", "false")
+            buildConfigField("String", "RELEASE_CHANNEL", "\"stable\"")
+        }
+        create("preview") {
+            dimension = "channel"
+            applicationIdSuffix = ".preview"
+            buildConfigField("boolean", "IS_PREVIEW_BUILD", "true")
+            buildConfigField("String", "RELEASE_CHANNEL", "\"preview\"")
         }
     }
 

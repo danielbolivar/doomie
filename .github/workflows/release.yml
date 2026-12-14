@@ -8,9 +8,46 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  channel:
+    name: Resolve Release Channel
+    runs-on: ubuntu-latest
+    outputs:
+      is_preview: ${{ steps.detect.outputs.is_preview }}
+      flavor: ${{ steps.detect.outputs.flavor }}
+      assemble_task: ${{ steps.detect.outputs.assemble_task }}
+      test_task: ${{ steps.detect.outputs.test_task }}
+      apk_prefix: ${{ steps.detect.outputs.apk_prefix }}
+      make_latest: ${{ steps.detect.outputs.make_latest }}
+    steps:
+      - name: Detect Stable vs Preview tag
+        id: detect
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" == *-preview.* ]] || [[ "$TAG" == *-preview ]]; then
+            echo "is_preview=true" >> "$GITHUB_OUTPUT"
+            echo "flavor=preview" >> "$GITHUB_OUTPUT"
+            echo "assemble_task=:app:assemblePreviewRelease" >> "$GITHUB_OUTPUT"
+            echo "test_task=:app:testPreviewDebugUnitTest" >> "$GITHUB_OUTPUT"
+            echo "apk_prefix=doomie-preview" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_preview=false" >> "$GITHUB_OUTPUT"
+            echo "flavor=stable" >> "$GITHUB_OUTPUT"
+            echo "assemble_task=:app:assembleStableRelease" >> "$GITHUB_OUTPUT"
+            echo "test_task=:app:testStableDebugUnitTest" >> "$GITHUB_OUTPUT"
+            echo "apk_prefix=doomie" >> "$GITHUB_OUTPUT"
+            echo "make_latest=true" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
     name: Run Unit Tests
+    needs: [channel]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -28,11 +65,12 @@ jobs:
           :core:protocol:test
           :core:database:testDebugUnitTest
           :core:updater:testDebugUnitTest
-          :app:testDebugUnitTest
+          ${{ needs.channel.outputs.test_task }}
           --stacktrace
 
   build-release:
-    name: Build Release APK
+    name: Build ${{ needs.channel.outputs.flavor }} Release APK
+    needs: [channel]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -41,7 +79,6 @@ jobs:
       - name: Set up Android & Gradle
         uses: ./.github/actions/setup-android
         with:
-          # Allow release builds to persist release-variant build cache entries across tags
           cache-read-only: false
 
       - name: Decode signing keystore (if secrets configured)
@@ -68,18 +105,20 @@ jobs:
           HERMES_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           VERSION_CLEAN="${HERMES_VERSION_NAME#v}"
-          HERMES_VERSION_NAME="$VERSION_CLEAN" ./gradlew :app:assembleRelease --stacktrace
+          HERMES_VERSION_NAME="$VERSION_CLEAN" ./gradlew ${{ needs.channel.outputs.assemble_task }} --stacktrace
 
       - name: Prepare release artifacts & SHA256SUMS.txt
         env:
           TAG: ${{ github.ref_name }}
+          FLAVOR: ${{ needs.channel.outputs.flavor }}
+          APK_PREFIX: ${{ needs.channel.outputs.apk_prefix }}
         run: |
           mkdir -p dist
-          VERSION_CLEAN="${TAG#v}"
+          APK_DIR="app/build/outputs/apk/${FLAVOR}/release"
           if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            cp app/build/outputs/apk/release/app-release.apk "dist/doomie-${VERSION_CLEAN}-release.apk"
+            cp "${APK_DIR}/app-${FLAVOR}-release.apk" "dist/${APK_PREFIX}-${TAG}-release.apk"
           else
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/doomie-${VERSION_CLEAN}-unsigned.apk"
+            cp "${APK_DIR}/app-${FLAVOR}-release-unsigned.apk" "dist/${APK_PREFIX}-${TAG}-unsigned.apk"
           fi
           (cd dist && sha256sum doomie-*.apk > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
@@ -94,7 +133,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [verify, build-release]
+    needs: [channel, verify, build-release]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -143,6 +182,8 @@ jobs:
         with:
           body_path: dist/RELEASE_NOTES.md
           generate_release_notes: false
+          prerelease: ${{ needs.channel.outputs.is_preview == 'true' }}
+          make_latest: ${{ needs.channel.outputs.make_latest }}
           files: |
             dist/doomie-*.apk
             dist/SHA256SUMS.txt

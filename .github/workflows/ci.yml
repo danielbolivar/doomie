@@ -2,14 +2,14 @@ name: Android CI
 
 on:
   push:
-    branches: [main]
+    branches: [develop, main]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
       - "assets/**"
       - "LICENSE"
   pull_request:
-    branches: [main]
+    branches: [develop, main]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -18,7 +18,7 @@ on:
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   unit-tests:
@@ -33,14 +33,14 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
-      - name: Run unit tests
+      - name: Run fast unit tests
         run: >
           ./gradlew
           :core:model:test
           :core:protocol:test
           :core:database:testDebugUnitTest
           :core:updater:testDebugUnitTest
-          :app:testDebugUnitTest
+          :app:testStableDebugUnitTest
           --stacktrace
 
   lint:
@@ -56,26 +56,4 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Run Android Lint
-        run: ./gradlew lintDebug --stacktrace
-
-  debug-apk:
-    name: Build Debug APK
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Android & Gradle
-        uses: ./.github/actions/setup-android
-        with:
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
-
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: doomie-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+        run: ./gradlew :app:lintStableDebug --stacktrace
