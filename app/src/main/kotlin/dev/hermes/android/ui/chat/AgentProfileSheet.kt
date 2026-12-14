@@ -842,12 +842,17 @@ fun BuddyVisorSwatchesRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
+                    val swatchBorder = if (colors.isDark && (visorHex and 0xFFFFFFL) == 0x09090BL) {
+                        Color.White.copy(alpha = 0.34f)
+                    } else {
+                        colors.hairlineStrong
+                    }
                     Box(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
                             .background(visorColor)
-                            .border(0.75.dp, colors.hairlineStrong, CircleShape),
+                            .border(0.85.dp, swatchBorder, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isSelected) {

@@ -120,6 +120,7 @@ import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AgentPickerFieldRow
+import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.SingleAgentPickerSheet
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
@@ -457,33 +458,40 @@ fun ProjectKanbanBoard(
                 }
             }
 
-            // S3 Flat Tonal Stage Selector Rail (auto-scrolls with pager)
-            LazyRow(
-                state = pillListState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("kanban_stage_pill_rail"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // UX-08: S3 Flat Tonal Stage Selector Rail with dynamic left & right edge fade
+            HorizontalEdgeFadeBox(
+                showStartFade = pillListState.canScrollBackward,
+                showEndFade = pillListState.canScrollForward,
+                color = colors.bg,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                itemsIndexed(stages, key = { _, stage -> stage.wireValue }) { idx, stage ->
-                    val count = kanbanState.tasks.count { it.stage == stage }
-                    KanbanS3StagePill(
-                        label = kanbanStageLabel(stage),
-                        count = count,
-                        selected = pagerState.currentPage == idx,
-                        highlightAmber = stage == KanbanStage.BLOCKED && count > 0,
-                        onClick = {
-                            if (pagerState.currentPage != idx) {
-                                MintHaptics.tap(view)
-                                coroutineScope.launch {
-                                    pagerState.animateScrollToPage(idx)
+                LazyRow(
+                    state = pillListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("kanban_stage_pill_rail"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    itemsIndexed(stages, key = { _, stage -> stage.wireValue }) { idx, stage ->
+                        val count = kanbanState.tasks.count { it.stage == stage }
+                        KanbanS3StagePill(
+                            label = kanbanStageLabel(stage),
+                            count = count,
+                            selected = pagerState.currentPage == idx,
+                            highlightAmber = stage == KanbanStage.BLOCKED && count > 0,
+                            onClick = {
+                                if (pagerState.currentPage != idx) {
+                                    MintHaptics.tap(view)
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(idx)
+                                    }
                                 }
-                            }
-                        },
-                        modifier = Modifier.testTag("kanban_stage_pill_${stage.wireValue}"),
-                    )
+                            },
+                            modifier = Modifier.testTag("kanban_stage_pill_${stage.wireValue}"),
+                        )
+                    }
                 }
             }
 
@@ -497,11 +505,11 @@ fun ProjectKanbanBoard(
                 )
             }
 
-            // Vista 1 Column Pager: active column ~86% width with next column peeking on the right
+            // UX-08: Clean full-width column pager (zero left sliver bleed from previous column)
             HorizontalPager(
                 state = pagerState,
-                contentPadding = PaddingValues(start = 16.dp, end = 44.dp),
-                pageSpacing = 10.dp,
+                contentPadding = PaddingValues(0.dp),
+                pageSpacing = 12.dp,
                 beyondViewportPageCount = 1,
                 modifier = Modifier
                     .weight(1f)
@@ -518,6 +526,7 @@ fun ProjectKanbanBoard(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(MintShapes.lg))
                         .background(colors.surface)
                         .padding(horizontal = 12.dp, vertical = 12.dp),

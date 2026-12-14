@@ -122,6 +122,7 @@ import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.core.model.ThemeMode
+import dev.hermes.android.core.model.TimeFormatMode
 import dev.hermes.android.core.protocol.HermesQrParser
 import dev.hermes.android.data.AppUiState
 import dev.hermes.android.data.HermesRepository
@@ -153,6 +154,7 @@ import dev.hermes.android.ui.settings.SettingsConnectScreen
 import dev.hermes.android.ui.settings.SettingsSection
 import dev.hermes.android.ui.theme.LocalAnimatedVisibilityScope
 import dev.hermes.android.ui.theme.LocalReducedMotion
+import dev.hermes.android.ui.theme.LocalUse24HourClock
 import dev.hermes.android.ui.theme.LocalSharedTransitionScope
 import dev.hermes.android.ui.theme.MidnightMintTheme
 import dev.hermes.android.ui.theme.MintHaptics
@@ -319,6 +321,7 @@ fun HermesApp(
 
     CompositionLocalProvider(
         LocalGlobalBuddyVisorColor provides Color(state.settings.globalBuddyVisorHex),
+        LocalUse24HourClock provides (state.settings.timeFormatMode == TimeFormatMode.TWENTY_FOUR_HOUR),
     ) {
     MidnightMintTheme(themeMode = state.settings.themeMode) {
         val colors = Tinta.colors
@@ -1374,6 +1377,7 @@ fun HermesApp(
                         onSetShowUsageMetrics = repository::setShowUsageMetrics,
                         onSetStreamRepliesLive = repository::setStreamRepliesLive,
                         onSetShowSilentAcknowledgements = repository::setShowSilentAcknowledgements,
+                        onSetTimeFormatMode = repository::setTimeFormatMode,
                         onOpenChangelog = {
                             repository.loadChangelog(force = false)
                             pushRoute(ScreenRoute.Changelog)

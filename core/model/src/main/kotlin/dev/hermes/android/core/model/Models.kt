@@ -87,6 +87,12 @@ enum class ThemeMode {
 }
 
 @Serializable
+enum class TimeFormatMode {
+    TWELVE_HOUR,
+    TWENTY_FOUR_HOUR,
+}
+
+@Serializable
 enum class BusySendBehavior {
     STEER,
     QUEUE,

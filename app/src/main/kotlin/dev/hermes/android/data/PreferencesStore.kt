@@ -20,6 +20,7 @@ import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SavedServerEntry
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ThemeMode
+import dev.hermes.android.core.model.TimeFormatMode
 import dev.hermes.android.core.protocol.HermesJson
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -60,6 +61,7 @@ data class StoredSettings(
     val showUsageMetrics: Boolean = false,
     val streamRepliesLive: Boolean = false,
     val showSilentAcknowledgements: Boolean = false,
+    val timeFormatMode: TimeFormatMode = TimeFormatMode.TWENTY_FOUR_HOUR,
     val globalBuddyVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
     val busySendBehavior: BusySendBehavior = BusySendBehavior.STEER,
     val universalSearchEnabled: Boolean = true,
@@ -106,6 +108,7 @@ class PreferencesStore(
         val STT_ENGINE_MODE = stringPreferencesKey("stt_engine_mode")
         val LAST_NOTIFIED_SIGNATURES = stringSetPreferencesKey("last_notified_signatures")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val TIME_FORMAT_MODE = stringPreferencesKey("time_format_mode")
         val NOTIFICATION_SCOPE = stringPreferencesKey("notification_scope")
         val NOTIFIED_AGENT_IDS = stringSetPreferencesKey("notified_agent_ids")
         val BACKGROUND_SYNC_MODE = stringPreferencesKey("background_sync_mode")
@@ -237,6 +240,9 @@ class PreferencesStore(
             showUsageMetrics = prefs[Keys.SHOW_USAGE_METRICS] ?: false,
             streamRepliesLive = prefs[Keys.STREAM_REPLIES_LIVE] ?: false,
             showSilentAcknowledgements = prefs[Keys.SHOW_SILENT_ACKNOWLEDGEMENTS] ?: false,
+            timeFormatMode = prefs[Keys.TIME_FORMAT_MODE]
+                ?.let { raw -> TimeFormatMode.entries.firstOrNull { it.name == raw } }
+                ?: TimeFormatMode.TWENTY_FOUR_HOUR,
             globalBuddyVisorHex = prefs[Keys.GLOBAL_BUDDY_VISOR_HEX] ?: DEFAULT_BUDDY_VISOR_HEX,
             busySendBehavior = prefs[Keys.BUSY_SEND_BEHAVIOR]
                 ?.let { raw -> BusySendBehavior.entries.firstOrNull { it.name == raw } }
@@ -570,6 +576,13 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.SHOW_USAGE_METRICS] = enabled
+        }
+    }
+
+    suspend fun setTimeFormatMode(mode: TimeFormatMode) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.TIME_FORMAT_MODE] = mode.name
         }
     }
 

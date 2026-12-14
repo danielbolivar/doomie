@@ -98,12 +98,14 @@ import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
+import dev.hermes.android.core.model.TimestampFormat
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.ProjectBuddyBadge
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
+import dev.hermes.android.ui.theme.LocalUse24HourClock
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
@@ -823,8 +825,9 @@ private fun ProjectChatsList(
                                         )
                                     }
                                     if (summary.lastActiveLabel.isNotBlank()) {
+                                        val use24Hour = LocalUse24HourClock.current
                                         Text(
-                                            text = summary.lastActiveLabel,
+                                            text = TimestampFormat.formatForDisplay(summary.lastActiveLabel, use24Hour),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.inkMuted,
                                         )

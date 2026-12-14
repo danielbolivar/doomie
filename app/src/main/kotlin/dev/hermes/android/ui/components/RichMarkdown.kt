@@ -1005,8 +1005,13 @@ private fun AnnotatedString.Builder.appendMentionsOnly(
     }
     var cursor = 0
     matches.forEach { match ->
-        if (match.start > cursor) {
-            append(text.substring(cursor, match.start))
+        val hasFlankingBackticks = match.start > cursor &&
+            text[match.start - 1] == '`' &&
+            match.end < text.length &&
+            text[match.end] == '`'
+        val sliceEnd = if (hasFlankingBackticks) match.start - 1 else match.start
+        if (sliceEnd > cursor) {
+            append(text.substring(cursor, sliceEnd))
         }
         val tint = mentionAccents[match.key] ?: defaultAccent
         val mentionStyle = SpanStyle(
@@ -1036,7 +1041,7 @@ private fun AnnotatedString.Builder.appendMentionsOnly(
                 append(mentionText)
             }
         }
-        cursor = match.end
+        cursor = if (hasFlankingBackticks) match.end + 1 else match.end
     }
     if (cursor < text.length) {
         append(text.substring(cursor))
@@ -1185,16 +1190,35 @@ fun buildInlineAnnotatedString(
                             onMentionAgentClick = onMentionAgentClick,
                         )
                     }
-                    is InlineSpan.Code -> withStyle(
-                        SpanStyle(
-                            fontFamily = HermesMonoFamily,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (span.bold) FontWeight.SemiBold else null,
-                            background = codeBackground,
-                            color = colors.ink,
-                        ),
-                    ) {
-                        append(" ${span.text} ")
+                    is InlineSpan.Code -> {
+                        val trimmedCode = span.text.trim()
+                        val codeMentions = if (trimmedCode.startsWith("@")) {
+                            findMentionMatches(trimmedCode, mentionAccents.keys)
+                        } else {
+                            emptyList()
+                        }
+                        if (codeMentions.size == 1 && codeMentions[0].start == 0 && codeMentions[0].end == trimmedCode.length) {
+                            appendMentionsOnly(
+                                text = trimmedCode,
+                                mentionAccents = mentionAccents,
+                                defaultAccent = colors.accent,
+                                isDark = colors.isDark,
+                                mentionAgentIds = mentionAgentIds,
+                                onMentionAgentClick = onMentionAgentClick,
+                            )
+                        } else {
+                            withStyle(
+                                SpanStyle(
+                                    fontFamily = HermesMonoFamily,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (span.bold) FontWeight.SemiBold else null,
+                                    background = codeBackground,
+                                    color = colors.ink,
+                                ),
+                            ) {
+                                append(" ${span.text} ")
+                            }
+                        }
                     }
                     is InlineSpan.Link -> {
                         withLink(

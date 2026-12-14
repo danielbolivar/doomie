@@ -3,6 +3,7 @@ package dev.hermes.android.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -15,9 +16,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,8 +36,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -114,8 +123,8 @@ fun RollingCounterText(
 }
 
 /**
- * Subtle vertical dissolve gradient so scrolling lists melt cleanly behind the floating dock
- * or chat composer instead of clipping abruptly.
+ * Subtle vertical dissolve gradient so scrolling lists melt cleanly behind the floating dock,
+ * chat composer, or system gesture bar instead of clipping abruptly.
  */
 @Composable
 fun EdgeFadeOverlay(
@@ -123,17 +132,122 @@ fun EdgeFadeOverlay(
     height: Dp = 26.dp,
     fromBottom: Boolean = true,
     color: Color = Tinta.colors.bg,
+    includeNavigationBar: Boolean = false,
 ) {
-    val colors = if (fromBottom) {
-        listOf(Color.Transparent, color.copy(alpha = 0.88f), color)
+    val navBottom = if (includeNavigationBar && fromBottom) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     } else {
-        listOf(color, color.copy(alpha = 0.88f), Color.Transparent)
+        0.dp
+    }
+    val totalHeight = height + navBottom
+    val brush = if (fromBottom) {
+        if (navBottom > 0.dp) {
+            val fadeRatio = (height.value / totalHeight.value).coerceIn(0.25f, 0.95f)
+            Brush.verticalGradient(
+                0.0f to Color.Transparent,
+                (fadeRatio * 0.65f) to color.copy(alpha = 0.80f),
+                fadeRatio to color,
+                1.0f to color,
+            )
+        } else {
+            Brush.verticalGradient(listOf(Color.Transparent, color.copy(alpha = 0.88f), color))
+        }
+    } else {
+        Brush.verticalGradient(listOf(color, color.copy(alpha = 0.88f), Color.Transparent))
     }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(height)
-            .background(Brush.verticalGradient(colors)),
+            .height(totalHeight)
+            .background(brush),
+    )
+}
+
+/**
+ * Full-bleed bottom scrim starting ~28dp above the floating Morph Dock and dissolving into
+ * 100% opaque [color] behind both the dock and the system navigation/gesture bar.
+ * Never wrap with navigationBarsPadding() so zero ghost strip leaks underneath.
+ */
+@Composable
+fun DockScrimOverlay(
+    modifier: Modifier = Modifier,
+    aboveNavBarHeight: Dp = 104.dp,
+    color: Color = Tinta.colors.bg,
+) {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val totalHeight = aboveNavBarHeight + navBottom
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(totalHeight)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.26f to color.copy(alpha = 0.78f),
+                    0.46f to color,
+                    1.0f to color,
+                ),
+            ),
+    )
+}
+
+/**
+ * Consistent horizontal edge-fade container for scrolling rows (`LazyRow` or `horizontalScroll`).
+ * Dynamically dissolves both leading and trailing edges into [color] whenever content overflows
+ * on either side, using the exact same feathering width and timing across the entire app.
+ */
+@Composable
+fun HorizontalEdgeFadeBox(
+    showStartFade: Boolean,
+    showEndFade: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color = Tinta.colors.bg,
+    fadeWidth: Dp = 26.dp,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val startAlpha by animateFloatAsState(
+        targetValue = if (showStartFade) 1f else 0f,
+        animationSpec = tween(140),
+        label = "horizontal-edge-fade-start",
+    )
+    val endAlpha by animateFloatAsState(
+        targetValue = if (showEndFade) 1f else 0f,
+        animationSpec = tween(140),
+        label = "horizontal-edge-fade-end",
+    )
+    Box(
+        modifier = modifier.drawWithContent {
+            drawContent()
+            val w = fadeWidth.toPx().coerceAtMost(size.width / 2f)
+            if (w > 0f && startAlpha > 0.01f) {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0.0f to color.copy(alpha = color.alpha * startAlpha),
+                        0.42f to color.copy(alpha = color.alpha * 0.72f * startAlpha),
+                        1.0f to Color.Transparent,
+                        startX = 0f,
+                        endX = w,
+                    ),
+                    topLeft = Offset.Zero,
+                    size = Size(w, size.height),
+                )
+            }
+            if (w > 0f && endAlpha > 0.01f) {
+                val left = size.width - w
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0.0f to Color.Transparent,
+                        0.58f to color.copy(alpha = color.alpha * 0.72f * endAlpha),
+                        1.0f to color.copy(alpha = color.alpha * endAlpha),
+                        startX = left,
+                        endX = size.width,
+                    ),
+                    topLeft = Offset(left, 0f),
+                    size = Size(w, size.height),
+                )
+            }
+        },
+        content = content,
     )
 }
 

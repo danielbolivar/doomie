@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -65,6 +66,7 @@ import dev.hermes.android.core.model.HermesProject
 import dev.hermes.android.core.model.KanbanStage
 import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.ProjectKanbanState
+import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
@@ -266,65 +268,83 @@ fun KanbanPickerScreen(
 
                 // Board filter chips (shown when 2+ boards have tasks)
                 if (availableBoards.size > 1) {
-                    LazyRow(
+                    val boardFilterState = rememberLazyListState()
+                    HorizontalEdgeFadeBox(
+                        showStartFade = boardFilterState.canScrollBackward,
+                        showEndFade = boardFilterState.canScrollForward,
+                        color = colors.bg,
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        item(key = "board_all") {
-                            PickerFilterChip(
-                                label = stringResource(R.string.kanban_picker_all_boards),
-                                selected = selectedProjectId == null,
-                                onClick = {
-                                    MintHaptics.tick(view)
-                                    selectedProjectId = null
-                                },
-                                testTag = "kanban_picker_board_all",
-                            )
-                        }
-                        items(availableBoards, key = { it.first }) { (projectId, projectLabel) ->
-                            PickerFilterChip(
-                                label = projectLabel,
-                                selected = selectedProjectId == projectId,
-                                onClick = {
-                                    MintHaptics.tick(view)
-                                    selectedProjectId = if (selectedProjectId == projectId) null else projectId
-                                },
-                                testTag = "kanban_picker_board_$projectId",
-                            )
+                        LazyRow(
+                            state = boardFilterState,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            item(key = "board_all") {
+                                PickerFilterChip(
+                                    label = stringResource(R.string.kanban_picker_all_boards),
+                                    selected = selectedProjectId == null,
+                                    onClick = {
+                                        MintHaptics.tick(view)
+                                        selectedProjectId = null
+                                    },
+                                    testTag = "kanban_picker_board_all",
+                                )
+                            }
+                            items(availableBoards, key = { it.first }) { (projectId, projectLabel) ->
+                                PickerFilterChip(
+                                    label = projectLabel,
+                                    selected = selectedProjectId == projectId,
+                                    onClick = {
+                                        MintHaptics.tick(view)
+                                        selectedProjectId = if (selectedProjectId == projectId) null else projectId
+                                    },
+                                    testTag = "kanban_picker_board_$projectId",
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                 }
 
                 // Stage filter chips
-                LazyRow(
+                val stageFilterState = rememberLazyListState()
+                HorizontalEdgeFadeBox(
+                    showStartFade = stageFilterState.canScrollBackward,
+                    showEndFade = stageFilterState.canScrollForward,
+                    color = colors.bg,
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    item(key = "stage_all") {
-                        PickerFilterChip(
-                            label = stringResource(R.string.kanban_picker_all_stages),
-                            selected = selectedStage == null,
-                            onClick = {
-                                MintHaptics.tick(view)
-                                selectedStageName = null
-                            },
-                            testTag = "kanban_picker_stage_all",
-                        )
-                    }
-                    items(PickerFilterStages, key = { it.name }) { stage ->
-                        PickerFilterChip(
-                            label = kanbanStageLabel(stage),
-                            selected = selectedStage == stage,
-                            dotColor = kanbanStageDotColor(stage),
-                            onClick = {
-                                MintHaptics.tick(view)
-                                selectedStageName = if (selectedStage == stage) null else stage.name
-                            },
-                            testTag = "kanban_picker_stage_${stage.wireValue}",
-                        )
+                    LazyRow(
+                        state = stageFilterState,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        item(key = "stage_all") {
+                            PickerFilterChip(
+                                label = stringResource(R.string.kanban_picker_all_stages),
+                                selected = selectedStage == null,
+                                onClick = {
+                                    MintHaptics.tick(view)
+                                    selectedStageName = null
+                                },
+                                testTag = "kanban_picker_stage_all",
+                            )
+                        }
+                        items(PickerFilterStages, key = { it.name }) { stage ->
+                            PickerFilterChip(
+                                label = kanbanStageLabel(stage),
+                                selected = selectedStage == stage,
+                                dotColor = kanbanStageDotColor(stage),
+                                onClick = {
+                                    MintHaptics.tick(view)
+                                    selectedStageName = if (selectedStage == stage) null else stage.name
+                                },
+                                testTag = "kanban_picker_stage_${stage.wireValue}",
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))

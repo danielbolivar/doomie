@@ -57,6 +57,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +69,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarToday
@@ -157,6 +161,7 @@ import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.SttEngineMode
 import dev.hermes.android.core.model.ThemeMode
+import dev.hermes.android.core.model.TimeFormatMode
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.notifications.NotificationChannels
@@ -165,6 +170,7 @@ import dev.hermes.android.shortcuts.DoomieAppIconManager
 import dev.hermes.android.ui.chat.BuddyVisorSwatchesRow
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AgentPickerFieldRow
+import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.MultiAgentPickerFieldRow
 import dev.hermes.android.ui.components.MultiAgentPickerSheet
@@ -230,6 +236,7 @@ fun SettingsConnectScreen(
     onSetShowUsageMetrics: (Boolean) -> Unit = {},
     onSetStreamRepliesLive: (Boolean) -> Unit = {},
     onSetShowSilentAcknowledgements: (Boolean) -> Unit = {},
+    onSetTimeFormatMode: (TimeFormatMode) -> Unit = {},
     onOpenChangelog: () -> Unit = {},
     onSetBusySendBehavior: (BusySendBehavior) -> Unit = {},
     onSetShowGroups: (Boolean) -> Unit = {},
@@ -640,7 +647,7 @@ fun SettingsConnectScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        DoomieB1Badge(size = 38.dp)
+                                        DoomieB1Badge(size = 34.dp)
 
                                         Column(
                                             modifier = Modifier.weight(1f),
@@ -733,6 +740,7 @@ fun SettingsConnectScreen(
                                 onSetShowUsageMetrics = onSetShowUsageMetrics,
                                 onSetStreamRepliesLive = onSetStreamRepliesLive,
                                 onSetShowSilentAcknowledgements = onSetShowSilentAcknowledgements,
+                                onSetTimeFormatMode = onSetTimeFormatMode,
                             )
                         }
 
@@ -1019,6 +1027,7 @@ private fun AppearanceSubpageContent(
     onSetShowUsageMetrics: (Boolean) -> Unit,
     onSetStreamRepliesLive: (Boolean) -> Unit,
     onSetShowSilentAcknowledgements: (Boolean) -> Unit,
+    onSetTimeFormatMode: (TimeFormatMode) -> Unit = {},
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
@@ -1054,12 +1063,12 @@ private fun AppearanceSubpageContent(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = stringResource(R.string.settings_appearance),
+                    text = stringResource(R.string.settings_theme_title),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.ink,
                 )
                 Text(
-                    text = stringResource(R.string.settings_appearance_subtitle),
+                    text = stringResource(R.string.settings_theme_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkMuted,
                 )
@@ -1144,6 +1153,59 @@ private fun AppearanceSubpageContent(
                     }
                 }
             }
+        }
+    }
+
+    // 1b. Time format selector (smooth physics-driven sliding pill: 12-hour vs 24-hour)
+    TintaSettingsBlock {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_time_format_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.ink,
+                )
+                AnimatedContent(
+                    targetState = settings.timeFormatMode,
+                    transitionSpec = {
+                        fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                    },
+                    label = "time-format-desc",
+                ) { mode ->
+                    Text(
+                        text = stringResource(
+                            if (mode == TimeFormatMode.TWELVE_HOUR) {
+                                R.string.settings_time_format_12h_desc
+                            } else {
+                                R.string.settings_time_format_24h_desc
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+            TintaSegmentedControl(
+                options = listOf(
+                    Triple(TimeFormatMode.TWELVE_HOUR, stringResource(R.string.settings_time_format_12h), "settings_time_format_12h"),
+                    Triple(TimeFormatMode.TWENTY_FOUR_HOUR, stringResource(R.string.settings_time_format_24h), "settings_time_format_24h"),
+                ),
+                selected = settings.timeFormatMode,
+                onSelect = { mode ->
+                    MintHaptics.segmentTick(view)
+                    onSetTimeFormatMode(mode)
+                },
+            )
         }
     }
 
@@ -1252,11 +1314,13 @@ private fun AppearanceSubpageContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1288,89 +1352,99 @@ private fun AppearanceSubpageContent(
             }
 
             val iconUpdatedTemplate = stringResource(R.string.settings_app_icon_updated, "%s")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            val appIconListState = rememberLazyListState()
+            HorizontalEdgeFadeBox(
+                showStartFade = appIconListState.canScrollBackward,
+                showEndFade = appIconListState.canScrollForward,
+                color = colors.surface,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                DoomieAppIcon.entries.forEach { option ->
-                    val selected = activeAppIcon == option
-                    val optionLabel = stringResource(option.labelRes)
-                    val tileInteraction = remember { MutableInteractionSource() }
-                    val cushionColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
-                        } else {
-                            colors.surfaceElevated
-                        },
-                        animationSpec = tween(180),
-                        label = "appIconCushion",
-                    )
-                    Column(
-                        modifier = Modifier
-                            .tactilePress(tileInteraction, 0.94f)
-                            .clip(RoundedCornerShape(MintShapes.md))
-                            .clickable(interactionSource = tileInteraction, indication = null) {
-                                if (activeAppIcon != option) {
-                                    MintHaptics.confirm(view)
-                                    if (DoomieAppIconManager.applyIcon(context, option)) {
-                                        activeAppIcon = option
-                                        iconFeedbackLabel = iconUpdatedTemplate.replace("%s", optionLabel)
-                                        iconChangeTick++
-                                    }
-                                } else {
-                                    MintHaptics.tap(view)
-                                }
-                            }
-                            .padding(horizontal = 2.dp, vertical = 4.dp)
-                            .testTag("settings_app_icon_${option.name.lowercase()}"),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
+                LazyRow(
+                    state = appIconListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_app_icon_row"),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(DoomieAppIcon.entries, key = { it.name }) { option ->
+                        val selected = activeAppIcon == option
+                        val optionLabel = stringResource(option.labelRes)
+                        val tileInteraction = remember { MutableInteractionSource() }
+                        val cushionColor by animateColorAsState(
+                            targetValue = if (selected) {
+                                colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
+                            } else {
+                                colors.surfaceElevated
+                            },
+                            animationSpec = tween(180),
+                            label = "appIconCushion",
+                        )
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(19.dp))
-                                .background(cushionColor)
-                                .padding(5.dp),
-                            contentAlignment = Alignment.Center,
+                                .tactilePress(tileInteraction, 0.94f)
+                                .clip(RoundedCornerShape(MintShapes.md))
+                                .clickable(interactionSource = tileInteraction, indication = null) {
+                                    if (activeAppIcon != option) {
+                                        MintHaptics.confirm(view)
+                                        if (DoomieAppIconManager.applyIcon(context, option)) {
+                                            activeAppIcon = option
+                                            iconFeedbackLabel = iconUpdatedTemplate.replace("%s", optionLabel)
+                                            iconChangeTick++
+                                        }
+                                    } else {
+                                        MintHaptics.tap(view)
+                                    }
+                                }
+                                .padding(horizontal = 2.dp, vertical = 4.dp)
+                                .testTag("settings_app_icon_${option.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .background(Color(option.bgHex)),
+                                    .clip(RoundedCornerShape(19.dp))
+                                    .background(cushionColor)
+                                    .padding(5.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                androidx.compose.runtime.CompositionLocalProvider(
-                                    dev.hermes.android.ui.components.LocalGlobalBuddyVisorColor provides null,
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(Color(option.bgHex)),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    MidnightMintBuddy(
-                                        mood = BuddyMood.IDLE,
-                                        size = 38.dp,
-                                        accentColor = Color(option.bodyHex),
-                                        visorColor = Color(option.visorHex),
-                                        shape = BuddyShape.CLASSIC,
-                                        animationSeed = "icon-${option.name}",
-                                        showDisc = false,
-                                    )
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        dev.hermes.android.ui.components.LocalGlobalBuddyVisorColor provides null,
+                                    ) {
+                                        MidnightMintBuddy(
+                                            mood = BuddyMood.IDLE,
+                                            size = 38.dp,
+                                            accentColor = Color(option.bodyHex),
+                                            visorColor = Color(option.visorHex),
+                                            shape = BuddyShape.CLASSIC,
+                                            animationSeed = "icon-${option.name}",
+                                            showDisc = false,
+                                        )
+                                    }
                                 }
                             }
+                            Text(
+                                text = optionLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (selected) colors.ink else colors.inkMuted,
+                                maxLines = 1,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.accent else Color.Transparent),
+                            )
                         }
-                        Text(
-                            text = optionLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (selected) colors.ink else colors.inkMuted,
-                            maxLines = 1,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) colors.accent else Color.Transparent),
-                        )
                     }
                 }
             }
@@ -1379,6 +1453,7 @@ private fun AppearanceSubpageContent(
                 visible = iconFeedbackLabel != null,
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(220)),
+                modifier = Modifier.padding(horizontal = 16.dp),
             ) {
                 Text(
                     text = iconFeedbackLabel.orEmpty(),
@@ -1551,6 +1626,8 @@ private fun NotificationsSubpageContent(
                             subtitle = customSummary,
                             testTag = "notif_custom_agent_dropdown",
                             onClick = { showNotifAgentsPicker = true },
+                            containerColor = Color.Transparent,
+                            horizontalPadding = 0.dp,
                         )
                     }
                 }
@@ -1651,6 +1728,12 @@ private fun NotificationsSubpageContent(
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.ink,
                                 modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = colors.inkDim,
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }
@@ -2407,28 +2490,35 @@ private fun tintaSwitchColors() = SwitchDefaults.colors(
  */
 @Composable
 fun DoomieB1Badge(
-    size: Dp = 38.dp,
+    size: Dp = 34.dp,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val colors = Tinta.colors
     val activeIcon = remember(context) { DoomieAppIconManager.currentIcon(context) }
-    val bg = Color(activeIcon.bgHex)
-    val bodyColor = Color(activeIcon.bodyHex)
-    val visorColor = Color(activeIcon.visorHex)
-    val eyeColor = Color(activeIcon.eyeHex)
+    // In Dark Tinta, adapt the light Paper icon to a refined dark-surface ink colorway so it never glares as a pure-white hotspot
+    val effectiveIcon = if (colors.isDark && activeIcon == DoomieAppIcon.PAPER) {
+        DoomieAppIcon.OBSIDIAN
+    } else {
+        activeIcon
+    }
+    val bg = Color(effectiveIcon.bgHex)
+    val bodyColor = Color(effectiveIcon.bodyHex)
+    val visorColor = Color(effectiveIcon.visorHex)
+    val eyeColor = Color(effectiveIcon.eyeHex)
     val accentEar = bodyColor.copy(alpha = 0.72f)
-    val badgeShape = RoundedCornerShape(size * 0.27f)
+    val innerSize = (size - 6.dp).coerceAtLeast(24.dp)
+    val badgeShape = RoundedCornerShape(innerSize * 0.27f)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(size * 0.34f))
-            .background(colors.surfaceElevated)
-            .padding(4.dp),
+            .size(size)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.surfaceElevated),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(
             modifier = Modifier
-                .size(size)
+                .size(innerSize)
                 .clip(badgeShape),
         ) {
             val w = this.size.width

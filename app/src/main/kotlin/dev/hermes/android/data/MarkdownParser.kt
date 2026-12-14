@@ -429,7 +429,12 @@ object MarkdownParser {
                     val closeIdx = findClosingSingleDelimiter(text, ch, startIndex = i + 1)
                     if (closeIdx > i + 1) {
                         flushPlain()
-                        spans += InlineSpan.Italic(text.substring(i + 1, closeIdx))
+                        val inner = text.substring(i + 1, closeIdx)
+                        if ('`' in inner) {
+                            appendStyledWithInlineCode(inner, spans) { InlineSpan.Italic(it) }
+                        } else {
+                            spans += InlineSpan.Italic(inner)
+                        }
                         i = closeIdx + 1
                         continue
                     }
@@ -448,22 +453,31 @@ object MarkdownParser {
         inner: String,
         out: MutableList<InlineSpan>,
     ) {
+        appendStyledWithInlineCode(inner, out, boldCode = true) { InlineSpan.Bold(it) }
+    }
+
+    private fun appendStyledWithInlineCode(
+        inner: String,
+        out: MutableList<InlineSpan>,
+        boldCode: Boolean = false,
+        wrapText: (String) -> InlineSpan,
+    ) {
         var cursor = 0
         while (cursor < inner.length) {
             val tick = inner.indexOf('`', startIndex = cursor)
             if (tick < 0) {
-                if (cursor < inner.length) out += InlineSpan.Bold(inner.substring(cursor))
+                if (cursor < inner.length) out += wrapText(inner.substring(cursor))
                 return
             }
             val closeTick = inner.indexOf('`', startIndex = tick + 1)
             if (closeTick <= tick + 1) {
-                out += InlineSpan.Bold(inner.substring(cursor))
+                out += wrapText(inner.substring(cursor))
                 return
             }
             if (tick > cursor) {
-                out += InlineSpan.Bold(inner.substring(cursor, tick))
+                out += wrapText(inner.substring(cursor, tick))
             }
-            out += InlineSpan.Code(inner.substring(tick + 1, closeTick), bold = true)
+            out += InlineSpan.Code(inner.substring(tick + 1, closeTick), bold = boldCode)
             cursor = closeTick + 1
         }
     }

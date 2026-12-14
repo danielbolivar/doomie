@@ -66,6 +66,7 @@ object MintMotion {
 }
 
 val LocalReducedMotion = staticCompositionLocalOf { false }
+val LocalUse24HourClock = staticCompositionLocalOf { true }
 
 fun isReducedMotionEnabled(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(

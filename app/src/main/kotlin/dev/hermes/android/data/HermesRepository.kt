@@ -549,6 +549,8 @@ class HermesRepository(
 
         scope.launch {
             prefs.settingsFlow.collect { stored ->
+                dev.hermes.android.core.model.TimestampFormat.use24HourClock =
+                    stored.timeFormatMode == dev.hermes.android.core.model.TimeFormatMode.TWENTY_FOUR_HOUR
                 stored.lastNotifiedSignatures.forEach { (k, v) ->
                     lastNotifiedSignatures.putIfAbsent(k, v)
                 }
@@ -626,6 +628,8 @@ class HermesRepository(
         scope.launch(ioDispatcher) {
             runCatching { prefs.stripLegacyKeys() }
             val initialPrefs = runCatching { prefs.settingsFlow.first() }.getOrDefault(StoredSettings())
+            dev.hermes.android.core.model.TimestampFormat.use24HourClock =
+                initialPrefs.timeFormatMode == dev.hermes.android.core.model.TimeFormatMode.TWENTY_FOUR_HOUR
             val authSession = runCatching { tokenVault.getAuthSession() }.getOrNull()
             val snapshot = runCatching { localCache.loadSnapshot() }.getOrNull()
             val shouldAutoConnect = initialPrefs.serverUrl.isNotBlank() &&
@@ -2638,7 +2642,20 @@ class HermesRepository(
         val targetMsg = _state.value.sessions[sessionKey]?.messages?.firstOrNull { it.id == messageId }
         _state.update { st ->
             val cur = st.sessions[sessionKey] ?: return@update st
-            val nextMsgs = cur.messages.filterNot { it.id == messageId }
+            val remaining = cur.messages.filterNot { it.id == messageId }
+            // Collapse any duplicate empty streaming agent placeholders left behind after removing an outbox item
+            val streamingIndices = remaining.indices.filter {
+                remaining[it].author == MessageAuthor.AGENT && remaining[it].isStreaming
+            }
+            val nextMsgs = if (streamingIndices.size > 1) {
+                val keepIdx = streamingIndices.lastOrNull { idx ->
+                    val m = remaining[idx]
+                    m.text.isNotBlank() || m.toolSteps.isNotEmpty() || !m.thinkingText.isNullOrBlank()
+                } ?: streamingIndices.last()
+                remaining.filterIndexed { idx, _ -> idx !in streamingIndices || idx == keepIdx }
+            } else {
+                remaining
+            }
             st.copy(sessions = st.sessions + (sessionKey to cur.copy(messages = nextMsgs)))
         }
         scope.launch(ioDispatcher) {
@@ -5478,6 +5495,16 @@ class HermesRepository(
         scope.launch(ioDispatcher) { prefs.setShowSilentAcknowledgements(enabled) }
     }
 
+    fun setTimeFormatMode(mode: dev.hermes.android.core.model.TimeFormatMode) {
+        dev.hermes.android.core.model.TimestampFormat.use24HourClock =
+            mode == dev.hermes.android.core.model.TimeFormatMode.TWENTY_FOUR_HOUR
+        _state.update { st -> st.copy(settings = st.settings.copy(timeFormatMode = mode)) }
+        scope.launch(ioDispatcher) {
+            prefs.setTimeFormatMode(mode)
+            runCatching { DoomieTalkWidget.refreshAll(context) }
+        }
+    }
+
     fun loadChangelog(force: Boolean = false) {
         val current = _state.value
         if (current.isLoadingChangelog) return
@@ -6581,9 +6608,9 @@ class HermesRepository(
 
             is HermesGatewayEvent.MessageStart -> {
                 updateSessionById(event.sessionId, persist = false) { session ->
-                    val hasStreaming = session.messages.lastOrNull()?.let {
+                    val hasStreaming = session.messages.any {
                         it.author == MessageAuthor.AGENT && it.isStreaming
-                    } == true
+                    }
                     val nextMsgs = if (hasStreaming) {
                         session.messages
                     } else {
@@ -6626,9 +6653,13 @@ class HermesRepository(
                     val baseMsgs = session.messages.map { m ->
                         if (m.isSteer && m.isPendingSend) m.copy(isPendingSend = false) else m
                     }
-                    val last = baseMsgs.lastOrNull()
-                    val updatedMsgs = if (last != null && last.author == MessageAuthor.AGENT && last.isStreaming) {
-                        baseMsgs.dropLast(1) + last.copy(text = last.text + event.delta)
+                    val streamingIdx = baseMsgs.indexOfLast {
+                        it.author == MessageAuthor.AGENT && it.isStreaming
+                    }
+                    val updatedMsgs = if (streamingIdx >= 0) {
+                        baseMsgs.mapIndexed { idx, m ->
+                            if (idx == streamingIdx) m.copy(text = m.text + event.delta) else m
+                        }
                     } else {
                         baseMsgs + ChatMessage(
                             id = "live-${nowMillis()}",
@@ -6687,10 +6718,17 @@ class HermesRepository(
                 updateSessionById(event.sessionId, persist = true) { session ->
                     completedTargetId = session.targetId
                     val errorSuffix = event.error?.takeIf { it.isNotBlank() }
-                    val hasStreaming = session.messages.any { it.isStreaming }
-                    val finalized = if (hasStreaming) {
-                        session.messages.map { msg ->
-                            if (msg.isStreaming) {
+                    val lastStreamingIdx = session.messages.indexOfLast {
+                        it.author == MessageAuthor.AGENT && it.isStreaming
+                    }
+                    val finalized = if (lastStreamingIdx >= 0) {
+                        session.messages.mapIndexedNotNull { idx, msg ->
+                            if (!msg.isStreaming) {
+                                msg
+                            } else if (idx != lastStreamingIdx) {
+                                // Drop any stray duplicate streaming placeholder
+                                null
+                            } else {
                                 val resolvedText = event.text.ifBlank { msg.text }.let { base ->
                                     if (errorSuffix != null && base.isBlank()) "Error: $errorSuffix" else base
                                 }
@@ -6708,8 +6746,6 @@ class HermesRepository(
                                 )
                                 completedFinalMessage = doneMsg
                                 doneMsg
-                            } else {
-                                msg
                             }
                         }
                     } else if (event.text.isNotBlank() || errorSuffix != null) {
@@ -7353,9 +7389,13 @@ class HermesRepository(
         session: ChatSession,
         transform: (ChatMessage) -> ChatMessage,
     ): List<ChatMessage> {
-        val last = session.messages.lastOrNull()
-        return if (last != null && last.author == MessageAuthor.AGENT && last.isStreaming) {
-            session.messages.dropLast(1) + transform(last)
+        val existingIdx = session.messages.indexOfLast {
+            it.author == MessageAuthor.AGENT && it.isStreaming
+        }
+        return if (existingIdx >= 0) {
+            session.messages.mapIndexed { idx, msg ->
+                if (idx == existingIdx) transform(msg) else msg
+            }
         } else {
             val base = ChatMessage(
                 id = "live-${nowMillis()}",

@@ -127,8 +127,11 @@ import dev.hermes.android.core.model.HermesRoutine
 import dev.hermes.android.core.model.PreviewTextFormatter
 import dev.hermes.android.core.model.RoutineRunRecord
 import dev.hermes.android.core.model.RoutineStatus
+import dev.hermes.android.core.model.TimestampFormat
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AgentPickerFieldRow
+import dev.hermes.android.ui.components.EdgeFadeOverlay
+import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.SingleAgentPickerSheet
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
@@ -136,6 +139,7 @@ import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.LocalReducedMotion
+import dev.hermes.android.ui.theme.LocalUse24HourClock
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.MintTouch
@@ -610,6 +614,14 @@ fun RoutinesListContent(
         }
     }
 
+    var previousFilter by remember { mutableStateOf(selectedFilter) }
+    LaunchedEffect(selectedFilter) {
+        if (previousFilter != selectedFilter) {
+            previousFilter = selectedFilter
+            listState.scrollToItem(0)
+        }
+    }
+
     val filteredRoutines = remember(routines, selectedFilter, runningRoutineIds) {
         when (selectedFilter) {
             RoutineStatusFilter.ALL -> routines
@@ -626,33 +638,42 @@ fun RoutinesListContent(
 
     Column(modifier = modifier.fillMaxSize()) {
         if (routines.isNotEmpty()) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("routines_filter_row"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            val filterListState = rememberLazyListState()
+            HorizontalEdgeFadeBox(
+                showStartFade = filterListState.canScrollBackward,
+                showEndFade = filterListState.canScrollForward,
+                color = colors.bg,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                items(RoutineStatusFilter.entries, key = { it.name }) { filter ->
-                    val label = when (filter) {
-                        RoutineStatusFilter.ALL -> stringResource(R.string.routines_filter_all)
-                        RoutineStatusFilter.ACTIVE -> stringResource(R.string.routines_filter_active)
-                        RoutineStatusFilter.RUNNING -> stringResource(R.string.routines_filter_running)
-                        RoutineStatusFilter.PAUSED -> stringResource(R.string.routines_filter_paused)
-                        RoutineStatusFilter.ERRORS -> stringResource(R.string.routines_filter_errors)
+                LazyRow(
+                    state = filterListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("routines_filter_row"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(RoutineStatusFilter.entries, key = { it.name }) { filter ->
+                        val label = when (filter) {
+                            RoutineStatusFilter.ALL -> stringResource(R.string.routines_filter_all)
+                            RoutineStatusFilter.ACTIVE -> stringResource(R.string.routines_filter_active)
+                            RoutineStatusFilter.RUNNING -> stringResource(R.string.routines_filter_running)
+                            RoutineStatusFilter.PAUSED -> stringResource(R.string.routines_filter_paused)
+                            RoutineStatusFilter.ERRORS -> stringResource(R.string.routines_filter_errors)
+                        }
+                        RoutineFilterPill(
+                            label = label,
+                            selected = selectedFilter == filter,
+                            onClick = {
+                                if (selectedFilter != filter) {
+                                    MintHaptics.tick(view)
+                                    selectedFilterName = filter.name
+                                }
+                            },
+                            modifier = Modifier.testTag("routines_filter_${filter.name.lowercase()}"),
+                        )
                     }
-                    RoutineFilterPill(
-                        label = label,
-                        selected = selectedFilter == filter,
-                        onClick = {
-                            if (selectedFilter != filter) {
-                                MintHaptics.tick(view)
-                                selectedFilterName = filter.name
-                            }
-                        },
-                        modifier = Modifier.testTag("routines_filter_${filter.name.lowercase()}"),
-                    )
                 }
             }
         }
@@ -673,7 +694,7 @@ fun RoutinesListContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("routines_list"),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 112.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 136.dp),
             ) {
                 if (routines.isEmpty()) {
                     item(key = "routines-empty") {
@@ -951,9 +972,13 @@ private fun RoutineRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                val rightLabel = routine.nextRunLabel.ifBlank {
-                    if (isPaused) stringResource(R.string.routines_status_paused) else routine.lastRunLabel
-                }
+                val use24Hour = LocalUse24HourClock.current
+                val rightLabel = TimestampFormat.formatForDisplay(
+                    routine.nextRunLabel.ifBlank {
+                        if (isPaused) stringResource(R.string.routines_status_paused) else routine.lastRunLabel
+                    },
+                    use24Hour,
+                )
                 if (rightLabel.isNotBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -1255,7 +1280,7 @@ fun RoutineDetailScreen(
 
     Scaffold(
         containerColor = colors.bg,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
         topBar = {
             Row(
                 modifier = Modifier
@@ -1343,14 +1368,19 @@ fun RoutineDetailScreen(
             }
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(innerPadding),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             // Identity + status header
             Row(
                 modifier = Modifier
@@ -1506,7 +1536,7 @@ fun RoutineDetailScreen(
                 if (routine.lastRunLabel.isNotBlank()) {
                     RoutineMetaRow(
                         label = stringResource(R.string.routines_last_run),
-                        value = routine.lastRunLabel,
+                        value = TimestampFormat.formatForDisplay(routine.lastRunLabel, LocalUse24HourClock.current),
                     )
                 }
             }
@@ -1585,7 +1615,15 @@ fun RoutineDetailScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(48.dp))
+            }
+            EdgeFadeOverlay(
+                color = colors.bg,
+                fromBottom = true,
+                height = 36.dp,
+                includeNavigationBar = true,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 
@@ -1736,7 +1774,7 @@ private fun RoutineRunRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = run.startedAtLabel,
+                        text = TimestampFormat.formatForDisplay(run.startedAtLabel, LocalUse24HourClock.current),
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.ink,
                         modifier = Modifier.weight(1f),
@@ -1852,7 +1890,7 @@ fun RoutineRunDetailScreen(
 
     Scaffold(
         containerColor = colors.bg,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
         topBar = {
             Row(
                 modifier = Modifier
@@ -1925,15 +1963,20 @@ fun RoutineRunDetailScreen(
             }
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .testTag("routine_run_detail_screen"),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(innerPadding),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .navigationBarsPadding()
+                    .testTag("routine_run_detail_screen"),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1972,7 +2015,7 @@ fun RoutineRunDetailScreen(
                 )
                 RoutineMetaRow(
                     label = stringResource(R.string.routine_run_started_label),
-                    value = run.startedAtLabel.ifBlank { "—" },
+                    value = TimestampFormat.formatForDisplay(run.startedAtLabel, LocalUse24HourClock.current).ifBlank { "—" },
                 )
 
                 if (run.durationLabel.isNotBlank()) {
@@ -2059,7 +2102,15 @@ fun RoutineRunDetailScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(48.dp))
+            }
+            EdgeFadeOverlay(
+                color = colors.bg,
+                fromBottom = true,
+                height = 36.dp,
+                includeNavigationBar = true,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }

@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -65,8 +67,10 @@ import dev.hermes.android.core.model.TimestampFormat
 import dev.hermes.android.core.updater.ReleaseChangelogEntry
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.SemVer
+import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.tintaMinTouchTarget
+import dev.hermes.android.ui.theme.LocalUse24HourClock
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.tactilePress
@@ -101,7 +105,7 @@ fun ChangelogScreen(
     Scaffold(
         containerColor = colors.bg,
         contentWindowInsets = WindowInsets.safeDrawing.only(
-            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+            WindowInsetsSides.Horizontal,
         ),
         topBar = {
             Column(
@@ -320,124 +324,150 @@ fun ChangelogScreen(
             }
 
             else -> {
-                LazyColumn(
+                val use24HourClock = LocalUse24HourClock.current
+                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                        .testTag("changelog_list"),
-                    contentPadding = PaddingValues(bottom = 32.dp),
+                        .padding(innerPadding),
                 ) {
-                    itemsIndexed(
-                        items = entries,
-                        key = { _, item -> item.tagName },
-                    ) { index, entry ->
-                        val entryVer = remember(entry.tagName) { SemVer.parse(entry.tagName) }
-                        val isInstalled = installedVer != null && entryVer != null && entryVer == installedVer
-                        val isNewer = installedVer != null && entryVer != null && entryVer > installedVer
-                        val dateLabel = remember(entry.publishedAtIso) {
-                            TimestampFormat.formatSmartTimestamp(entry.publishedAtIso)
-                        }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("changelog_list"),
+                        contentPadding = PaddingValues(bottom = navBottom + 52.dp),
+                    ) {
+                        itemsIndexed(
+                            items = entries,
+                            key = { _, item -> item.tagName },
+                        ) { _, entry ->
+                            val entryVer = remember(entry.tagName) { SemVer.parse(entry.tagName) }
+                            val isInstalled = installedVer != null && entryVer != null && entryVer == installedVer
+                            val isNewer = installedVer != null && entryVer != null && entryVer > installedVer
+                            val dateLabel = remember(entry.publishedAtIso, use24HourClock) {
+                                TimestampFormat.formatDateAndTime(entry.publishedAtIso, use24Hour = use24HourClock)
+                            }
+                            val renderedBody = remember(entry.bodyMarkdown) {
+                                protectSlashTokensForWrap(entry.bodyMarkdown)
+                            }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 18.dp)
-                                .testTag("changelog_entry_${entry.tagName}"),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                                    .testTag("changelog_entry_${entry.tagName}"),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                if (entry.htmlUrl.isNotBlank()) {
-                                    val linkInteraction = remember { MutableInteractionSource() }
-                                    Row(
-                                        modifier = Modifier
-                                            .tactilePress(linkInteraction, 0.96f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable(
-                                                interactionSource = linkInteraction,
-                                                indication = null,
-                                                onClickLabel = stringResource(R.string.changelog_view_on_github),
-                                            ) {
-                                                MintHaptics.tap(view)
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(entry.htmlUrl)),
-                                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (entry.htmlUrl.isNotBlank()) {
+                                        val linkInteraction = remember { MutableInteractionSource() }
+                                        Row(
+                                            modifier = Modifier
+                                                .tactilePress(linkInteraction, 0.96f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(
+                                                    interactionSource = linkInteraction,
+                                                    indication = null,
+                                                    onClickLabel = stringResource(R.string.changelog_view_on_github),
+                                                ) {
+                                                    MintHaptics.tap(view)
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_VIEW, Uri.parse(entry.htmlUrl)),
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                            .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
-                                            .testTag("changelog_open_github_${entry.tagName}"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
+                                                .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
+                                                .testTag("changelog_open_github_${entry.tagName}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = entry.tagName,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.ink,
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.NorthEast,
+                                                contentDescription = stringResource(R.string.changelog_view_on_github),
+                                                tint = colors.inkMuted,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    } else {
                                         Text(
                                             text = entry.tagName,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = colors.ink,
                                         )
-                                        Icon(
-                                            imageVector = Icons.Rounded.NorthEast,
-                                            contentDescription = stringResource(R.string.changelog_view_on_github),
-                                            tint = colors.inkMuted,
-                                            modifier = Modifier.size(15.dp),
+                                    }
+                                    if (isInstalled) {
+                                        Text(
+                                            text = stringResource(R.string.changelog_installed_badge),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp,
+                                            ),
+                                            color = colors.accent,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.accent.copy(alpha = 0.14f))
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    } else if (isNewer) {
+                                        Text(
+                                            text = stringResource(R.string.changelog_new_badge),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp,
+                                            ),
+                                            color = colors.onPrimary,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.primary)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
                                         )
                                     }
-                                } else {
-                                    Text(
-                                        text = entry.tagName,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.ink,
-                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    if (dateLabel.isNotBlank()) {
+                                        Text(
+                                            text = dateLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkDim,
+                                        )
+                                    }
                                 }
-                                if (isInstalled) {
-                                    Text(
-                                        text = stringResource(R.string.changelog_installed_badge),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp,
-                                        ),
-                                        color = colors.accent,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(colors.accent.copy(alpha = 0.14f))
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                } else if (isNewer) {
-                                    Text(
-                                        text = stringResource(R.string.changelog_new_badge),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp,
-                                        ),
-                                        color = colors.onPrimary,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(colors.primary)
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Spacer(Modifier.weight(1f))
-                                if (dateLabel.isNotBlank()) {
-                                    Text(
-                                        text = dateLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkDim,
-                                    )
-                                }
-                            }
 
-                            RichMarkdown(
-                                markdown = entry.bodyMarkdown,
-                                modifier = Modifier.fillMaxWidth(),
-                                textColor = colors.inkSecondary,
-                            )
+                                RichMarkdown(
+                                    markdown = renderedBody,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textColor = colors.inkSecondary,
+                                )
+                            }
                         }
                     }
+                    EdgeFadeOverlay(
+                        color = colors.bg,
+                        fromBottom = true,
+                        height = 36.dp,
+                        includeNavigationBar = true,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
         }
     }
 }
+
+private val SLASH_COMMAND_WRAP_REGEX = Regex("(?<=\\s|^|\\(|`|\\*)/([A-Za-z0-9_-]+)")
+
+/**
+ * Inserts a Unicode Word Joiner (`\u2060`) right after `/` in slash commands (e.g. `/kanban`)
+ * so Android line wrapping never orphans a lone `/` at the end of a line.
+ */
+internal fun protectSlashTokensForWrap(markdown: String): String =
+    SLASH_COMMAND_WRAP_REGEX.replace(markdown) { m -> "/\u2060${m.groupValues[1]}" }

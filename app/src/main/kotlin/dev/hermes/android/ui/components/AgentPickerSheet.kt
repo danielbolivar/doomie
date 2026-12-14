@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.hermes.android.R
 import dev.hermes.android.core.model.AgentProfile
@@ -166,6 +167,8 @@ fun MultiAgentPickerFieldRow(
     testTag: String = "multi_agent_picker_trigger",
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    containerColor: Color = Tinta.colors.surface,
+    horizontalPadding: Dp = 14.dp,
 ) {
     val colors = Tinta.colors
     val view = LocalView.current
@@ -175,13 +178,13 @@ fun MultiAgentPickerFieldRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clip(RoundedCornerShape(MintShapes.md))
-            .background(colors.surface)
+            .background(containerColor)
             .tactilePress(interaction, 0.985f)
             .clickable(interactionSource = interaction, indication = null) {
                 MintHaptics.tap(view)
                 onClick()
             }
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = horizontalPadding, vertical = 12.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

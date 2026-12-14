@@ -57,7 +57,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -171,6 +174,7 @@ import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.HomeListItem
 import dev.hermes.android.core.model.KanbanTask
 import dev.hermes.android.core.model.PreviewTextFormatter
+import dev.hermes.android.core.model.TimestampFormat
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
 import dev.hermes.android.core.model.RoutineStatus
@@ -181,8 +185,10 @@ import dev.hermes.android.ui.chat.BuddyVisorSwatchesRow
 import dev.hermes.android.ui.components.AgentAccentSwatches
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AgentPickerFieldRow
+import dev.hermes.android.ui.components.DockScrimOverlay
 import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
+import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.MultiAgentPickerFieldRow
 import dev.hermes.android.ui.components.MultiAgentPickerSheet
@@ -195,6 +201,7 @@ import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.routines.CreateOrEditRoutineScreen
 import dev.hermes.android.ui.routines.RoutinesListContent
 import dev.hermes.android.ui.theme.LocalReducedMotion
+import dev.hermes.android.ui.theme.LocalUse24HourClock
 import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintMotion
 import dev.hermes.android.ui.theme.MintShapes
@@ -492,7 +499,7 @@ fun HomeScreen(
                 LazyColumn(
                     state = pageListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 2.dp, bottom = 112.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 136.dp),
                 ) {
                         if (isOfflineBannerVisible) {
                             item(key = "offline-banner-$pageIndex") {
@@ -858,14 +865,11 @@ fun HomeScreen(
             }
         }
 
-        // Full-bleed ink dissolve behind floating dock (zero un-faded strip underneath)
-        EdgeFadeOverlay(
+        // UX-03: Full-bleed ink scrim starting ~28dp above the floating Morph Dock down to 100% opaque
+        // behind both the dock and the system navigation/gesture bar (no navigationBarsPadding gap).
+        DockScrimOverlay(
             color = colors.bg,
-            fromBottom = true,
-            height = 76.dp,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding(),
+            modifier = Modifier.align(Alignment.BottomCenter),
         )
 
         // Subtle scrim when Speed-Dial Pills are open
@@ -2306,8 +2310,9 @@ private fun HomeChatRow(
                                 )
                             }
                             if (item.timestampLabel.isNotBlank()) {
+                                val use24Hour = LocalUse24HourClock.current
                                 Text(
-                                    text = item.timestampLabel,
+                                    text = TimestampFormat.formatForDisplay(item.timestampLabel, use24Hour),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkMuted,
                                 )
@@ -2571,7 +2576,7 @@ private fun FocusedSearchOverlay(
                     .height(MintTouch.icon)
                     .clip(CircleShape)
                     .background(colors.surface)
-                    .padding(horizontal = 14.dp),
+                    .padding(start = 14.dp, end = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2659,44 +2664,52 @@ private fun FocusedSearchOverlay(
             )
         }
 
-        // Scope chips (44dp touch floor + animated tonal color)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Scope chips (44dp touch floor + animated tonal color + dynamic left/right edge fade)
+        val scopeScrollState = rememberScrollState()
+        HorizontalEdgeFadeBox(
+            showStartFade = scopeScrollState.canScrollBackward,
+            showEndFade = scopeScrollState.canScrollForward,
+            color = colors.bg,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            scopes.forEach { (filter, label) ->
-                val selected = scope == filter
-                val chipBg by animateColorAsState(
-                    targetValue = if (selected) colors.primary else colors.surface,
-                    animationSpec = tween(150),
-                    label = "search-scope-bg",
-                )
-                val chipFg by animateColorAsState(
-                    targetValue = if (selected) colors.onPrimary else colors.inkSecondary,
-                    animationSpec = tween(150),
-                    label = "search-scope-fg",
-                )
-                Box(
-                    modifier = Modifier
-                        .tintaMinTouchTarget()
-                        .height(MintTouch.chip)
-                        .clip(CircleShape)
-                        .background(chipBg)
-                        .clickable { onScopeChange(filter) }
-                        .padding(horizontal = 15.dp)
-                        .testTag("search_scope_${filter.name.lowercase()}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = chipFg,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scopeScrollState)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                scopes.forEach { (filter, label) ->
+                    val selected = scope == filter
+                    val chipBg by animateColorAsState(
+                        targetValue = if (selected) colors.primary else colors.surface,
+                        animationSpec = tween(150),
+                        label = "search-scope-bg",
                     )
+                    val chipFg by animateColorAsState(
+                        targetValue = if (selected) colors.onPrimary else colors.inkSecondary,
+                        animationSpec = tween(150),
+                        label = "search-scope-fg",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .tintaMinTouchTarget()
+                            .height(MintTouch.chip)
+                            .clip(CircleShape)
+                            .background(chipBg)
+                            .clickable { onScopeChange(filter) }
+                            .padding(horizontal = 15.dp)
+                            .testTag("search_scope_${filter.name.lowercase()}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = chipFg,
+                        )
+                    }
                 }
             }
         }
@@ -2704,12 +2717,12 @@ private fun FocusedSearchOverlay(
         Spacer(modifier = Modifier.height(6.dp))
 
         if (query.isBlank()) {
-            // Clean empty-query quick access state
+            // UX-02: Clean empty-query quick access state with aligned 16dp gutter & full-bleed Quick jump LazyRow
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (quickItems.isNotEmpty()) {
@@ -2720,45 +2733,56 @@ private fun FocusedSearchOverlay(
                             fontWeight = FontWeight.Medium,
                         ),
                         color = colors.inkMuted,
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    val quickJumpState = rememberLazyListState()
+                    HorizontalEdgeFadeBox(
+                        showStartFade = quickJumpState.canScrollBackward,
+                        showEndFade = quickJumpState.canScrollForward,
+                        color = colors.bg,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        quickItems.forEach { item ->
-                            val interaction = remember { MutableInteractionSource() }
-                            Row(
-                                modifier = Modifier
-                                    .tintaMinTouchTarget()
-                                    .tactilePress(interaction, 0.94f)
-                                    .clip(CircleShape)
-                                    .background(colors.surface)
-                                    .clickable(interactionSource = interaction, indication = null) {
-                                        onOpenItem(item)
-                                    }
-                                    .padding(start = 8.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                HomeItemAvatar(
-                                    item = item,
-                                    offline = offline,
-                                    size = 26.dp,
-                                    avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
-                                        agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
-                                    } else {
-                                        null
-                                    },
-                                )
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                        LazyRow(
+                            state = quickJumpState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_quick_jump_row"),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(quickItems, key = { "${it.kind.name}:${it.targetId}" }) { item ->
+                                val interaction = remember { MutableInteractionSource() }
+                                Row(
+                                    modifier = Modifier
+                                        .tintaMinTouchTarget()
+                                        .tactilePress(interaction, 0.94f)
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .clickable(interactionSource = interaction, indication = null) {
+                                            onOpenItem(item)
+                                        }
+                                        .padding(start = 8.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    HomeItemAvatar(
+                                        item = item,
+                                        offline = offline,
+                                        size = 26.dp,
+                                        avatarDataUrl = if (item.kind == HomeItemKind.AGENT) {
+                                            agents.firstOrNull { it.id == item.targetId }?.avatarDataUrl
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2771,10 +2795,12 @@ private fun FocusedSearchOverlay(
                             fontWeight = FontWeight.Medium,
                         ),
                         color = colors.inkMuted,
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .clip(RoundedCornerShape(MintShapes.md))
                             .background(colors.surface),
                     ) {
@@ -2794,6 +2820,7 @@ private fun FocusedSearchOverlay(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .padding(top = 48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2837,11 +2864,16 @@ private fun FocusedSearchOverlay(
                 )
             }
         } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("spotlight_results_list"),
-                contentPadding = PaddingValues(bottom = 24.dp),
+                contentPadding = PaddingValues(bottom = 44.dp),
             ) {
                 if (matchedActions.isNotEmpty()) {
                     item(key = "search-section-settings") {
@@ -3167,16 +3199,20 @@ private fun FocusedSearchOverlay(
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (hit.message.timestampLabel.isNotBlank()) {
+                                        val use24Hour = LocalUse24HourClock.current
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = hit.message.timestampLabel,
+                                            text = TimestampFormat.formatForDisplay(hit.message.timestampLabel, use24Hour),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.inkMuted,
                                         )
                                     }
                                 }
-                                val cleanHitText = remember(hit.message.text) {
-                                    PreviewTextFormatter.stripMarkdown(hit.message.text)
+                                val cleanHitText = remember(hit.message.text, cleanQuery) {
+                                    buildCenteredSearchExcerpt(
+                                        text = PreviewTextFormatter.stripMarkdown(hit.message.text),
+                                        query = cleanQuery,
+                                    )
                                 }
                                 Text(
                                     text = highlightMatch(cleanHitText, cleanQuery, colors.accent, colors.inkSecondary),
@@ -3188,6 +3224,15 @@ private fun FocusedSearchOverlay(
                         }
                     }
                 }
+            }
+            EdgeFadeOverlay(
+                color = colors.bg,
+                fromBottom = true,
+                height = 32.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            )
             }
         }
     }
@@ -3276,6 +3321,25 @@ private fun UniversalSearchActionRow(
             }
         }
     }
+}
+
+internal fun buildCenteredSearchExcerpt(
+    text: String,
+    query: String,
+    leadingChars: Int = 34,
+): String {
+    val cleanText = text.replace(Regex("\\s+"), " ").trim()
+    val cleanQuery = query.trim()
+    if (cleanText.isEmpty() || cleanQuery.isEmpty()) return cleanText
+    val matchIdx = cleanText.indexOf(cleanQuery, ignoreCase = true)
+    if (matchIdx <= leadingChars) return cleanText
+    var startIdx = (matchIdx - leadingChars).coerceAtLeast(0)
+    // Snap forward to the next word boundary so the leading excerpt doesn't start mid-word
+    val nextSpace = cleanText.indexOf(' ', startIndex = startIdx)
+    if (nextSpace in (startIdx + 1) until matchIdx) {
+        startIdx = nextSpace + 1
+    }
+    return "…" + cleanText.substring(startIdx).trimStart()
 }
 
 private fun highlightMatch(
