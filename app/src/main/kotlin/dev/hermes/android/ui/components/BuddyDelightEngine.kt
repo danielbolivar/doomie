@@ -76,10 +76,10 @@ enum class BuddyWorkingStyle {
     TWIN_GEARS,
     READING_NOTEBOOK,
     ORBITING_IDEA_ORBS,
-    WARM_MUG_SIP,
-    MINI_TERMINAL_CURSOR,
+    CHECKLIST_TICK,
+    STACKING_BLOCKS,
     SKETCHING_PENCIL,
-    TINY_TELESCOPE_SCAN,
+    LIGHTBULB_SPARK,
 }
 
 /**
@@ -1003,10 +1003,10 @@ internal fun DrawScope.drawSalutePaw(
  * 4. TWIN_GEARS: two cleanly meshing interlocking gears spinning above-right
  * 5. READING_NOTEBOOK: cute open flat notebook with page-turn rhythm
  * 6. ORBITING_IDEA_ORBS: 3 smooth orbiting light orbs above antenna
- * 7. WARM_MUG_SIP: cozy steaming mug with gentle sips
- * 8. MINI_TERMINAL_CURSOR: borderless mini terminal with blinking `>_` cursor
+ * 7. CHECKLIST_TICK: minimalist 3-line checklist with sequential popping checkmarks
+ * 8. STACKING_BLOCKS: 3 cute rounded-square blocks stacking and snapping into a mini pyramid
  * 9. SKETCHING_PENCIL: rhythmic flat pencil drawing with tiny trailing sparkles
- * 10. TINY_TELESCOPE_SCAN: minimalist brass-accented telescope scanning ahead
+ * 10. LIGHTBULB_SPARK: minimalist glowing idea lightbulb pulsing above the antenna with soft rays
  */
 internal fun DrawScope.drawWorkingOverlay(
     style: BuddyWorkingStyle,
@@ -1266,110 +1266,143 @@ internal fun DrawScope.drawWorkingOverlay(
             }
         }
 
-        BuddyWorkingStyle.WARM_MUG_SIP -> {
-            val slideY = (1f - vis) * 18f * s
-            val sipTilt = sin(tSec * 2.1).toFloat() * 5.5f * vis
-            val sipLift = (-sin(tSec * 2.1).toFloat().coerceAtLeast(0f) * 3.4f) * s
-            val mugBody = if (isDark) Color(0xFFF4EFE6) else Color(0xFF27272E)
-            val mugTrim = if (isDark) Color(0xFFD6CFC3) else Color(0xFF3A3A44)
-            val steamColor = if (isDark) Color(0xFFF4EFE6) else Color(0xFF71717A)
+        BuddyWorkingStyle.CHECKLIST_TICK -> {
+            val slideY = (1f - vis) * 20f * s
+            val cycle = ((tSec * 0.28f) % 1f + 1f) % 1f
+            val cardBg = if (isDark) Color(0xFF1E1E26) else Color(0xFF272730)
+            val clipColor = if (isDark) lerp(accentColor, Color.White, 0.25f) else accentColor
+            val checkGreen = Color(0xFF4ADE80)
+            val barLengths = floatArrayOf(19.5f, 15.5f, 17.5f)
+            val thresholds = floatArrayOf(0.10f, 0.36f, 0.62f)
 
-            translate(left = 0f, top = slideY + sipLift) {
-                rotate(degrees = sipTilt, pivot = Offset(60f * s, 91f * s)) {
-                    // C-handle on right side
-                    drawArc(
-                        color = mugBody.copy(alpha = vis),
-                        startAngle = -80f,
-                        sweepAngle = 160f,
-                        useCenter = false,
-                        topLeft = Offset(68.5f * s, 86.5f * s),
-                        size = Size(8.5f * s, 10.5f * s),
-                        style = Stroke(width = 2.6f * s, cap = StrokeCap.Round),
-                    )
-                    // Flat cozy rounded mug body
-                    drawRoundRect(
-                        color = mugBody.copy(alpha = vis),
-                        topLeft = Offset(48.5f * s, 83f * s),
-                        size = Size(23f * s, 18.5f * s),
-                        cornerRadius = CornerRadius(6f * s, 6f * s),
-                    )
-                    // Soft inner rim
-                    drawRoundRect(
-                        color = mugTrim.copy(alpha = 0.55f * vis),
-                        topLeft = Offset(51f * s, 84.8f * s),
-                        size = Size(18f * s, 3f * s),
-                        cornerRadius = CornerRadius(1.5f * s, 1.5f * s),
-                    )
-                    // Cute nub-paws hugging mug sides
-                    drawOval(accentColor.copy(alpha = vis), Offset(43f * s, 89.5f * s), Size(9f * s, 6.8f * s))
-                    drawOval(accentColor.copy(alpha = vis), Offset(68f * s, 89.5f * s), Size(9f * s, 6.8f * s))
-                }
-                // Two gentle rising steam curls
-                for (i in 0..1) {
-                    val phase = ((tSec * 0.72 + i * 0.5) % 1.0).toFloat()
-                    val sx = (55.5f + i * 9f + sin(phase * PI * 2.0 + i).toFloat() * 2.1f) * s
-                    val sy = (80.5f - phase * 11f) * s
-                    val alpha = sin(phase * PI).toFloat().coerceIn(0f, 1f) * 0.52f * vis
+            translate(left = 0f, top = slideY) {
+                // Tiny flat clipboard top clip
+                drawRoundRect(
+                    color = clipColor.copy(alpha = vis),
+                    topLeft = Offset(51f * s, 77.5f * s),
+                    size = Size(18f * s, 4.4f * s),
+                    cornerRadius = CornerRadius(2.2f * s, 2.2f * s),
+                )
+                // Borderless dark-slate checklist card (high contrast on both Dark & Light Tinta)
+                drawRoundRect(
+                    color = cardBg.copy(alpha = vis),
+                    topLeft = Offset(39f * s, 79.8f * s),
+                    size = Size(42f * s, 25.2f * s),
+                    cornerRadius = CornerRadius(6.2f * s, 6.2f * s),
+                )
+
+                for (row in 0..2) {
+                    val ry = (86.2f + row * 6.4f) * s
+                    val startT = thresholds[row]
+                    val popRaw = if (cycle >= startT && cycle < 0.92f) {
+                        ((cycle - startT) / 0.14f).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    // Smooth elastic overshoot on checkmark pop-in
+                    val popScale = if (popRaw <= 0f) {
+                        0f
+                    } else if (popRaw < 0.7f) {
+                        (popRaw / 0.7f) * 1.18f
+                    } else {
+                        1.18f - ((popRaw - 0.7f) / 0.3f) * 0.18f
+                    }
+
+                    // Muted unchecked dot
                     drawCircle(
-                        color = steamColor.copy(alpha = alpha),
-                        radius = (1.6f + phase * 0.9f) * s,
-                        center = Offset(sx, sy),
+                        color = Color.White.copy(alpha = (0.24f * (1f - popRaw * 0.7f)) * vis),
+                        radius = 2.0f * s,
+                        center = Offset(46.2f * s, ry),
+                    )
+                    // Popping mint checkmark tick
+                    if (popScale > 0.02f) {
+                        scale(scaleX = popScale, scaleY = popScale, pivot = Offset(46.2f * s, ry)) {
+                            val tick = Path().apply {
+                                moveTo(43.8f * s, ry + 0.1f * s)
+                                lineTo(45.6f * s, ry + 1.9f * s)
+                                lineTo(48.9f * s, ry - 1.9f * s)
+                            }
+                            drawPath(
+                                path = tick,
+                                color = checkGreen.copy(alpha = vis),
+                                style = Stroke(width = 2.1f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+                    }
+
+                    // Minimalist horizontal task line (brightens softly when checked)
+                    val lineAlpha = (0.42f + popRaw * 0.44f) * vis
+                    drawRoundRect(
+                        color = Color(0xFFFAFAFA).copy(alpha = lineAlpha),
+                        topLeft = Offset(52.5f * s, ry - 1.15f * s),
+                        size = Size(barLengths[row] * s, 2.3f * s),
+                        cornerRadius = CornerRadius(1.15f * s, 1.15f * s),
                     )
                 }
             }
         }
 
-        BuddyWorkingStyle.MINI_TERMINAL_CURSOR -> {
+        BuddyWorkingStyle.STACKING_BLOCKS -> {
             val slideY = (1f - vis) * 20f * s
-            val termBg = if (isDark) Color(0xFF141418) else Color(0xFF18181E)
-            val termTop = if (isDark) Color(0xFF202026) else Color(0xFF272730)
-            val cursorBlink = if (sin(tSec * 5.8) >= -0.15) 1f else 0.18f
+            val cycle = ((tSec * 0.28f) % 1f + 1f) % 1f
+            val fadeOut = if (cycle > 0.88f) (1f - ((cycle - 0.88f) / 0.12f)).coerceIn(0f, 1f) else 1f
+            val alpha = vis * fadeOut
+            val blockSize = 11.4f * s
+            val blockR = 3.2f * s
+
+            val blocks = arrayOf(
+                Triple(46.6f, 95.6f, Color(0xFF60A5FA)), // base-left (Electric Sky)
+                Triple(60.2f, 95.6f, Color(0xFFE5AE58)), // base-right (Warm Amber)
+                Triple(53.4f, 83.2f, Color(0xFF4ADE80)), // top-center (Mint)
+            )
+            val dropStarts = floatArrayOf(0.02f, 0.24f, 0.48f)
 
             translate(left = 0f, top = slideY) {
-                // Borderless mini terminal card
-                drawRoundRect(
-                    color = termBg.copy(alpha = vis),
-                    topLeft = Offset(34f * s, 80.5f * s),
-                    size = Size(52f * s, 23.5f * s),
-                    cornerRadius = CornerRadius(6.5f * s, 6.5f * s),
-                )
-                // Soft top bar strip
-                drawRoundRect(
-                    color = termTop.copy(alpha = vis),
-                    topLeft = Offset(34f * s, 80.5f * s),
-                    size = Size(52f * s, 5.5f * s),
-                    cornerRadius = CornerRadius(4f * s, 4f * s),
-                )
-                // Tiny flat status dots
-                drawCircle(Color(0xFFE06C6C).copy(alpha = 0.75f * vis), 1.2f * s, Offset(39.5f * s, 83.2f * s))
-                drawCircle(Color(0xFFE5AE58).copy(alpha = 0.75f * vis), 1.2f * s, Offset(43.5f * s, 83.2f * s))
-                drawCircle(Color(0xFF4ADE80).copy(alpha = 0.75f * vis), 1.2f * s, Offset(47.5f * s, 83.2f * s))
+                for (i in 0..2) {
+                    val startT = dropStarts[i]
+                    if (cycle < startT) continue
+                    val p = ((cycle - startT) / 0.18f).coerceIn(0f, 1f)
+                    val dropEase = 1f - (1f - p).pow(3)
+                    val dropOffsetY = (1f - dropEase) * -14f * s
+                    // Soft landing squash-and-stretch spring snap
+                    val impact = if (p > 0.65f) {
+                        val ip = ((p - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                        sin(ip * PI).toFloat() * (1f - ip * 0.4f)
+                    } else {
+                        0f
+                    }
+                    val sx = 1f + impact * 0.15f
+                    val sy = 1f - impact * 0.14f
+                    val blockAlpha = (p / 0.25f).coerceIn(0f, 1f) * alpha
+                    val (bx, by, color) = blocks[i]
+                    val cx = (bx + 5.7f) * s
+                    val bottomY = (by + 11.4f) * s + dropOffsetY
 
-                // Crisp Electric Sky `>` prompt chevron
-                val chevron = Path().apply {
-                    moveTo(42.5f * s, 90.2f * s)
-                    lineTo(47.8f * s, 93.8f * s)
-                    lineTo(42.5f * s, 97.4f * s)
+                    scale(scaleX = sx, scaleY = sy, pivot = Offset(cx, bottomY)) {
+                        drawRoundRect(
+                            color = color.copy(alpha = blockAlpha),
+                            topLeft = Offset(bx * s, by * s + dropOffsetY),
+                            size = Size(blockSize, blockSize),
+                            cornerRadius = CornerRadius(blockR, blockR),
+                        )
+                        // Subtle flat top catch-light strip
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.28f * blockAlpha),
+                            topLeft = Offset((bx + 2.2f) * s, (by + 1.8f) * s + dropOffsetY),
+                            size = Size(7.0f * s, 2.0f * s),
+                            cornerRadius = CornerRadius(1.0f * s, 1.0f * s),
+                        )
+                    }
                 }
-                drawPath(
-                    path = chevron,
-                    color = Color(0xFF60A5FA).copy(alpha = vis),
-                    style = Stroke(width = 2.4f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-                // Blinking `_` cursor block
-                drawRoundRect(
-                    color = Color(0xFFFAFAFA).copy(alpha = cursorBlink * vis),
-                    topLeft = Offset(52f * s, 95.8f * s),
-                    size = Size(9.5f * s, 2.3f * s),
-                    cornerRadius = CornerRadius(1.1f * s, 1.1f * s),
-                )
-                // Subtle trailing command line
-                drawRoundRect(
-                    color = Color(0xFF8E8E96).copy(alpha = 0.55f * vis),
-                    topLeft = Offset(65f * s, 92.6f * s),
-                    size = Size(14f * s, 2.2f * s),
-                    cornerRadius = CornerRadius(1.1f * s, 1.1f * s),
-                )
+
+                // 2 joyful sparkle dots when top block snaps into place
+                if (cycle in 0.60f..0.88f) {
+                    val sp = ((cycle - 0.60f) / 0.28f).coerceIn(0f, 1f)
+                    val sa = sin(sp * PI).toFloat().coerceIn(0f, 1f) * 0.85f * alpha
+                    val lift = sp * 4.5f * s
+                    drawCircle(Color(0xFF4ADE80).copy(alpha = sa), 1.8f * s, Offset(47.5f * s - sp * 3f * s, 81f * s - lift))
+                    drawCircle(Color(0xFFE5AE58).copy(alpha = sa), 1.8f * s, Offset(70.5f * s + sp * 3f * s, 81f * s - lift))
+                }
             }
         }
 
@@ -1424,47 +1457,72 @@ internal fun DrawScope.drawWorkingOverlay(
             }
         }
 
-        BuddyWorkingStyle.TINY_TELESCOPE_SCAN -> {
-            val slideX = (1f - vis) * 18f * s
-            val scanDeg = -14f + sin(tSec * 2.0).toFloat() * 11f
-            val pivot = Offset(72f * s + slideX, 74f * s)
-            val barrelMain = if (isDark) Color(0xFF334155) else Color(0xFF1E293B)
-            val barrelBand = Color(0xFFE5AE58)
-            val lensGlass = Color(0xFF60A5FA)
+        BuddyWorkingStyle.LIGHTBULB_SPARK -> {
+            val pulse = 0.5f + 0.5f * sin(tSec * 3.4).toFloat()
+            val floatY = (-sin(tSec * 2.4).toFloat() * 1.4f - (1f - vis) * 10f) * s
+            val bulbX = 60f * s
+            val bulbY = 11.2f * s + floatY
+            val bulbColor = if (isDark) Color(0xFFFCD34D) else Color(0xFFF59E0B)
+            val bulbCore = if (isDark) Color(0xFFFEF3C7) else Color(0xFFFDE68A)
+            val capColor = if (isDark) Color(0xFF8E8E96) else Color(0xFF52525B)
+            val glowRadius = (13.5f + pulse * 3.2f) * s
+            val sc = 0.78f + vis * 0.22f
 
-            rotate(degrees = scanDeg, pivot = pivot) {
-                // Eyepiece tube
-                drawRoundRect(
-                    color = barrelMain.copy(alpha = vis),
-                    topLeft = Offset(pivot.x - 5f * s, pivot.y - 3.5f * s),
-                    size = Size(11f * s, 7f * s),
-                    cornerRadius = CornerRadius(2.8f * s, 2.8f * s),
-                )
-                // Wider front barrel
-                drawRoundRect(
-                    color = barrelMain.copy(alpha = vis),
-                    topLeft = Offset(pivot.x + 4f * s, pivot.y - 5.2f * s),
-                    size = Size(16f * s, 10.4f * s),
-                    cornerRadius = CornerRadius(3.5f * s, 3.5f * s),
-                )
-                // Warm brass collar accent
-                drawRoundRect(
-                    color = barrelBand.copy(alpha = vis),
-                    topLeft = Offset(pivot.x + 11.5f * s, pivot.y - 5.4f * s),
-                    size = Size(3f * s, 10.8f * s),
-                    cornerRadius = CornerRadius(1.2f * s, 1.2f * s),
-                )
-                // Electric sky objective lens + tiny glint
-                drawOval(
-                    color = lensGlass.copy(alpha = 0.88f * vis),
-                    topLeft = Offset(pivot.x + 18.2f * s, pivot.y - 4.4f * s),
-                    size = Size(4.6f * s, 8.8f * s),
-                )
-                val glintAlpha = (0.35f + 0.55f * ((sin(tSec * 3.6).toFloat() + 1f) * 0.5f)) * vis
+            scale(scaleX = sc, scaleY = sc, pivot = Offset(bulbX, bulbY)) {
+                // Soft warm radial idea glow
                 drawCircle(
-                    color = Color.White.copy(alpha = glintAlpha),
-                    radius = 1.4f * s,
-                    center = Offset(pivot.x + 20.4f * s, pivot.y - 1.6f * s),
+                    brush = Brush.radialGradient(
+                        0.0f to bulbCore.copy(alpha = (0.42f + pulse * 0.24f) * vis),
+                        0.55f to bulbColor.copy(alpha = (0.18f + pulse * 0.14f) * vis),
+                        1.0f to Color.Transparent,
+                        center = Offset(bulbX, bulbY),
+                        radius = glowRadius,
+                    ),
+                    radius = glowRadius,
+                    center = Offset(bulbX, bulbY),
+                )
+
+                // 5 crisp minimalist light rays radiating around upper arc
+                val rayAnglesDeg = floatArrayOf(-155f, -124f, -90f, -56f, -25f)
+                val rayInner = (8.2f + pulse * 0.6f) * s
+                val rayOuter = (10.6f + pulse * 1.8f) * s
+                for (deg in rayAnglesDeg) {
+                    val rad = Math.toRadians(deg.toDouble())
+                    val cosA = cos(rad).toFloat()
+                    val sinA = sin(rad).toFloat()
+                    drawLine(
+                        color = bulbColor.copy(alpha = (0.50f + pulse * 0.45f) * vis),
+                        start = Offset(bulbX + cosA * rayInner, bulbY + sinA * rayInner),
+                        end = Offset(bulbX + cosA * rayOuter, bulbY + sinA * rayOuter),
+                        strokeWidth = 1.9f * s,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                // Plump minimalist lightbulb globe + tapered neck
+                drawCircle(
+                    color = bulbColor.copy(alpha = vis),
+                    radius = 5.8f * s,
+                    center = Offset(bulbX, bulbY),
+                )
+                drawRoundRect(
+                    color = bulbColor.copy(alpha = vis),
+                    topLeft = Offset(bulbX - 3.2f * s, bulbY + 3.4f * s),
+                    size = Size(6.4f * s, 3.6f * s),
+                    cornerRadius = CornerRadius(1.8f * s, 1.8f * s),
+                )
+                // Soft warm highlight crescent inside bulb
+                drawCircle(
+                    color = bulbCore.copy(alpha = (0.72f + pulse * 0.22f) * vis),
+                    radius = 2.2f * s,
+                    center = Offset(bulbX - 1.6f * s, bulbY - 1.5f * s),
+                )
+                // Minimal flat screw base
+                drawRoundRect(
+                    color = capColor.copy(alpha = vis),
+                    topLeft = Offset(bulbX - 2.6f * s, bulbY + 6.9f * s),
+                    size = Size(5.2f * s, 2.3f * s),
+                    cornerRadius = CornerRadius(1.15f * s, 1.15f * s),
                 )
             }
         }

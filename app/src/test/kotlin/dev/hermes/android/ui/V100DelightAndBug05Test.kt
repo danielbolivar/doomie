@@ -85,10 +85,11 @@ class V100DelightAndBug05Test {
         assertTrue(BuddyIdleMicroMode.CLASSIC_LIVING_IDLE in BuddyIdleMicroMode.entries)
         assertEquals(10, BuddyWorkingStyle.entries.size)
         assertTrue(BuddyWorkingStyle.CLASSIC_GEAR in BuddyWorkingStyle.entries)
-        assertTrue(BuddyWorkingStyle.WARM_MUG_SIP in BuddyWorkingStyle.entries)
-        assertTrue(BuddyWorkingStyle.MINI_TERMINAL_CURSOR in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.TWIN_GEARS in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.CHECKLIST_TICK in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.STACKING_BLOCKS in BuddyWorkingStyle.entries)
         assertTrue(BuddyWorkingStyle.SKETCHING_PENCIL in BuddyWorkingStyle.entries)
-        assertTrue(BuddyWorkingStyle.TINY_TELESCOPE_SCAN in BuddyWorkingStyle.entries)
+        assertTrue(BuddyWorkingStyle.LIGHTBULB_SPARK in BuddyWorkingStyle.entries)
         val rng = Random(42)
 
         var lastIdle: BuddyIdleMicroMode? = null
