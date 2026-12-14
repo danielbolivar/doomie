@@ -658,9 +658,52 @@ fun HermesApp(
                         val directRecipient = directSessionKey?.let { key ->
                             shareRecipients.firstOrNull { it.sessionKey == key }
                         }
+                        val activeChatKey = (backStack.lastOrNull() as? ScreenRoute.Chat)?.sessionKey
+                        val activeChatRecipient = activeChatKey?.let { key ->
+                            shareRecipients.firstOrNull { it.sessionKey == key }
+                                ?: state.sessions[key]?.let { sess ->
+                                    val agent = state.agents.firstOrNull { it.id == sess.agentProfileId }
+                                    ShareRecipient(
+                                        sessionKey = key,
+                                        title = sess.title,
+                                        subtitle = sess.subtitle,
+                                        kind = sess.kind,
+                                        accentHex = agent?.accentHex ?: 0xFF60A5FA,
+                                        buddyShape = agent?.buddyShape ?: BuddyShape.defaultFor(sess.agentProfileId),
+                                        avatarDataUrl = agent?.avatarDataUrl,
+                                        visorHex = agent?.visorHex ?: state.settings.globalBuddyVisorHex,
+                                        projectId = sess.projectId,
+                                        projectSummary = sess.projectId?.let { pid ->
+                                            state.projectSessions[pid]?.firstOrNull { it.id == sess.id }
+                                        },
+                                    )
+                                }
+                        }
+                        val isDirectActiveChatMediaPaste = activeChatRecipient != null &&
+                            payload.uris.isNotEmpty() &&
+                            (
+                                payload.mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                                    payload.mimeType?.startsWith("video/", ignoreCase = true) == true ||
+                                    payload.uris.any { uri ->
+                                        val lower = uri.lowercase()
+                                        lower.endsWith(".png") ||
+                                            lower.endsWith(".jpg") ||
+                                            lower.endsWith(".jpeg") ||
+                                            lower.endsWith(".webp") ||
+                                            lower.endsWith(".gif") ||
+                                            lower.endsWith(".heic")
+                                    }
+                                )
                         when {
-                            directRecipient != null -> stageAndOpenShare(payload, directRecipient)
-                            shareRecipients.size == 1 -> stageAndOpenShare(payload, shareRecipients.single())
+                            directRecipient != null -> coroutineScope.launch {
+                                stageAndOpenShare(payload, directRecipient)
+                            }
+                            isDirectActiveChatMediaPaste -> coroutineScope.launch {
+                                stageAndOpenShare(payload, activeChatRecipient)
+                            }
+                            shareRecipients.size == 1 -> coroutineScope.launch {
+                                stageAndOpenShare(payload, shareRecipients.single())
+                            }
                             else -> pendingShare = payload
                         }
                     }

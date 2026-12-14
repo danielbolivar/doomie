@@ -257,6 +257,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
 import coil3.compose.AsyncImage
 import dev.hermes.android.R
 import dev.hermes.android.audio.VoiceEngineState
@@ -291,6 +292,7 @@ import dev.hermes.android.core.model.SensitivePromptRequest
 import dev.hermes.android.core.model.SyntheticEventKind
 import dev.hermes.android.core.model.SyntheticInternalEvent
 import dev.hermes.android.core.model.SyntheticInternalEventClassifier
+import dev.hermes.android.core.model.SystemTagParser
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.model.VoiceNoteData
 import dev.hermes.android.ui.components.AgentAvatar
@@ -425,16 +427,57 @@ fun ChatScreen(
     }
     var lastSubmittedDraft by remember(session.id) { mutableStateOf<String?>(null) }
     var lastReportedDraft by remember(session.id) { mutableStateOf(initialDraft) }
+    val latestStagedAttachments by rememberUpdatedState(session.stagedAttachments)
+    val latestOnStageImage by rememberUpdatedState(onStageImage)
+    val latestOnStageFile by rememberUpdatedState(onStageFile)
     LaunchedEffect(session.id, initialDraft) {
+        val draftHasLiveAttachmentTokens = latestStagedAttachments.isNotEmpty() &&
+            InlineAttachmentMarkers.findTokens(draftField.text).isNotEmpty() &&
+            InlineAttachmentMarkers.findTokens(initialDraft).size < InlineAttachmentMarkers.findTokens(draftField.text).size
         if (
             initialDraft.isNotBlank() &&
             initialDraft != draftField.text &&
             initialDraft != lastSubmittedDraft &&
-            initialDraft != lastReportedDraft
+            initialDraft != lastReportedDraft &&
+            !draftHasLiveAttachmentTokens
         ) {
             draftField = TextFieldValue(initialDraft, TextRange(initialDraft.length))
             lastReportedDraft = initialDraft
             lastSubmittedDraft = null
+        }
+    }
+    // Accept direct rich-content clipboard/IME image pastes straight into the active chat composer
+    DisposableEffect(view, session.id) {
+        val mimeTypes = arrayOf("image/*", "video/*")
+        ViewCompat.setOnReceiveContentListener(view, mimeTypes) { _, payload ->
+            val split = payload.partition { item -> item.uri != null }
+            val uriPayload = split.first
+            val remaining = split.second
+            if (uriPayload != null) {
+                val clip = uriPayload.clip
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it)?.uri }
+                if (uris.isNotEmpty()) {
+                    MintHaptics.tick(view)
+                    scope.launch {
+                        uris.forEach { uri ->
+                            val loaded = withContext(Dispatchers.IO) {
+                                readUriBytes(context, uri, "pasted_image.png", "image/png")
+                            }
+                            if (loaded != null) {
+                                if (loaded.second.startsWith("image/", ignoreCase = true)) {
+                                    latestOnStageImage(loaded.first, loaded.second, loaded.third, uri.toString())
+                                } else {
+                                    latestOnStageFile(loaded.first, loaded.second, loaded.third, uri.toString())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            remaining
+        }
+        onDispose {
+            ViewCompat.setOnReceiveContentListener(view, null, null)
         }
     }
     val draft = draftField.text
@@ -866,7 +909,7 @@ fun ChatScreen(
                 uris.forEach { uri ->
                     val loaded = withContext(Dispatchers.IO) { readUriBytes(context, uri, "image.jpg", "image/jpeg") }
                     if (loaded != null) {
-                        onStageImage(loaded.first, loaded.second, loaded.third, uri.toString())
+                        latestOnStageImage(loaded.first, loaded.second, loaded.third, uri.toString())
                     }
                 }
             }
@@ -889,7 +932,7 @@ fun ChatScreen(
                         ?: uri?.let { readUriBytes(context, it, file.name, "image/jpeg")?.third }
                 }
                 if (bytes != null && bytes.isNotEmpty()) {
-                    onStageImage(file.name, "image/jpeg", bytes, uri?.toString())
+                    latestOnStageImage(file.name, "image/jpeg", bytes, uri?.toString())
                 }
             }
         } else {
@@ -906,7 +949,11 @@ fun ChatScreen(
                     readUriBytes(context, uri, "document.bin", "application/octet-stream")
                 }
                 if (loaded != null) {
-                    onStageFile(loaded.first, loaded.second, loaded.third, uri.toString())
+                    if (loaded.second.startsWith("image/", ignoreCase = true)) {
+                        latestOnStageImage(loaded.first, loaded.second, loaded.third, uri.toString())
+                    } else {
+                        latestOnStageFile(loaded.first, loaded.second, loaded.third, uri.toString())
+                    }
                 }
             }
         }
@@ -1040,6 +1087,8 @@ fun ChatScreen(
                 put("all", colors.accent)
                 put("everyone", colors.accent)
             }
+            // Always highlight @user mentions so Daniel immediately spots when any bot addresses him
+            put("user", colors.accent)
         }
     }
     val mentionVisualTransformation = remember(mentionAccents, colors.accent, colors.isDark) {
@@ -1075,6 +1124,7 @@ fun ChatScreen(
             }
             if (nextText != draftField.text) {
                 draftField = TextFieldValue(nextText, TextRange(nextCursor))
+                lastReportedDraft = nextText
                 onDraftChanged(nextText)
             }
         }
@@ -2195,6 +2245,7 @@ fun ChatScreen(
                                             oneBasedIndex = oneBasedIdx,
                                         )
                                         draftField = TextFieldValue(nextText, TextRange(nextCursor))
+                                        lastReportedDraft = nextText
                                         onDraftChanged(nextText)
                                     }
                                 },
@@ -2206,6 +2257,7 @@ fun ChatScreen(
                                     if (cleanedText != draftField.text) {
                                         val nextCursor = draftField.selection.end.coerceIn(0, cleanedText.length)
                                         draftField = TextFieldValue(cleanedText, TextRange(nextCursor))
+                                        lastReportedDraft = cleanedText
                                         onDraftChanged(cleanedText)
                                     }
                                     onRemoveStagedAttachment(attId)
@@ -2242,6 +2294,8 @@ fun ChatScreen(
                                     onClick = {
                                         MintHaptics.tap(view)
                                         showAttachSheet = false
+                                        lastReportedDraft = draftField.text
+                                        onDraftChanged(draftField.text)
                                         runCatching {
                                             val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
                                             val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
@@ -2263,6 +2317,8 @@ fun ChatScreen(
                                     onClick = {
                                         MintHaptics.tap(view)
                                         showAttachSheet = false
+                                        lastReportedDraft = draftField.text
+                                        onDraftChanged(draftField.text)
                                         imagePickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                         )
@@ -2275,6 +2331,8 @@ fun ChatScreen(
                                     onClick = {
                                         MintHaptics.tap(view)
                                         showAttachSheet = false
+                                        lastReportedDraft = draftField.text
+                                        onDraftChanged(draftField.text)
                                         filePickerLauncher.launch(arrayOf("*/*"))
                                     },
                                 )
@@ -2353,11 +2411,15 @@ fun ChatScreen(
                                     )
                                 }
 
+                                val composerScrollState = rememberScrollState()
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = MintTouch.icon)
-                                        .padding(vertical = 8.dp, horizontal = 0.dp),
+                                        .padding(vertical = 8.dp, horizontal = 0.dp)
+                                        .heightIn(max = 92.dp)
+                                        .clipToBounds()
+                                        .verticalScroll(composerScrollState),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
                                     if (draft.isEmpty()) {
@@ -2373,67 +2435,70 @@ fun ChatScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    BasicTextField(
-                                        value = draftField,
-                                        onValueChange = {
-                                            if (isDictating) return@BasicTextField
-                                            if (showAttachSheet && it.text != draftField.text) {
-                                                showAttachSheet = false
-                                            }
-                                            draftField = it
-                                            if (it.text.isNotBlank()) {
-                                                lastSubmittedDraft = null
-                                            }
-                                        },
-                                        readOnly = isDictating,
-                                        onTextLayout = { layout -> composerTextLayout = layout },
-                                        maxLines = 4,
-                                        keyboardOptions = KeyboardOptions(
-                                            capitalization = KeyboardCapitalization.Sentences,
-                                        ),
-                                        visualTransformation = mentionVisualTransformation,
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                            color = colors.ink,
-                                            fontSize = 15.sp,
-                                            lineHeight = 21.sp,
-                                        ),
-                                        cursorBrush = SolidColor(if (isDictating) Color.Transparent else colors.primary),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .onPreviewKeyEvent { event ->
-                                                if (event.type == KeyEventType.KeyDown &&
-                                                    (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                                                    event.isCtrlPressed &&
-                                                    !isDictating &&
-                                                    hasContent
-                                                ) {
-                                                    submitComposerAction()
-                                                    true
-                                                } else {
-                                                    false
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        BasicTextField(
+                                            value = draftField,
+                                            onValueChange = {
+                                                if (isDictating) return@BasicTextField
+                                                if (showAttachSheet && it.text != draftField.text) {
+                                                    showAttachSheet = false
                                                 }
-                                            }
-                                            .testTag("chat_composer_input"),
-                                    )
-                                    if (!isDictating) {
-                                        DraggableInlineAttachmentOverlay(
-                                            text = draftField.text,
-                                            attachments = session.stagedAttachments,
-                                            textLayoutResult = composerTextLayout,
-                                            onMoveToken = { oneBasedIdx, targetOffset ->
-                                                val moved = InlineAttachmentMarkers.moveTokenToOffset(
-                                                    text = draftField.text,
-                                                    oneBasedIndex = oneBasedIdx,
-                                                    targetCharOffset = targetOffset,
-                                                )
-                                                if (moved != draftField.text) {
-                                                    val nextCursor = draftField.selection.end.coerceIn(0, moved.length)
-                                                    draftField = TextFieldValue(moved, TextRange(nextCursor))
-                                                    onDraftChanged(moved)
+                                                draftField = it
+                                                if (it.text.isNotBlank()) {
+                                                    lastSubmittedDraft = null
                                                 }
                                             },
-                                            modifier = Modifier.matchParentSize(),
+                                            readOnly = isDictating,
+                                            onTextLayout = { layout -> composerTextLayout = layout },
+                                            maxLines = Int.MAX_VALUE,
+                                            keyboardOptions = KeyboardOptions(
+                                                capitalization = KeyboardCapitalization.Sentences,
+                                            ),
+                                            visualTransformation = mentionVisualTransformation,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = colors.ink,
+                                                fontSize = 15.sp,
+                                                lineHeight = 21.sp,
+                                            ),
+                                            cursorBrush = SolidColor(if (isDictating) Color.Transparent else colors.primary),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onPreviewKeyEvent { event ->
+                                                    if (event.type == KeyEventType.KeyDown &&
+                                                        (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                                        event.isCtrlPressed &&
+                                                        !isDictating &&
+                                                        hasContent
+                                                    ) {
+                                                        submitComposerAction()
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                .testTag("chat_composer_input"),
                                         )
+                                        if (!isDictating) {
+                                            DraggableInlineAttachmentOverlay(
+                                                text = draftField.text,
+                                                attachments = session.stagedAttachments,
+                                                textLayoutResult = composerTextLayout,
+                                                onMoveToken = { oneBasedIdx, targetOffset ->
+                                                    val moved = InlineAttachmentMarkers.moveTokenToOffset(
+                                                        text = draftField.text,
+                                                        oneBasedIndex = oneBasedIdx,
+                                                        targetCharOffset = targetOffset,
+                                                    )
+                                                    if (moved != draftField.text) {
+                                                        val nextCursor = draftField.selection.end.coerceIn(0, moved.length)
+                                                        draftField = TextFieldValue(moved, TextRange(nextCursor))
+                                                        lastReportedDraft = moved
+                                                        onDraftChanged(moved)
+                                                    }
+                                                },
+                                                modifier = Modifier.matchParentSize(),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2877,7 +2942,8 @@ fun ChatScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .nestedScroll(dismissKeyboardConnection),
+                    .nestedScroll(dismissKeyboardConnection)
+                    .testTag("chat_message_list"),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -3618,9 +3684,14 @@ fun ChatScreen(
         }
     }
 
-    // Full-screen pinch-to-zoom Image Viewer overlay with horizontal swipe, Save & Share
-    val sessionImageSources = remember(session.messages) {
-        collectSessionImageSources(session.messages)
+    // Full-screen WhatsApp-style horizontal chat image gallery with pinch-to-zoom, bottom caption overlay, Save & Share
+    val galleryYouLabel = stringResource(R.string.chat_gallery_you)
+    val sessionGalleryItems = remember(session.messages, galleryYouLabel, session.title) {
+        collectSessionGalleryItems(
+            messages = session.messages,
+            userSenderLabel = galleryYouLabel,
+            defaultAgentLabel = session.title,
+        )
     }
     AnimatedVisibility(
         visible = fullscreenImageModel != null,
@@ -3628,14 +3699,25 @@ fun ChatScreen(
         exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.96f),
     ) {
         renderedFullscreenImageModel?.let { imageModel ->
-            val viewerImages = remember(sessionImageSources, imageModel) {
-                if (imageModel in sessionImageSources) sessionImageSources else listOf(imageModel)
+            val viewerItems = remember(sessionGalleryItems, imageModel) {
+                if (sessionGalleryItems.any { it.imageSource == imageModel }) {
+                    sessionGalleryItems
+                } else {
+                    listOf(
+                        ChatGalleryItem(
+                            imageSource = imageModel,
+                            senderLabel = "",
+                            timestampLabel = "",
+                            captionText = "",
+                        ),
+                    )
+                }
             }
-            val startIndex = remember(viewerImages, imageModel) {
-                viewerImages.indexOf(imageModel).coerceAtLeast(0)
+            val startIndex = remember(viewerItems, imageModel) {
+                viewerItems.indexOfFirst { it.imageSource == imageModel }.coerceAtLeast(0)
             }
             FullscreenImageViewer(
-                imageModels = viewerImages,
+                items = viewerItems,
                 initialPage = startIndex,
                 onDismiss = { fullscreenImageModel = null },
             )
@@ -5487,12 +5569,25 @@ private fun ChatMessageRow(
                     } else {
                         Modifier.fillMaxWidth()
                     }
-                    RichMarkdown(
-                        markdown = message.text,
+                    val parsedAssistantTag = remember(message.text) { SystemTagParser.parse(message.text) }
+                    val renderedAssistantMarkdown = parsedAssistantTag?.bodyMarkdown ?: message.text
+                    Column(
                         modifier = settleModifier,
-                        textColor = colors.ink,
-                        onImageClick = onImageClick,
-                    )
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (parsedAssistantTag != null) {
+                            D2SystemTagEyebrow(
+                                header = parsedAssistantTag,
+                                onDarkBubble = false,
+                            )
+                        }
+                        RichMarkdown(
+                            markdown = renderedAssistantMarkdown,
+                            modifier = Modifier.fillMaxWidth(),
+                            textColor = colors.ink,
+                            onImageClick = onImageClick,
+                        )
+                    }
                 }
 
                 if (!message.isStreaming) {
@@ -6836,8 +6931,20 @@ private fun SyntheticInternalEventRow(
         SyntheticEventKind.CRON_OR_OUT_OF_BAND -> stringResource(R.string.chat_event_routine_callback)
         SyntheticEventKind.SYSTEM_NOTICE -> stringResource(R.string.chat_event_system_note)
     }
-    val summaryLabel = remember(baseLabel, event.durationHint) {
-        if (!event.durationHint.isNullOrBlank()) "$baseLabel · ${event.durationHint}" else baseLabel
+    val completedCountLabel = event.countHint?.takeIf { it > 0 }?.let {
+        stringResource(R.string.chat_event_completed_count, it)
+    }
+    val detailSuffix = remember(completedCountLabel, event.durationHint) {
+        listOfNotNull(
+            completedCountLabel,
+            event.durationHint?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+    }
+    val dotColor = when {
+        event.isFailure -> colors.danger
+        event.kind == SyntheticEventKind.ASYNC_DELEGATION -> Color(0xFFA78BFA)
+        event.kind == SyntheticEventKind.CRON_OR_OUT_OF_BAND -> colors.accent
+        else -> colors.inkDim
     }
 
     Column(
@@ -6846,6 +6953,7 @@ private fun SyntheticInternalEventRow(
             .testTag("synthetic_event_row_$messageId"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // D2 Editorial Eyebrow & Dot: pure typographic 1-line toggle with 6dp semantic dot, zero box/border
         Row(
             modifier = Modifier
                 .defaultMinSize(minHeight = MintTouch.chip)
@@ -6857,12 +6965,20 @@ private fun SyntheticInternalEventRow(
                 .padding(vertical = 3.dp)
                 .testTag("synthetic_event_toggle_$messageId"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
             Text(
-                text = summaryLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (event.isFailure) colors.danger else colors.inkMuted,
+                text = if (detailSuffix.isNotEmpty()) "$baseLabel · $detailSuffix" else baseLabel,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (event.isFailure) colors.danger else colors.inkSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -8293,14 +8409,18 @@ private fun MessagePillAction(
 
 @Composable
 private fun FullscreenImageViewer(
-    imageModels: List<String>,
+    items: List<ChatGalleryItem>,
     initialPage: Int = 0,
     onDismiss: () -> Unit,
 ) {
-    val safeImages = if (imageModels.isEmpty()) listOf("") else imageModels
+    val safeItems = if (items.isEmpty()) {
+        listOf(ChatGalleryItem(imageSource = "", senderLabel = "", timestampLabel = "", captionText = ""))
+    } else {
+        items
+    }
     val pagerState = rememberPagerState(
-        initialPage = initialPage.coerceIn(0, safeImages.lastIndex),
-        pageCount = { safeImages.size },
+        initialPage = initialPage.coerceIn(0, safeItems.lastIndex),
+        pageCount = { safeItems.size },
     )
     val context = LocalContext.current
     val view = LocalView.current
@@ -8333,7 +8453,10 @@ private fun FullscreenImageViewer(
     val isZoomed by remember {
         derivedStateOf { scaleAnim.value > 1.04f }
     }
-    val currentModel = safeImages.getOrElse(pagerState.currentPage) { safeImages.first() }
+    val currentItem = safeItems.getOrElse(pagerState.currentPage) { safeItems.first() }
+    val currentModel = currentItem.imageSource
+    var isCaptionExpanded by remember(pagerState.currentPage) { mutableStateOf(false) }
+    var captionOverflows by remember(pagerState.currentPage, currentItem.captionText) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -8344,10 +8467,10 @@ private fun FullscreenImageViewer(
     ) {
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = !isZoomed && safeImages.size > 1,
+            userScrollEnabled = !isZoomed && safeItems.size > 1,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
-            val pageModel = safeImages[page]
+            val pageModel = safeItems[page].imageSource
             val isCurrentPage = page == pagerState.currentPage
             Box(
                 modifier = Modifier
@@ -8424,25 +8547,33 @@ private fun FullscreenImageViewer(
             }
         }
 
+        // Top overlay controls (pure swipe gallery, zero Prev/Next buttons)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xB8070709), Color.Transparent),
+                    ),
+                )
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            if (safeImages.size > 1) {
+            if (safeItems.size > 1) {
                 Surface(
                     shape = CircleShape,
                     color = Color(0xAA18181B),
                 ) {
                     Text(
-                        text = stringResource(R.string.media_page_indicator, pagerState.currentPage + 1, safeImages.size),
+                        text = stringResource(R.string.media_page_indicator, pagerState.currentPage + 1, safeItems.size),
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("fullscreen_gallery_counter"),
                     )
                 }
             } else {
@@ -8516,6 +8647,120 @@ private fun FullscreenImageViewer(
             }
         }
 
+        // Borderless flat-Tinta bottom caption overlay with sender/timestamp + tap-to-expand
+        val hasBottomCaption = currentItem.captionText.isNotBlank() || currentItem.senderLabel.isNotBlank()
+        AnimatedVisibility(
+            visible = hasBottomCaption && !isZoomed,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            val captionScrollState = rememberScrollState()
+            val canToggleExpand = captionOverflows || isCaptionExpanded
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.36f to Color(0xCC070709),
+                            1.0f to Color(0xF5070709),
+                        ),
+                    )
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 42.dp, bottom = 18.dp)
+                    .animateContentSize(tween(200))
+                    .then(
+                        if (canToggleExpand) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                MintHaptics.tick(view)
+                                isCaptionExpanded = !isCaptionExpanded
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .testTag("fullscreen_caption_overlay"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (currentItem.senderLabel.isNotBlank() || currentItem.timestampLabel.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (currentItem.senderLabel.isNotBlank()) {
+                            Text(
+                                text = currentItem.senderLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.94f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .testTag("fullscreen_caption_sender"),
+                            )
+                        }
+                        if (currentItem.timestampLabel.isNotBlank()) {
+                            Text(
+                                text = currentItem.timestampLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.58f),
+                                maxLines = 1,
+                                modifier = Modifier.testTag("fullscreen_caption_time"),
+                            )
+                        }
+                    }
+                }
+                if (currentItem.captionText.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isCaptionExpanded) {
+                                    Modifier
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(captionScrollState)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        Text(
+                            text = currentItem.captionText,
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                            color = Color.White.copy(alpha = 0.88f),
+                            maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { result ->
+                                if (!isCaptionExpanded) {
+                                    captionOverflows = result.hasVisualOverflow
+                                }
+                            },
+                            modifier = Modifier.testTag("fullscreen_caption_text"),
+                        )
+                    }
+                    if (canToggleExpand) {
+                        Text(
+                            text = stringResource(
+                                if (isCaptionExpanded) R.string.chat_gallery_show_less else R.string.chat_gallery_read_more,
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFF93C5FD),
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .testTag("fullscreen_caption_toggle"),
+                        )
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = !saveFeedbackText.isNullOrBlank(),
             enter = fadeIn(tween(150)),
@@ -8523,7 +8768,7 @@ private fun FullscreenImageViewer(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 28.dp),
+                .padding(bottom = if (hasBottomCaption && !isZoomed) 112.dp else 28.dp),
         ) {
             Surface(
                 shape = CircleShape,
@@ -8642,30 +8887,75 @@ private suspend fun shareImageModel(context: Context, source: String) {
     }
 }
 
-private fun collectSessionImageSources(messages: List<ChatMessage>): List<String> {
-    val mdImageRegex = Regex("""!\[[^\]]*\]\(([^)]+)\)""")
+internal data class ChatGalleryItem(
+    val imageSource: String,
+    val senderLabel: String,
+    val timestampLabel: String,
+    val captionText: String,
+)
+
+private val MD_IMAGE_EXTRACT_REGEX = Regex("""!\[[^\]]*\]\(([^)]+)\)""")
+private val INLINE_TOKEN_STRIP_REGEX = Regex("""⟦\d+⟧""")
+
+internal fun buildCleanGalleryCaption(rawText: String): String {
+    if (rawText.isBlank()) return ""
+    val withoutKanban = KanbanMessageCodec.parse(rawText).bodyText
+    val withoutTagHeader = SystemTagParser.parse(withoutKanban)?.bodyMarkdown ?: withoutKanban
+    val withoutMdImages = MD_IMAGE_EXTRACT_REGEX.replace(withoutTagHeader, "")
+    val withoutTokens = INLINE_TOKEN_STRIP_REGEX.replace(withoutMdImages, "")
+    val plain = PreviewTextFormatter.stripMarkdown(withoutTokens)
+        .replace(Regex("""[ \t]{2,}"""), " ")
+        .trim()
+    return plain
+}
+
+internal fun collectSessionGalleryItems(
+    messages: List<ChatMessage>,
+    userSenderLabel: String,
+    defaultAgentLabel: String,
+): List<ChatGalleryItem> {
+    val seenSources = HashSet<String>()
     return buildList {
         messages.forEach { msg ->
+            val sender = when (msg.author) {
+                MessageAuthor.USER -> userSenderLabel
+                MessageAuthor.AGENT, MessageAuthor.SYSTEM -> msg.senderName.takeIf { it.isNotBlank() } ?: defaultAgentLabel
+            }
+            val time = msg.timestampLabel.trim()
+            val caption = buildCleanGalleryCaption(msg.text)
+
+            fun addIfNew(source: String?) {
+                val clean = source?.trim().orEmpty()
+                if (clean.isNotEmpty() && seenSources.add(clean)) {
+                    add(
+                        ChatGalleryItem(
+                            imageSource = clean,
+                            senderLabel = sender,
+                            timestampLabel = time,
+                            captionText = caption,
+                        ),
+                    )
+                }
+            }
+
             msg.attachments.forEach { att ->
                 if (att.isImage) {
-                    val src = att.previewUri ?: att.stagedServerPath
-                    if (!src.isNullOrBlank()) add(src)
+                    addIfNew(att.previewUri ?: att.stagedServerPath)
                 }
             }
             msg.toolSteps.forEach { step ->
-                val img = step.imagePath
-                if (!img.isNullOrBlank()) add(img)
+                addIfNew(step.imagePath)
             }
             if (msg.text.contains("![")) {
-                mdImageRegex.findAll(msg.text).forEach { m ->
+                MD_IMAGE_EXTRACT_REGEX.findAll(msg.text).forEach { m ->
                     val url = m.groupValues.getOrNull(1)?.trim().orEmpty()
                     if (url.isNotBlank() && !url.startsWith("/")) {
-                        add(url)
+                        addIfNew(url)
                     }
                 }
             }
         }
-    }.distinct()
+    }
 }
 
 private fun formatExactTimeHHmm(

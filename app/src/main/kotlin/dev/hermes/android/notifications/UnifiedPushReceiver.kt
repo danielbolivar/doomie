@@ -314,12 +314,14 @@ class NotificationHandler(
             }
         }
 
-        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || isInterAgentTriggerText(parsed.body))) {
+        val mentionsUser = dev.hermes.android.core.model.UserMentionMatcher.containsUserMention(parsed.body)
+        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || (!mentionsUser && isInterAgentTriggerText(parsed.body)))) {
             return parsed
         }
 
-        postBuiltNotification(parsed)
-        return parsed
+        val effectiveParsed = if (mentionsUser) parsed.copy(silent = false) else parsed
+        postBuiltNotification(effectiveParsed)
+        return effectiveParsed
     }
 
     /**
@@ -327,10 +329,11 @@ class NotificationHandler(
      * connection when the app is in the background (zero third-party push relay required).
      */
     fun postDirectNotification(parsed: ParsedPushNotification) {
-        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || isInterAgentTriggerText(parsed.body))) {
+        val mentionsUser = dev.hermes.android.core.model.UserMentionMatcher.containsUserMention(parsed.body)
+        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || (!mentionsUser && isInterAgentTriggerText(parsed.body)))) {
             return
         }
-        postBuiltNotification(parsed)
+        postBuiltNotification(if (mentionsUser) parsed.copy(silent = false) else parsed)
     }
 
     private fun postBuiltNotification(parsed: ParsedPushNotification) {

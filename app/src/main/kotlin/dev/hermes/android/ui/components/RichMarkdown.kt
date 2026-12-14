@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -50,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -75,6 +78,7 @@ import dev.hermes.android.R
 import dev.hermes.android.data.InlineSpan
 import dev.hermes.android.data.MarkdownBlock
 import dev.hermes.android.data.MarkdownParser
+import dev.hermes.android.ui.theme.DarkTintaColors
 import dev.hermes.android.ui.theme.HermesMonoFamily
 import dev.hermes.android.ui.theme.HermesMonoStyle
 import dev.hermes.android.ui.theme.MintHaptics
@@ -90,6 +94,18 @@ fun RichMarkdown(
     modifier: Modifier = Modifier,
     textColor: Color = Tinta.colors.ink,
     onImageClick: ((String) -> Unit)? = null,
+    mutedTextColor: Color = Tinta.colors.inkMuted,
+    secondaryTextColor: Color = Tinta.colors.inkSecondary,
+    linkColor: Color = Tinta.colors.accent,
+    inlineCodeBackground: Color = Tinta.colors.surfaceElevated,
+    inlineCodeColor: Color = Tinta.colors.ink,
+    surfaceBackground: Color = Tinta.colors.surface,
+    surfaceElevatedBackground: Color = Tinta.colors.surfaceElevated,
+    dividerColor: Color = Tinta.colors.hairlineStrong,
+    autoLinkUrls: Boolean = false,
+    compactBlockSpacing: Boolean = false,
+    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    inlineAttachmentCount: Int = 0,
 ) {
     val colors = Tinta.colors
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
@@ -97,7 +113,7 @@ fun RichMarkdown(
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 7.dp else 10.dp),
     ) {
         blocks.forEach { block ->
             when (block) {
@@ -108,7 +124,16 @@ fun RichMarkdown(
                         else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                     }
                     Text(
-                        text = buildInlineAnnotatedString(block.spans),
+                        text = buildInlineAnnotatedString(
+                            spans = block.spans,
+                            codeBackground = inlineCodeBackground,
+                            codeColor = inlineCodeColor,
+                            mutedColor = mutedTextColor,
+                            linkColor = linkColor,
+                            autoLinkUrls = autoLinkUrls,
+                            inlineAttachmentCount = inlineAttachmentCount,
+                        ),
+                        inlineContent = inlineContent,
                         style = style,
                         color = textColor,
                     )
@@ -116,14 +141,23 @@ fun RichMarkdown(
 
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = buildInlineAnnotatedString(block.spans),
+                        text = buildInlineAnnotatedString(
+                            spans = block.spans,
+                            codeBackground = inlineCodeBackground,
+                            codeColor = inlineCodeColor,
+                            mutedColor = mutedTextColor,
+                            linkColor = linkColor,
+                            autoLinkUrls = autoLinkUrls,
+                            inlineAttachmentCount = inlineAttachmentCount,
+                        ),
+                        inlineContent = inlineContent,
                         style = MaterialTheme.typography.bodyLarge,
                         color = textColor,
                     )
                 }
 
                 is MarkdownBlock.BulletList -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 4.dp else 6.dp)) {
                         block.items.forEachIndexed { idx, itemSpans ->
                             val indent = block.itemIndent(idx)
                             val firstText = (itemSpans.firstOrNull() as? InlineSpan.Text)?.text.orEmpty()
@@ -141,9 +175,9 @@ fun RichMarkdown(
                             }
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .then(if (compactBlockSpacing) Modifier else Modifier.fillMaxWidth())
                                     .padding(start = (indent * 16).dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 8.dp else 10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 DisableSelection {
@@ -151,7 +185,7 @@ fun RichMarkdown(
                                         taskChecked -> Icon(
                                             imageVector = Icons.Rounded.CheckBox,
                                             contentDescription = stringResource(R.string.markdown_checked),
-                                            tint = colors.accent,
+                                            tint = linkColor,
                                             modifier = Modifier
                                                 .padding(top = 3.dp)
                                                 .size(17.dp),
@@ -159,7 +193,7 @@ fun RichMarkdown(
                                         taskUnchecked -> Icon(
                                             imageVector = Icons.Rounded.CheckBoxOutlineBlank,
                                             contentDescription = stringResource(R.string.markdown_unchecked),
-                                            tint = colors.inkMuted,
+                                            tint = mutedTextColor,
                                             modifier = Modifier
                                                 .padding(top = 3.dp)
                                                 .size(17.dp),
@@ -167,16 +201,25 @@ fun RichMarkdown(
                                         else -> Text(
                                             text = bulletGlyph,
                                             style = MaterialTheme.typography.bodyLarge,
-                                            color = colors.inkMuted,
+                                            color = mutedTextColor,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                     }
                                 }
                                 Text(
-                                    text = buildInlineAnnotatedString(displaySpans),
+                                    text = buildInlineAnnotatedString(
+                                        spans = displaySpans,
+                                        codeBackground = inlineCodeBackground,
+                                        codeColor = inlineCodeColor,
+                                        mutedColor = mutedTextColor,
+                                        linkColor = linkColor,
+                                        autoLinkUrls = autoLinkUrls,
+                                        inlineAttachmentCount = inlineAttachmentCount,
+                                    ),
+                                    inlineContent = inlineContent,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = if (taskChecked) colors.inkMuted else textColor,
-                                    modifier = Modifier.weight(1f),
+                                    color = if (taskChecked) mutedTextColor else textColor,
+                                    modifier = Modifier.weight(1f, fill = !compactBlockSpacing),
                                 )
                             }
                         }
@@ -184,13 +227,13 @@ fun RichMarkdown(
                 }
 
                 is MarkdownBlock.CheckList -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 4.dp else 6.dp)) {
                         block.items.forEach { item ->
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .then(if (compactBlockSpacing) Modifier else Modifier.fillMaxWidth())
                                     .padding(start = (item.indentLevel * 16).dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 8.dp else 10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 DisableSelection {
@@ -203,19 +246,28 @@ fun RichMarkdown(
                                         contentDescription = stringResource(
                                             if (item.checked) R.string.markdown_checked else R.string.markdown_unchecked,
                                         ),
-                                        tint = if (item.checked) colors.accent else colors.inkMuted,
+                                        tint = if (item.checked) linkColor else mutedTextColor,
                                         modifier = Modifier
                                             .padding(top = 3.dp)
                                             .size(17.dp),
                                     )
                                 }
                                 Text(
-                                    text = buildInlineAnnotatedString(item.spans),
+                                    text = buildInlineAnnotatedString(
+                                        spans = item.spans,
+                                        codeBackground = inlineCodeBackground,
+                                        codeColor = inlineCodeColor,
+                                        mutedColor = mutedTextColor,
+                                        linkColor = linkColor,
+                                        autoLinkUrls = autoLinkUrls,
+                                        inlineAttachmentCount = inlineAttachmentCount,
+                                    ),
+                                    inlineContent = inlineContent,
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         textDecoration = if (item.checked) TextDecoration.LineThrough else null,
                                     ),
-                                    color = if (item.checked) colors.inkMuted else textColor,
-                                    modifier = Modifier.weight(1f),
+                                    color = if (item.checked) mutedTextColor else textColor,
+                                    modifier = Modifier.weight(1f, fill = !compactBlockSpacing),
                                 )
                             }
                         }
@@ -227,35 +279,44 @@ fun RichMarkdown(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
-                        color = colors.hairlineStrong,
+                        color = dividerColor,
                         thickness = 1.dp,
                     )
                 }
 
                 is MarkdownBlock.NumberedList -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 4.dp else 6.dp)) {
                         block.items.forEachIndexed { idx, (number, itemSpans) ->
                             val indent = block.itemIndent(idx)
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .then(if (compactBlockSpacing) Modifier else Modifier.fillMaxWidth())
                                     .padding(start = (indent * 16).dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 8.dp else 10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 DisableSelection {
                                     Text(
                                         text = "$number.",
                                         style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.inkMuted,
+                                        color = mutedTextColor,
                                         fontWeight = FontWeight.Medium,
                                     )
                                 }
                                 Text(
-                                    text = buildInlineAnnotatedString(itemSpans),
+                                    text = buildInlineAnnotatedString(
+                                        spans = itemSpans,
+                                        codeBackground = inlineCodeBackground,
+                                        codeColor = inlineCodeColor,
+                                        mutedColor = mutedTextColor,
+                                        linkColor = linkColor,
+                                        autoLinkUrls = autoLinkUrls,
+                                        inlineAttachmentCount = inlineAttachmentCount,
+                                    ),
+                                    inlineContent = inlineContent,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = textColor,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f, fill = !compactBlockSpacing),
                                 )
                             }
                         }
@@ -268,10 +329,10 @@ fun RichMarkdown(
                         .find(firstSpanText)
                     val calloutKind = calloutMatch?.groupValues?.get(1)?.uppercase()
                     val calloutBarColor = when (calloutKind) {
-                        "NOTE", "TIP", "IMPORTANT" -> colors.accent
+                        "NOTE", "TIP", "IMPORTANT" -> linkColor
                         "WARNING" -> colors.amber
                         "CAUTION" -> colors.danger
-                        else -> colors.hairlineStrong
+                        else -> dividerColor
                     }
                     val displayQuoteSpans = if (calloutMatch != null) {
                         val rest = firstSpanText.removeRange(calloutMatch.range)
@@ -285,7 +346,7 @@ fun RichMarkdown(
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min)
                             .clip(RoundedCornerShape(MintShapes.sm))
-                            .background(colors.surface),
+                            .background(surfaceBackground),
                     ) {
                         Box(
                             modifier = Modifier
@@ -314,9 +375,18 @@ fun RichMarkdown(
                             }
                             if (displayQuoteSpans.isNotEmpty()) {
                                 Text(
-                                    text = buildInlineAnnotatedString(displayQuoteSpans),
+                                    text = buildInlineAnnotatedString(
+                                        spans = displayQuoteSpans,
+                                        codeBackground = inlineCodeBackground,
+                                        codeColor = inlineCodeColor,
+                                        mutedColor = mutedTextColor,
+                                        linkColor = linkColor,
+                                        autoLinkUrls = autoLinkUrls,
+                                        inlineAttachmentCount = inlineAttachmentCount,
+                                    ),
+                                    inlineContent = inlineContent,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.inkSecondary,
+                                    color = secondaryTextColor,
                                 )
                             }
                         }
@@ -336,13 +406,30 @@ fun RichMarkdown(
                             MarkdownCodeBlock(
                                 language = block.language,
                                 code = block.code,
+                                surfaceBackground = surfaceBackground,
+                                headerBackground = surfaceElevatedBackground,
+                                textColor = textColor,
+                                mutedTextColor = mutedTextColor,
+                                secondaryTextColor = secondaryTextColor,
+                                accentColor = linkColor,
                             )
                         }
                     }
                 }
 
                 is MarkdownBlock.Table -> {
-                    MarkdownTable(block = block)
+                    MarkdownTable(
+                        block = block,
+                        surfaceBackground = surfaceBackground,
+                        headerBackground = surfaceElevatedBackground,
+                        textColor = textColor,
+                        secondaryTextColor = secondaryTextColor,
+                        mutedTextColor = mutedTextColor,
+                        linkColor = linkColor,
+                        dividerColor = dividerColor,
+                        inlineCodeBackground = inlineCodeBackground,
+                        inlineCodeColor = inlineCodeColor,
+                    )
                 }
 
                 is MarkdownBlock.ImageBlock -> {
@@ -383,11 +470,18 @@ fun RichMarkdown(
 private fun MarkdownCodeBlock(
     language: String,
     code: String,
+    surfaceBackground: Color = Tinta.colors.surface,
+    headerBackground: Color = Tinta.colors.surfaceElevated,
+    textColor: Color = Tinta.colors.ink,
+    mutedTextColor: Color = Tinta.colors.inkMuted,
+    secondaryTextColor: Color = Tinta.colors.inkSecondary,
+    accentColor: Color = Tinta.colors.accent,
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val view = LocalView.current
     val colors = Tinta.colors
+    val syntaxPalette = if (!colors.isDark && textColor.luminance() > 0.5f) DarkTintaColors else colors
     var copied by remember(code) { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -407,13 +501,13 @@ private fun MarkdownCodeBlock(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surface),
+            .background(surfaceBackground),
     ) {
         DisableSelection {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surfaceElevated)
+                    .background(headerBackground)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -421,7 +515,7 @@ private fun MarkdownCodeBlock(
                 Text(
                     text = language.ifBlank { stringResource(R.string.media_tab_code).lowercase() },
                     style = HermesMonoStyle.copy(fontSize = 12.sp),
-                    color = colors.inkMuted,
+                    color = mutedTextColor,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -445,7 +539,7 @@ private fun MarkdownCodeBlock(
                                 contentDescription = stringResource(
                                     if (previewHtml) R.string.media_show_code else R.string.media_preview_html,
                                 ),
-                                tint = colors.accent,
+                                tint = accentColor,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
@@ -453,7 +547,7 @@ private fun MarkdownCodeBlock(
                                     if (previewHtml) R.string.media_tab_code else R.string.media_tab_preview,
                                 ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = colors.accent,
+                                color = accentColor,
                             )
                         }
                     }
@@ -476,7 +570,7 @@ private fun MarkdownCodeBlock(
                             contentDescription = stringResource(
                                 if (copied) R.string.media_copied_code else R.string.media_copy_code,
                             ),
-                            tint = if (copied) colors.accent else colors.inkSecondary,
+                            tint = if (copied) accentColor else secondaryTextColor,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
@@ -486,7 +580,7 @@ private fun MarkdownCodeBlock(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (copied) FontWeight.SemiBold else FontWeight.Medium,
                             ),
-                            color = if (copied) colors.accent else colors.inkSecondary,
+                            color = if (copied) accentColor else secondaryTextColor,
                         )
                     }
                 }
@@ -502,13 +596,13 @@ private fun MarkdownCodeBlock(
             )
         } else {
         val codeScrollState = rememberScrollState()
-        val highlightedCode = remember(code, language, colors) {
-            highlightSyntaxCode(code = code, language = language, colors = colors)
+        val highlightedCode = remember(code, language, syntaxPalette) {
+            highlightSyntaxCode(code = code, language = language, colors = syntaxPalette)
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surface)
+                .background(surfaceBackground)
                 .consumeHorizontalScrollDrag(codeScrollState),
         ) {
             Box(
@@ -520,7 +614,7 @@ private fun MarkdownCodeBlock(
                 Text(
                     text = highlightedCode,
                     style = HermesMonoStyle,
-                    color = colors.ink,
+                    color = textColor,
                 )
             }
             if (codeScrollState.canScrollForward) {
@@ -531,7 +625,7 @@ private fun MarkdownCodeBlock(
                         .height(48.dp)
                         .background(
                             Brush.horizontalGradient(
-                                listOf(Color.Transparent, colors.surface),
+                                listOf(Color.Transparent, surfaceBackground),
                             ),
                         ),
                 )
@@ -542,8 +636,18 @@ private fun MarkdownCodeBlock(
 }
 
 @Composable
-private fun MarkdownTable(block: MarkdownBlock.Table) {
-    val colors = Tinta.colors
+private fun MarkdownTable(
+    block: MarkdownBlock.Table,
+    surfaceBackground: Color = Tinta.colors.surface,
+    headerBackground: Color = Tinta.colors.surfaceElevated,
+    textColor: Color = Tinta.colors.ink,
+    secondaryTextColor: Color = Tinta.colors.inkSecondary,
+    mutedTextColor: Color = Tinta.colors.inkMuted,
+    linkColor: Color = Tinta.colors.accent,
+    dividerColor: Color = Tinta.colors.hairline,
+    inlineCodeBackground: Color = Tinta.colors.surfaceElevated,
+    inlineCodeColor: Color = Tinta.colors.ink,
+) {
     val shape = RoundedCornerShape(MintShapes.md)
     val tableScrollState = rememberScrollState()
     val columnCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0)
@@ -562,7 +666,7 @@ private fun MarkdownTable(block: MarkdownBlock.Table) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surface)
+            .background(surfaceBackground)
             .consumeHorizontalScrollDrag(tableScrollState),
     ) {
         Column(
@@ -573,23 +677,26 @@ private fun MarkdownTable(block: MarkdownBlock.Table) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surfaceElevated),
+                    .background(headerBackground),
             ) {
                 for (colIdx in 0 until columnCount) {
                     val cell = block.headers.getOrNull(colIdx).orEmpty()
                     TableCell(
                         spans = cell,
                         style = MaterialTheme.typography.titleSmall,
-                        color = colors.ink,
+                        color = textColor,
                         columnWidth = columnWidths[colIdx],
-                        codeBackground = colors.bg,
+                        codeBackground = surfaceBackground,
+                        codeColor = inlineCodeColor,
+                        mutedColor = mutedTextColor,
+                        linkColor = linkColor,
                     )
                 }
             }
             block.rows.forEach { row ->
                 HorizontalDivider(
                     modifier = Modifier.fillMaxWidth(),
-                    color = colors.hairline,
+                    color = dividerColor,
                     thickness = 0.75.dp,
                 )
                 Row(modifier = Modifier.fillMaxWidth()) {
@@ -598,9 +705,12 @@ private fun MarkdownTable(block: MarkdownBlock.Table) {
                         TableCell(
                             spans = cell,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkSecondary,
+                            color = secondaryTextColor,
                             columnWidth = columnWidths[colIdx],
-                            codeBackground = colors.surfaceElevated,
+                            codeBackground = inlineCodeBackground,
+                            codeColor = inlineCodeColor,
+                            mutedColor = mutedTextColor,
+                            linkColor = linkColor,
                         )
                     }
                 }
@@ -614,7 +724,7 @@ private fun MarkdownTable(block: MarkdownBlock.Table) {
                     .height(64.dp)
                     .background(
                         Brush.horizontalGradient(
-                            listOf(Color.Transparent, colors.surface),
+                            listOf(Color.Transparent, surfaceBackground),
                         ),
                     ),
             )
@@ -638,9 +748,18 @@ private fun TableCell(
     color: Color,
     columnWidth: androidx.compose.ui.unit.Dp,
     codeBackground: Color = Tinta.colors.surfaceElevated,
+    codeColor: Color = Tinta.colors.ink,
+    mutedColor: Color = Tinta.colors.inkMuted,
+    linkColor: Color = Tinta.colors.accent,
 ) {
     Text(
-        text = buildInlineAnnotatedString(spans, codeBackground = codeBackground),
+        text = buildInlineAnnotatedString(
+            spans = spans,
+            codeBackground = codeBackground,
+            codeColor = codeColor,
+            mutedColor = mutedColor,
+            linkColor = linkColor,
+        ),
         style = style,
         color = color,
         modifier = Modifier
@@ -1014,10 +1133,18 @@ private fun AnnotatedString.Builder.appendMentionsOnly(
             append(text.substring(cursor, sliceEnd))
         }
         val tint = mentionAccents[match.key] ?: defaultAccent
+        val isUserPing = match.key == "user"
         val mentionStyle = SpanStyle(
             color = tint,
-            fontWeight = FontWeight.SemiBold,
-            background = tint.copy(alpha = if (isDark) 0.18f else 0.14f),
+            fontWeight = if (isUserPing) FontWeight.Bold else FontWeight.SemiBold,
+            background = tint.copy(
+                alpha = when {
+                    isUserPing && isDark -> 0.24f
+                    isUserPing -> 0.17f
+                    isDark -> 0.18f
+                    else -> 0.14f
+                },
+            ),
         )
         val targetAgentId = mentionAgentIds[match.key]
         val mentionText = text.substring(match.start, match.end)
@@ -1110,8 +1237,16 @@ class MentionHighlightTransformation(
         val styled = buildAnnotatedString {
             append(base)
             INLINE_ATTACHMENT_MARKER_REGEX.findAll(raw).forEach { match ->
+                // Reserve exact horizontal width (>= 28dp pill width) inside BasicTextField's own
+                // layout while keeping OffsetMapping.Identity so IME/cursor/wrapping stay 100% stable
+                // and neighboring typed text can NEVER overlap the rendered micro-pill.
                 addStyle(
-                    SpanStyle(color = Color.Transparent),
+                    SpanStyle(
+                        color = Color.Transparent,
+                        fontFamily = HermesMonoFamily,
+                        fontSize = 15.sp,
+                        letterSpacing = 2.sp,
+                    ),
                     start = match.range.first,
                     end = match.range.last + 1,
                 )
@@ -1125,6 +1260,11 @@ class MentionHighlightTransformation(
 fun buildInlineAnnotatedString(
     spans: List<InlineSpan>,
     codeBackground: Color = Tinta.colors.surfaceElevated,
+    codeColor: Color = Tinta.colors.ink,
+    mutedColor: Color = Tinta.colors.inkMuted,
+    linkColor: Color = Tinta.colors.accent,
+    autoLinkUrls: Boolean = false,
+    inlineAttachmentCount: Int = 0,
 ): AnnotatedString {
     val colors = Tinta.colors
     val mentionAccents = LocalMentionAccents.current
@@ -1135,60 +1275,86 @@ fun buildInlineAnnotatedString(
         spans,
         colors,
         codeBackground,
+        codeColor,
+        mutedColor,
+        linkColor,
+        autoLinkUrls,
+        inlineAttachmentCount,
         mentionAccents,
         mentionAgentIds,
         onMentionAgentClick,
         highlightQuery,
     ) {
-        val base = buildAnnotatedString {
-            spans.forEach { span ->
-                when (span) {
-                    is InlineSpan.Text -> appendTextWithMentions(
-                        text = span.text,
-                        mentionAccents = mentionAccents,
-                        defaultAccent = colors.accent,
-                        isDark = colors.isDark,
-                        autoLinkUrls = false,
-                        mentionAgentIds = mentionAgentIds,
-                        onMentionAgentClick = onMentionAgentClick,
-                    )
-                    is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+        fun AnnotatedString.Builder.appendSegmentWithMentionsAndAttachments(segment: String) {
+            if (inlineAttachmentCount <= 0 || '⟦' !in segment) {
+                appendTextWithMentions(
+                    text = segment,
+                    mentionAccents = mentionAccents,
+                    defaultAccent = colors.accent,
+                    isDark = colors.isDark,
+                    autoLinkUrls = autoLinkUrls,
+                    linkColor = linkColor,
+                    mentionAgentIds = mentionAgentIds,
+                    onMentionAgentClick = onMentionAgentClick,
+                )
+                return
+            }
+            var cursor = 0
+            INLINE_ATTACHMENT_MARKER_REGEX.findAll(segment).forEach { match ->
+                val start = match.range.first
+                val end = match.range.last + 1
+                val idx = match.value.removePrefix("⟦").removeSuffix("⟧").toIntOrNull()
+                if (idx != null && idx in 1..inlineAttachmentCount) {
+                    if (start > cursor) {
                         appendTextWithMentions(
-                            text = span.text,
+                            text = segment.substring(cursor, start),
                             mentionAccents = mentionAccents,
                             defaultAccent = colors.accent,
                             isDark = colors.isDark,
-                            autoLinkUrls = false,
+                            autoLinkUrls = autoLinkUrls,
+                            linkColor = linkColor,
                             mentionAgentIds = mentionAgentIds,
                             onMentionAgentClick = onMentionAgentClick,
                         )
                     }
+                    appendInlineContent(
+                        id = "att_inline_$idx",
+                        alternateText = "⟦$idx⟧",
+                    )
+                    cursor = end
+                }
+            }
+            if (cursor < segment.length) {
+                appendTextWithMentions(
+                    text = segment.substring(cursor),
+                    mentionAccents = mentionAccents,
+                    defaultAccent = colors.accent,
+                    isDark = colors.isDark,
+                    autoLinkUrls = autoLinkUrls,
+                    linkColor = linkColor,
+                    mentionAgentIds = mentionAgentIds,
+                    onMentionAgentClick = onMentionAgentClick,
+                )
+            }
+        }
+
+        val base = buildAnnotatedString {
+            spans.forEach { span ->
+                when (span) {
+                    is InlineSpan.Text -> appendSegmentWithMentionsAndAttachments(span.text)
+                    is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        appendSegmentWithMentionsAndAttachments(span.text)
+                    }
                     is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendTextWithMentions(
-                            text = span.text,
-                            mentionAccents = mentionAccents,
-                            defaultAccent = colors.accent,
-                            isDark = colors.isDark,
-                            autoLinkUrls = false,
-                            mentionAgentIds = mentionAgentIds,
-                            onMentionAgentClick = onMentionAgentClick,
-                        )
+                        appendSegmentWithMentionsAndAttachments(span.text)
                     }
                     is InlineSpan.Strikethrough -> withStyle(
                         SpanStyle(
                             textDecoration = TextDecoration.LineThrough,
-                            color = colors.inkMuted,
+                            color = mutedColor,
                         ),
                     ) {
-                        appendTextWithMentions(
-                            text = span.text,
-                            mentionAccents = mentionAccents,
-                            defaultAccent = colors.accent,
-                            isDark = colors.isDark,
-                            autoLinkUrls = false,
-                            mentionAgentIds = mentionAgentIds,
-                            onMentionAgentClick = onMentionAgentClick,
-                        )
+                        appendSegmentWithMentionsAndAttachments(span.text)
                     }
                     is InlineSpan.Code -> {
                         val trimmedCode = span.text.trim()
@@ -1213,7 +1379,7 @@ fun buildInlineAnnotatedString(
                                     fontSize = 13.5.sp,
                                     fontWeight = if (span.bold) FontWeight.SemiBold else null,
                                     background = codeBackground,
-                                    color = colors.ink,
+                                    color = codeColor,
                                 ),
                             ) {
                                 append(" ${span.text} ")
@@ -1226,7 +1392,7 @@ fun buildInlineAnnotatedString(
                                 url = span.url,
                                 styles = TextLinkStyles(
                                     style = SpanStyle(
-                                        color = colors.accent,
+                                        color = linkColor,
                                         textDecoration = TextDecoration.Underline,
                                     ),
                                 ),

@@ -513,6 +513,78 @@ class StartupNavigationAndDemoRemovalTest {
     }
 
     @Test
+    fun `clipboard or share image arriving while already inside active chat stages directly without opening Share with agent sheet`(): Unit = runBlocking {
+        val server = FakeNavGatewayServer().also { serversToClose += it }
+        val prefs = createTempPreferencesStore()
+        prefs.saveServerConnection(server.baseUrl, AuthMode.SESSION_TOKEN)
+        prefs.saveLastUpdateCheckAt(System.currentTimeMillis())
+        val vault = InMemoryTokenVault()
+        vault.saveAuthSession(
+            AuthSession(
+                serverUrl = server.baseUrl,
+                mode = AuthMode.SESSION_TOKEN,
+                accessToken = "tok-active-chat-paste",
+            ),
+        )
+        localCache.replaceCatalog(
+            agents = TestFixtures.sampleAgents,
+            groups = TestFixtures.sampleGroups,
+            projects = TestFixtures.sampleProjects,
+        )
+
+        val clipImg = File(tempFolder.root, "clipboard_shot.png").apply {
+            writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3, 4))
+        }
+        val pasteIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, Uri.fromFile(clipImg))
+        }
+        val shareTarget = dev.hermes.android.MainActivity.extractDeepLink(pasteIntent)
+        assertNotNull(shareTarget)
+
+        val repo = createTestRepository(prefs = prefs, tokenVault = vault)
+        val deepLinkState = androidx.compose.runtime.mutableStateOf<dev.hermes.android.DeepLinkTarget?>(
+            dev.hermes.android.DeepLinkTarget.Chat(agentId = "doomie", sessionKey = "agent:doomie"),
+        )
+
+        composeRule.setContent {
+            HermesApp(
+                repository = repo,
+                deepLinkTarget = deepLinkState.value,
+                onConsumeDeepLink = { deepLinkState.value = null },
+            )
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            repo.state.value.isHydrated &&
+                composeRule.onAllNodesWithTag("chat_composer_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Now deliver clipboard/share image while already inside agent:doomie chat
+        composeRule.runOnIdle {
+            deepLinkState.value = shareTarget
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            deepLinkState.value == null &&
+                repo.state.value.sessions["agent:doomie"]?.stagedAttachments?.size == 1
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Share recipient picker sheet must NOT open when already inside an active chat",
+            0,
+            composeRule.onAllNodesWithTag("share_recipient_picker_sheet").fetchSemanticsNodes().size,
+        )
+        assertEquals(
+            listOf("clipboard_shot.png"),
+            repo.state.value.sessions["agent:doomie"]?.stagedAttachments?.map { it.name },
+        )
+        composeRule.onNodeWithTag("staged_attachment_thumb_1").assertExists()
+    }
+
+    @Test
     fun `ACTION_PROCESS_TEXT Ask Doomie stages selected text in HermesApp composer without auto-sending`(): Unit = runBlocking {
         val server = FakeNavGatewayServer().also { serversToClose += it }
         val prefs = createTempPreferencesStore()

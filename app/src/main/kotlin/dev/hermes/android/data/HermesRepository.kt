@@ -1526,7 +1526,17 @@ class HermesRepository(
                 val mergedRebind = if (live != null && live.id == rebound.id) {
                     live.copy(title = rebound.title, subtitle = rebound.subtitle)
                 } else if (live != null && live.messages.isNotEmpty() && rebound.messages.isEmpty()) {
-                    rebound.copy(messages = live.messages, lastSeq = live.lastSeq)
+                    rebound.copy(
+                        messages = live.messages,
+                        lastSeq = live.lastSeq,
+                        stagedAttachments = live.stagedAttachments,
+                        queuedMessages = live.queuedMessages,
+                    )
+                } else if (live != null) {
+                    rebound.copy(
+                        stagedAttachments = live.stagedAttachments,
+                        queuedMessages = live.queuedMessages,
+                    )
                 } else {
                     rebound
                 }
@@ -2159,7 +2169,8 @@ class HermesRepository(
             val agentLastText = newLastAgentMsg?.text?.trim().orEmpty()
             val prevLastText = previousLastAgentMsg?.text?.trim().orEmpty()
             val isSilentReplyText = isIntentionalSilenceText(agentLastText)
-            val suppressNoiseAlert = isSilentReplyText || isLastTurnInterAgentOrInternal
+            val mentionsUser = !isSilentReplyText && dev.hermes.android.core.model.UserMentionMatcher.containsUserMention(agentLastText)
+            val suppressNoiseAlert = isSilentReplyText || (isLastTurnInterAgentOrInternal && !mentionsUser)
             val hasNewAssistantMessage = newLastAgentMsg != null &&
                 agentLastText.isNotEmpty() &&
                 agentLastText != prevLastText
@@ -2249,6 +2260,22 @@ class HermesRepository(
     // Chat, Attachments, Steer, Approvals, Clarify, Sensitive Prompts
     // -------------------------------------------------------------------------
 
+    private fun persistStagedPreviewCopy(
+        attId: String,
+        name: String,
+        bytes: ByteArray,
+        fallbackUri: String?,
+    ): Pair<String?, String?> {
+        if (bytes.isEmpty()) return null to fallbackUri
+        return runCatching {
+            val sharedDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+            val safeFileName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment" }
+            val localCopy = File(sharedDir, "${attId}_$safeFileName")
+            localCopy.writeBytes(bytes)
+            localCopy.absolutePath to android.net.Uri.fromFile(localCopy).toString()
+        }.getOrElse { null to fallbackUri }
+    }
+
     fun stageImageAttachment(
         sessionKey: String,
         name: String,
@@ -2256,13 +2283,17 @@ class HermesRepository(
         bytes: ByteArray,
         previewUri: String? = null,
     ) {
+        val attId = "att-${UUID.randomUUID()}"
+        val resolvedName = name.ifBlank { "image.jpg" }
+        val (localPath, stablePreviewUri) = persistStagedPreviewCopy(attId, resolvedName, bytes, previewUri)
         val att = ChatAttachment(
-            id = "att-${UUID.randomUUID()}",
-            name = name.ifBlank { "image.jpg" },
+            id = attId,
+            name = resolvedName,
             mimeType = mimeType.ifBlank { "image/jpeg" },
             sizeBytes = bytes.size.toLong(),
             isImage = true,
-            previewUri = previewUri,
+            previewUri = stablePreviewUri,
+            localFilePath = localPath,
         )
         stagedAttachmentBytes[att.id] = bytes
         _state.update { st ->
@@ -2282,13 +2313,23 @@ class HermesRepository(
         bytes: ByteArray,
         previewUri: String? = null,
     ) {
+        val attId = "att-${UUID.randomUUID()}"
+        val resolvedName = name.ifBlank { "document.bin" }
+        val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
+        val isImageFile = resolvedMime.startsWith("image/", ignoreCase = true)
+        val (localPath, stablePreviewUri) = if (isImageFile) {
+            persistStagedPreviewCopy(attId, resolvedName, bytes, previewUri)
+        } else {
+            null to previewUri
+        }
         val att = ChatAttachment(
-            id = "att-${UUID.randomUUID()}",
-            name = name.ifBlank { "document.bin" },
-            mimeType = mimeType.ifBlank { "application/octet-stream" },
+            id = attId,
+            name = resolvedName,
+            mimeType = resolvedMime,
             sizeBytes = bytes.size.toLong(),
-            isImage = false,
-            previewUri = previewUri,
+            isImage = isImageFile,
+            previewUri = stablePreviewUri,
+            localFilePath = localPath,
         )
         stagedAttachmentBytes[att.id] = bytes
         _state.update { st ->
@@ -3828,6 +3869,8 @@ class HermesRepository(
         val effectiveWorking = serverWorking || keepOptimistic
 
         var toPersist: ChatSession? = null
+        var newGroupUserMentionMsg: ChatMessage? = null
+        var resolvedGroupTitleForNotify = groupObj?.name ?: groupId
         _state.update { st ->
             val base = st.sessions[sessionKey] ?: ChatSession(
                 id = groupId,
@@ -3938,6 +3981,14 @@ class HermesRepository(
             val resolvedTitle = (roomObj?.get("name") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 ?: groupObj?.name?.takeIf { it.isNotBlank() }
                 ?: base.title
+            resolvedGroupTitleForNotify = resolvedTitle
+            if (existing != null) {
+                newGroupUserMentionMsg = newUnique.lastOrNull { msg ->
+                    msg.author == MessageAuthor.AGENT &&
+                        !isIntentionalSilenceText(msg.text) &&
+                        dev.hermes.android.core.model.UserMentionMatcher.containsUserMention(msg.text)
+                }
+            }
             val next = base.copy(
                 title = resolvedTitle,
                 messages = mergedMsgs,
@@ -3996,6 +4047,31 @@ class HermesRepository(
             } == true
         toPersist?.let { persistSessionAsync(sessionKey, it) }
         persistCatalogAsync()
+        newGroupUserMentionMsg?.let { pingMsg ->
+            val groupSigKey = "group:$groupId"
+            val pingSig = buildMessageSignature(groupId, pingMsg)
+            val isViewingGroup = appInForeground.get() && activeChatSessionKey == sessionKey
+            if (isViewingGroup) {
+                lastNotifiedSignatures[groupSigKey] = pingSig
+            } else if (lastNotifiedSignatures[groupSigKey] != pingSig) {
+                recordNotifiedSignature(groupSigKey, pingSig)
+                val senderTitle = pingMsg.senderName?.takeIf { it.isNotBlank() }
+                    ?.let { "$it · $resolvedGroupTitleForNotify" }
+                    ?: resolvedGroupTitleForNotify
+                val senderAgentId = pingMsg.senderId.takeIf { it.isNotBlank() }
+                notifyIfBackground(
+                    ParsedPushNotification(
+                        type = "reply",
+                        title = senderTitle,
+                        body = pingMsg.text.take(280),
+                        sessionId = groupId,
+                        agentId = senderAgentId,
+                        memberId = senderAgentId,
+                        silent = false,
+                    ),
+                )
+            }
+        }
         if (wasWorkingBefore && !effectiveWorking) {
             drainNextQueuedFollowUpIfIdle(sessionKey)
         }
@@ -6035,17 +6111,27 @@ class HermesRepository(
         }
     }
 
+    internal fun shouldDeliverNotification(
+        settings: dev.hermes.android.data.StoredSettings,
+        parsed: ParsedPushNotification,
+        defaultAgentId: String,
+    ): Boolean {
+        if (!settings.privateNotificationsEnabled) return false
+        val mentionsUser = dev.hermes.android.core.model.UserMentionMatcher.containsUserMention(parsed.body)
+        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || (!mentionsUser && isInterAgentTriggerText(parsed.body)))) {
+            return false
+        }
+        if (mentionsUser) return true
+        return settings.isAgentNotificationsAllowed(
+            agentId = parsed.agentId,
+            defaultAgentId = defaultAgentId,
+        )
+    }
+
     private fun notifyIfBackground(parsed: ParsedPushNotification) {
         val current = _state.value
-        if (!current.settings.privateNotificationsEnabled) return
-        if (parsed.type == "reply" && (isIntentionalSilenceText(parsed.body) || isInterAgentTriggerText(parsed.body))) {
-            return
-        }
-        val allowed = current.settings.isAgentNotificationsAllowed(
-            agentId = parsed.agentId,
-            defaultAgentId = current.defaultTalkAgent.id,
-        )
-        if (!allowed) return
+        val mentionsUser = dev.hermes.android.core.model.UserMentionMatcher.containsUserMention(parsed.body)
+        if (!shouldDeliverNotification(current.settings, parsed, current.defaultTalkAgent.id)) return
 
         // Never interrupt with floating in-app banners while Doomie is in the foreground.
         if (appInForeground.get()) {
@@ -6065,6 +6151,7 @@ class HermesRepository(
             buddyShape = parsed.buddyShape
                 ?: matchedAgent?.let { current.settings.agentBuddyShapes[it.id] ?: it.buddyShape }
                 ?: lookupId?.let { BuddyShape.defaultFor(it) },
+            silent = if (mentionsUser) false else parsed.silent,
         )
 
         runCatching {
@@ -6801,8 +6888,9 @@ class HermesRepository(
                         ?.dropLast(if (completedFinalMessage != null) 1 else 0)
                         ?.lastOrNull { it.author == MessageAuthor.USER }
                     val isSilentReplyText = isIntentionalSilenceText(finalPreviewText)
+                    val mentionsUser = !isSilentReplyText && dev.hermes.android.core.model.UserMentionMatcher.containsUserMention(finalPreviewText)
                     val suppressNoiseAlert = isSilentReplyText ||
-                        isInterAgentTriggerText(precedingUserMsg?.text.orEmpty())
+                        (isInterAgentTriggerText(precedingUserMsg?.text.orEmpty()) && !mentionsUser)
                     val shouldCelebrateHappy = event.error.isNullOrBlank() &&
                         !suppressNoiseAlert &&
                         finalPreviewText.isNotBlank()

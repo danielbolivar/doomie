@@ -196,6 +196,12 @@
     <string name="chat_event_context_compacted">Contexto compactado</string>
     <string name="chat_event_routine_callback">Evento de rutina</string>
     <string name="chat_event_system_note">Nota del sistema</string>
+    <string name="chat_event_completed_count">%1$d completados</string>
+    <string name="chat_tag_urgent">Urgente</string>
+    <string name="chat_tag_routine">Rutina</string>
+    <string name="chat_gallery_you">Tú</string>
+    <string name="chat_gallery_read_more">Toca para ver más</string>
+    <string name="chat_gallery_show_less">Mostrar menos</string>
     <string name="chat_voice_note">Nota de voz</string>
     <string name="chat_voice_play">Reproducir nota de voz</string>
     <string name="chat_voice_pause">Pausar nota de voz</string>

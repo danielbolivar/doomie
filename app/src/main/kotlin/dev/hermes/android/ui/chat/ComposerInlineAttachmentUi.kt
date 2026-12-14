@@ -26,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
@@ -40,10 +39,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,7 +58,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -67,12 +67,11 @@ import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import dev.hermes.android.R
 import dev.hermes.android.core.model.ChatAttachment
+import dev.hermes.android.core.model.ParsedSystemTagHeader
+import dev.hermes.android.core.model.SystemEyebrowKind
+import dev.hermes.android.core.model.SystemTagParser
 import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
-import dev.hermes.android.ui.components.LocalMentionAccents
-import dev.hermes.android.ui.components.LocalMentionAgentIds
-import dev.hermes.android.ui.components.LocalOnMentionAgentClick
-import dev.hermes.android.ui.components.LocalSearchHighlightQuery
-import dev.hermes.android.ui.components.buildMentionAnnotatedString
+import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.rememberCoilImageModel
 import dev.hermes.android.ui.project.kanbanStageDotColor
 import dev.hermes.android.ui.theme.MintHaptics
@@ -369,14 +368,23 @@ internal fun ComposerAttachmentShelf(
 
 /**
  * Ensures adjacent inline attachment micro-pills on the same line never overlap horizontally
- * when two or more images are staged side by side in the composer.
+ * AND never overflow [maxContainerWidthPx] on narrow screens.
  */
 internal fun computeNonOverlappingPillX(
     rawXs: List<Float>,
     pillWidthPx: Float,
     minGapPx: Float = 4f,
+    maxContainerWidthPx: Float = Float.POSITIVE_INFINITY,
 ): List<Float> {
-    if (rawXs.size <= 1) return rawXs
+    if (rawXs.isEmpty()) return emptyList()
+    val maxX = if (maxContainerWidthPx.isFinite()) {
+        (maxContainerWidthPx - pillWidthPx).coerceAtLeast(0f)
+    } else {
+        Float.POSITIVE_INFINITY
+    }
+    if (rawXs.size == 1) {
+        return listOf(rawXs[0].coerceIn(0f, maxX))
+    }
     val step = pillWidthPx + minGapPx
     val out = ArrayList<Float>(rawXs.size)
     rawXs.forEachIndexed { idx, x ->
@@ -387,13 +395,108 @@ internal fun computeNonOverlappingPillX(
         }
         out.add(adjusted)
     }
+    if (maxX.isFinite() && out.last() > maxX) {
+        out[out.lastIndex] = maxX
+        for (i in out.lastIndex - 1 downTo 0) {
+            out[i] = minOf(out[i], (out[i + 1] - step).coerceAtLeast(0f))
+        }
+        for (i in out.indices) {
+            out[i] = out[i].coerceIn(0f, maxX)
+        }
+    }
     return out
+}
+
+internal data class TokenBoxInput(
+    val oneBasedIndex: Int,
+    val start: Int,
+    val end: Int,
+    val leftPx: Float,
+    val topPx: Float,
+    val rightPx: Float,
+    val bottomPx: Float,
+    val wrapsAcrossLines: Boolean = false,
+    val endLeftPx: Float = leftPx,
+    val endTopPx: Float = topPx,
+    val endRightPx: Float = rightPx,
+    val endBottomPx: Float = bottomPx,
+)
+
+internal data class ResolvedPillPlacement(
+    val oneBasedIndex: Int,
+    val start: Int,
+    val end: Int,
+    val xPx: Float,
+    val yPx: Float,
+)
+
+/**
+ * Deterministic geometry solver for `A3` inline attachment micro-pills inside the composer.
+ * Handles line wraps, adjacent tokens, narrow widths, and strict viewport clamping so pills
+ * never overlap typed text, collide with each other, or escape the composer input bounds.
+ */
+internal fun computeInlinePillPlacements(
+    inputs: List<TokenBoxInput>,
+    pillWidthPx: Float,
+    pillHeightPx: Float,
+    minGapPx: Float,
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+): List<ResolvedPillPlacement> {
+    if (inputs.isEmpty()) return emptyList()
+    val maxX = if (containerWidthPx > 0f) (containerWidthPx - pillWidthPx).coerceAtLeast(0f) else Float.POSITIVE_INFINITY
+    val maxY = if (containerHeightPx > 0f) (containerHeightPx - pillHeightPx).coerceAtLeast(0f) else Float.POSITIVE_INFINITY
+
+    val anchored = inputs.map { box ->
+        val left = if (box.wrapsAcrossLines) box.endLeftPx else box.leftPx
+        val top = if (box.wrapsAcrossLines) box.endTopPx else box.topPx
+        val right = if (box.wrapsAcrossLines) box.endRightPx else box.rightPx
+        val bottom = if (box.wrapsAcrossLines) box.endBottomPx else box.bottomPx
+        val rawX = ((left + right) * 0.5f - pillWidthPx * 0.5f).coerceIn(0f, maxX)
+        val rawY = ((top + bottom) * 0.5f - pillHeightPx * 0.5f).coerceIn(0f, maxY)
+        Triple(box, rawX, rawY)
+    }
+
+    val safeLineH = pillHeightPx.coerceAtLeast(1f)
+    val resolvedX = HashMap<Int, Float>(anchored.size)
+    anchored
+        .groupBy { (_, _, y) -> (y / safeLineH).roundToInt() }
+        .values
+        .forEach { lineItems ->
+            val sorted = lineItems.sortedBy { it.second }
+            val adjusted = computeNonOverlappingPillX(
+                rawXs = sorted.map { it.second },
+                pillWidthPx = pillWidthPx,
+                minGapPx = minGapPx,
+                maxContainerWidthPx = if (containerWidthPx > 0f) containerWidthPx else Float.POSITIVE_INFINITY,
+            )
+            sorted.forEachIndexed { idx, entry ->
+                resolvedX[entry.first.oneBasedIndex] = adjusted[idx]
+            }
+        }
+
+    return anchored.map { (box, rawX, rawY) ->
+        ResolvedPillPlacement(
+            oneBasedIndex = box.oneBasedIndex,
+            start = box.start,
+            end = box.end,
+            xPx = (resolvedX[box.oneBasedIndex] ?: rawX).coerceIn(0f, maxX),
+            yPx = rawY.coerceIn(0f, maxY),
+        )
+    }
 }
 
 /**
  * `A3` Inline Micro-Thumbnail Overlay synced 1:1 with `TextLayoutResult` inside `BasicTextField`.
- * Long-pressing any micro-thumbnail lifts it smoothly and lets the user drag it anywhere in the
- * sentence with a live Electric Sky Blue drop caret before snapping into place on release.
+ *
+ * Key invariants:
+ * - Reads token geometry from `layout.layoutInput.text.text` (the exact measured layout) filtered
+ *   by active indices in `text`, so keystrokes NEVER blank/flicker pills during the 1-frame gap
+ *   before `onTextLayout` recomputes.
+ * - Clips strictly to bounds and shares the parent vertical scroll container with `BasicTextField`
+ *   so pills stay locked to their lines and NEVER overflow the input box.
+ * - Long-pressing any micro-thumbnail lifts it smoothly and lets the user drag it anywhere in the
+ *   sentence with a live Electric Sky Blue drop caret before snapping into place on release.
  */
 @Composable
 internal fun DraggableInlineAttachmentOverlay(
@@ -404,8 +507,16 @@ internal fun DraggableInlineAttachmentOverlay(
     modifier: Modifier = Modifier,
 ) {
     val layout = textLayoutResult ?: return
-    val tokens = remember(text) { InlineAttachmentMarkers.findTokens(text) }
-    if (tokens.isEmpty() || attachments.isEmpty()) return
+    if (attachments.isEmpty()) return
+
+    val currentTokenIndices = remember(text) {
+        InlineAttachmentMarkers.findTokens(text).mapTo(HashSet()) { it.oneBasedIndex }
+    }
+    if (currentTokenIndices.isEmpty()) return
+
+    val layoutText = layout.layoutInput.text.text
+    val layoutTokens = remember(layoutText) { InlineAttachmentMarkers.findTokens(layoutText) }
+    if (layoutTokens.isEmpty()) return
 
     val view = LocalView.current
     val colors = Tinta.colors
@@ -414,20 +525,58 @@ internal fun DraggableInlineAttachmentOverlay(
     val pillH = 18.dp
     val pillWPx = with(density) { pillW.toPx() }
     val pillHPx = with(density) { pillH.toPx() }
+    val minGapPx = with(density) { 4.dp.toPx() }
 
-    var activeDropOffset by remember(text) { mutableIntStateOf(-1) }
+    val latestText by rememberUpdatedState(text)
+    val latestLayout by rememberUpdatedState(layout)
+    val latestOnMoveToken by rememberUpdatedState(onMoveToken)
 
-    Box(modifier = modifier) {
+    var activeDropOffset by remember { mutableIntStateOf(-1) }
+
+    val placements = remember(layout, layoutText, currentTokenIndices, attachments.size, pillWPx, pillHPx, minGapPx) {
+        val inputs = layoutTokens.mapNotNull { token ->
+            if (token.oneBasedIndex !in currentTokenIndices) return@mapNotNull null
+            if (token.oneBasedIndex !in 1..attachments.size) return@mapNotNull null
+            if (token.start < 0 || token.end > layoutText.length || token.start >= token.end) return@mapNotNull null
+            val startBox = runCatching { layout.getBoundingBox(token.start) }.getOrNull() ?: return@mapNotNull null
+            val endBox = runCatching { layout.getBoundingBox((token.end - 1).coerceAtLeast(token.start)) }
+                .getOrNull() ?: startBox
+            TokenBoxInput(
+                oneBasedIndex = token.oneBasedIndex,
+                start = token.start,
+                end = token.end,
+                leftPx = startBox.left,
+                topPx = startBox.top,
+                rightPx = endBox.right,
+                bottomPx = startBox.bottom,
+                wrapsAcrossLines = kotlin.math.abs(startBox.top - endBox.top) > 1f,
+                endLeftPx = endBox.left,
+                endTopPx = endBox.top,
+                endRightPx = endBox.right,
+                endBottomPx = endBox.bottom,
+            )
+        }
+        computeInlinePillPlacements(
+            inputs = inputs,
+            pillWidthPx = pillWPx,
+            pillHeightPx = pillHPx,
+            minGapPx = minGapPx,
+            containerWidthPx = layout.size.width.toFloat(),
+            containerHeightPx = layout.size.height.toFloat(),
+        )
+    }
+
+    Box(modifier = modifier.clipToBounds()) {
         // Live Electric Sky Blue drop caret while dragging a micro-thumbnail
-        if (activeDropOffset in 0..text.length && layout.layoutInput.text.length == text.length) {
+        if (activeDropOffset in 0..layoutText.length) {
             val caretRect = runCatching { layout.getCursorRect(activeDropOffset) }.getOrNull()
             if (caretRect != null) {
                 Box(
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                x = (caretRect.left - 1.dp.toPx()).roundToInt(),
-                                y = caretRect.top.roundToInt(),
+                                x = (caretRect.left - 1.dp.toPx()).roundToInt().coerceAtLeast(0),
+                                y = caretRect.top.roundToInt().coerceAtLeast(0),
                             )
                         }
                         .width(2.5.dp)
@@ -440,40 +589,14 @@ internal fun DraggableInlineAttachmentOverlay(
             }
         }
 
-        val validTokens = tokens.mapNotNull { token ->
-            val att = attachments.getOrNull(token.oneBasedIndex - 1) ?: return@mapNotNull null
-            if (layout.layoutInput.text.length != text.length || token.end > text.length) return@mapNotNull null
-            val startBox = runCatching { layout.getBoundingBox(token.start) }.getOrNull() ?: return@mapNotNull null
-            val endBox = runCatching { layout.getBoundingBox((token.end - 1).coerceAtLeast(token.start)) }
-                .getOrNull() ?: startBox
-            val rawX = ((startBox.left + endBox.right) * 0.5f - pillWPx * 0.5f).coerceAtLeast(0f)
-            val rawY = ((startBox.top + startBox.bottom) * 0.5f - pillHPx * 0.5f).coerceAtLeast(0f)
-            Triple(token, att, Offset(rawX, rawY))
-        }
-        // Prevent horizontal collision when 2+ image pills sit side-by-side on the same line
-        val minGapPx = with(density) { 4.dp.toPx() }
-        val resolvedXsByTokenIndex = HashMap<Int, Float>(validTokens.size)
-        validTokens
-            .groupBy { (_, _, pos) -> (pos.y / pillHPx).roundToInt() }
-            .values
-            .forEach { lineItems ->
-                val sorted = lineItems.sortedBy { it.third.x }
-                val adjusted = computeNonOverlappingPillX(
-                    rawXs = sorted.map { it.third.x },
-                    pillWidthPx = pillWPx,
-                    minGapPx = minGapPx,
-                )
-                sorted.forEachIndexed { idx, entry ->
-                    resolvedXsByTokenIndex[entry.first.oneBasedIndex] = adjusted[idx]
-                }
-            }
+        placements.forEach { placement ->
+            val att = attachments.getOrNull(placement.oneBasedIndex - 1) ?: return@forEach
+            val baseX = placement.xPx
+            val baseY = placement.yPx
+            val latestPlacement by rememberUpdatedState(placement)
 
-        validTokens.forEach { (token, att, rawPos) ->
-            val baseX = resolvedXsByTokenIndex[token.oneBasedIndex] ?: rawPos.x
-            val baseY = rawPos.y
-
-            var isDragging by remember(token.oneBasedIndex, text) { mutableStateOf(false) }
-            var dragDelta by remember(token.oneBasedIndex, text) { mutableStateOf(Offset.Zero) }
+            var isDragging by remember(placement.oneBasedIndex) { mutableStateOf(false) }
+            var dragDelta by remember(placement.oneBasedIndex) { mutableStateOf(Offset.Zero) }
             val liftScale by animateFloatAsState(
                 targetValue = if (isDragging) 1.16f else 1f,
                 animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
@@ -498,25 +621,28 @@ internal fun DraggableInlineAttachmentOverlay(
                         scaleX = liftScale
                         scaleY = liftScale
                     }
-                    .pointerInput(token.oneBasedIndex, text, layout) {
-                        var currentDrop = token.start
+                    .pointerInput(placement.oneBasedIndex) {
+                        var currentDrop = latestPlacement.start
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 isDragging = true
                                 dragDelta = Offset.Zero
-                                currentDrop = token.start
-                                activeDropOffset = token.start
+                                currentDrop = latestPlacement.start
+                                activeDropOffset = latestPlacement.start
                                 MintHaptics.longPress(view)
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 dragDelta += dragAmount
+                                val curLayout = latestLayout
+                                val curPlacement = latestPlacement
                                 val pointerInText = Offset(
-                                    x = (baseX + pillWPx * 0.5f + dragDelta.x).coerceAtLeast(0f),
-                                    y = (baseY + pillHPx * 0.5f + dragDelta.y).coerceAtLeast(0f),
+                                    x = (curPlacement.xPx + pillWPx * 0.5f + dragDelta.x).coerceAtLeast(0f),
+                                    y = (curPlacement.yPx + pillHPx * 0.5f + dragDelta.y).coerceAtLeast(0f),
                                 )
+                                val maxLen = curLayout.layoutInput.text.length
                                 val nextDrop = runCatching {
-                                    layout.getOffsetForPosition(pointerInText).coerceIn(0, text.length)
+                                    curLayout.getOffsetForPosition(pointerInText).coerceIn(0, maxLen)
                                 }.getOrDefault(currentDrop)
                                 if (nextDrop != currentDrop) {
                                     currentDrop = nextDrop
@@ -525,13 +651,14 @@ internal fun DraggableInlineAttachmentOverlay(
                                 }
                             },
                             onDragEnd = {
-                                val finalDrop = currentDrop
+                                val finalDrop = currentDrop.coerceIn(0, latestText.length)
+                                val curPlacement = latestPlacement
                                 isDragging = false
                                 dragDelta = Offset.Zero
                                 activeDropOffset = -1
-                                if (finalDrop !in token.start..token.end) {
+                                if (finalDrop !in curPlacement.start..curPlacement.end) {
                                     MintHaptics.confirm(view)
-                                    onMoveToken(token.oneBasedIndex, finalDrop)
+                                    latestOnMoveToken(curPlacement.oneBasedIndex, finalDrop)
                                 }
                             },
                             onDragCancel = {
@@ -541,11 +668,11 @@ internal fun DraggableInlineAttachmentOverlay(
                             },
                         )
                     }
-                    .testTag("composer_inline_thumb_${token.oneBasedIndex}"),
+                    .testTag("composer_inline_thumb_${placement.oneBasedIndex}"),
             ) {
                 InlineAttachmentMicroPillContent(
                     attachment = att,
-                    oneBasedIndex = token.oneBasedIndex,
+                    oneBasedIndex = placement.oneBasedIndex,
                     textColor = colors.ink,
                 )
             }
@@ -672,9 +799,116 @@ internal fun SentKanbanCardsColumn(
 }
 
 /**
- * Renders sent user-bubble text with native `InlineTextContent` A3 micro-thumbnails whenever
- * the sentence contains `⟦1⟧`..`⟦N⟧` attachment references. Tapping an inline thumbnail opens
- * the full image viewer cleanly.
+ * `D2` Editorial Eyebrow & Dot (zero containers, pure flat-Tinta typographic hierarchy):
+ * renders `[URGENT][Career]`, `[Cronjob "Morning Executive Brief"]`, and domain prefixes as a
+ * crisp 6dp semantic dot + 11sp uppercase tracked eyebrow directly above the message content.
+ */
+@Composable
+internal fun D2SystemTagEyebrow(
+    header: ParsedSystemTagHeader,
+    onDarkBubble: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Tinta.colors
+    val urgentLabel = stringResource(R.string.chat_tag_urgent)
+    val routineLabel = stringResource(R.string.chat_tag_routine)
+    val dotColor = when (header.kind) {
+        SystemEyebrowKind.URGENT -> if (onDarkBubble) Color(0xFFF87171) else colors.danger
+        SystemEyebrowKind.CRON_BRIEF -> if (onDarkBubble) Color(0xFF93C5FD) else colors.accent
+        SystemEyebrowKind.DOMAIN_ALERT -> if (onDarkBubble) Color.White.copy(alpha = 0.62f) else colors.inkDim
+    }
+    val primaryColor = when (header.kind) {
+        SystemEyebrowKind.URGENT -> if (onDarkBubble) Color(0xFFFCA5A5) else colors.danger
+        SystemEyebrowKind.CRON_BRIEF -> if (onDarkBubble) Color(0xFF93C5FD) else colors.accent
+        SystemEyebrowKind.DOMAIN_ALERT -> if (onDarkBubble) Color.White.copy(alpha = 0.78f) else colors.inkMuted
+    }
+    val secondaryColor = if (onDarkBubble) Color.White.copy(alpha = 0.68f) else colors.inkMuted
+    val sepColor = if (onDarkBubble) Color.White.copy(alpha = 0.42f) else colors.inkDim
+    val eyebrowStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.6.sp,
+    )
+
+    Row(
+        modifier = modifier.testTag("d2_system_tag_eyebrow"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        when (header.kind) {
+            SystemEyebrowKind.CRON_BRIEF -> {
+                Text(
+                    text = "${routineLabel.uppercase()} · ${header.primaryLabel.uppercase()}",
+                    style = eyebrowStyle,
+                    color = primaryColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SystemEyebrowKind.URGENT -> {
+                val primaryDisplay = if (header.primaryLabel.equals("urgent", ignoreCase = true)) {
+                    urgentLabel.uppercase()
+                } else {
+                    header.primaryLabel.uppercase()
+                }
+                Text(
+                    text = primaryDisplay,
+                    style = eyebrowStyle,
+                    color = primaryColor,
+                    maxLines = 1,
+                )
+                header.secondaryLabels.forEach { tag ->
+                    Text(
+                        text = "·",
+                        style = eyebrowStyle.copy(fontWeight = FontWeight.Medium),
+                        color = sepColor,
+                    )
+                    Text(
+                        text = tag.uppercase(),
+                        style = eyebrowStyle,
+                        color = secondaryColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            SystemEyebrowKind.DOMAIN_ALERT -> {
+                Text(
+                    text = header.primaryLabel.uppercase(),
+                    style = eyebrowStyle,
+                    color = primaryColor,
+                    maxLines = 1,
+                )
+                header.secondaryLabels.forEach { tag ->
+                    Text(
+                        text = "·",
+                        style = eyebrowStyle.copy(fontWeight = FontWeight.Medium),
+                        color = sepColor,
+                    )
+                    Text(
+                        text = tag.uppercase(),
+                        style = eyebrowStyle,
+                        color = secondaryColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Renders sent user-bubble & cronjob text with `D2` Editorial Eyebrow & Dot headers (when present),
+ * clean flat-Tinta Markdown (`**bold**`, `` `code` ``, lists, links, headings, code blocks), AND
+ * native `InlineTextContent` A3 micro-thumbnails whenever the text contains `⟦1⟧`..`⟦N⟧` tokens.
  */
 @Composable
 internal fun UserBubbleTextWithInlineAttachments(
@@ -684,136 +918,70 @@ internal fun UserBubbleTextWithInlineAttachments(
     onImageClick: (String) -> Unit,
 ) {
     val colors = Tinta.colors
-    val mentionAccents = LocalMentionAccents.current
-    val mentionAgentIds = LocalMentionAgentIds.current
-    val onMentionAgentClick = LocalOnMentionAgentClick.current
-    val activeSearchHighlight = LocalSearchHighlightQuery.current
-    val tokens = remember(text) { InlineAttachmentMarkers.findTokens(text) }
+    val parsedTagHeader = remember(text) { SystemTagParser.parse(text) }
+    val effectiveText = parsedTagHeader?.bodyMarkdown ?: text
+    val tokens = remember(effectiveText) { InlineAttachmentMarkers.findTokens(effectiveText) }
+    val hasInlineTokens = tokens.isNotEmpty() && attachments.isNotEmpty()
 
-    if (tokens.isEmpty() || attachments.isEmpty()) {
-        val styled = remember(
-            text,
-            mentionAccents,
-            mentionAgentIds,
-            onMentionAgentClick,
-            colors.accent,
-            colors.isDark,
-            userBubbleLinkColor,
-            activeSearchHighlight,
-        ) {
-            buildMentionAnnotatedString(
-                text = text,
-                mentionAccents = mentionAccents,
-                defaultAccent = colors.accent,
-                isDark = colors.isDark,
-                autoLinkUrls = true,
-                linkColor = userBubbleLinkColor,
-                highlightQuery = activeSearchHighlight,
-                mentionAgentIds = mentionAgentIds,
-                onMentionAgentClick = onMentionAgentClick,
+    val inlineContent = remember(hasInlineTokens, attachments, colors.onUserBubble) {
+        if (!hasInlineTokens) {
+            emptyMap()
+        } else {
+            attachments.mapIndexed { idx, att ->
+                val oneBased = idx + 1
+                "att_inline_$oneBased" to InlineTextContent(
+                    placeholder = Placeholder(
+                        width = 30.sp,
+                        height = 18.sp,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                    ),
+                ) {
+                    val modelSource = (att.previewUri ?: att.stagedServerPath).orEmpty()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.onUserBubble.copy(alpha = 0.14f))
+                            .clickable(enabled = att.isImage && modelSource.isNotBlank()) {
+                                onImageClick(modelSource)
+                            }
+                            .testTag("sent_inline_thumb_$oneBased"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        InlineAttachmentMicroPillContent(
+                            attachment = att,
+                            oneBasedIndex = oneBased,
+                            textColor = colors.onUserBubble,
+                        )
+                    }
+                }
+            }.toMap()
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (parsedTagHeader != null) {
+            D2SystemTagEyebrow(
+                header = parsedTagHeader,
+                onDarkBubble = true,
             )
         }
-        Text(
-            text = styled,
-            style = MaterialTheme.typography.bodyLarge,
-            color = colors.onUserBubble,
+        RichMarkdown(
+            markdown = effectiveText,
+            textColor = colors.onUserBubble,
+            onImageClick = onImageClick,
+            mutedTextColor = colors.onUserBubble.copy(alpha = 0.68f),
+            secondaryTextColor = colors.onUserBubble.copy(alpha = 0.86f),
+            linkColor = userBubbleLinkColor,
+            inlineCodeBackground = colors.onUserBubble.copy(alpha = 0.14f),
+            inlineCodeColor = colors.onUserBubble,
+            surfaceBackground = colors.onUserBubble.copy(alpha = 0.08f),
+            surfaceElevatedBackground = colors.onUserBubble.copy(alpha = 0.14f),
+            dividerColor = colors.onUserBubble.copy(alpha = 0.18f),
+            autoLinkUrls = true,
+            compactBlockSpacing = true,
+            inlineContent = inlineContent,
+            inlineAttachmentCount = if (hasInlineTokens) attachments.size else 0,
         )
-        return
     }
-
-    val annotated = remember(
-        text,
-        tokens,
-        attachments,
-        mentionAccents,
-        mentionAgentIds,
-        onMentionAgentClick,
-        colors.accent,
-        colors.isDark,
-        userBubbleLinkColor,
-        activeSearchHighlight,
-    ) {
-        buildAnnotatedString {
-            var cursor = 0
-            tokens.forEach { tok ->
-                if (tok.start > cursor) {
-                    val segment = text.substring(cursor, tok.start)
-                    append(
-                        buildMentionAnnotatedString(
-                            text = segment,
-                            mentionAccents = mentionAccents,
-                            defaultAccent = colors.accent,
-                            isDark = colors.isDark,
-                            autoLinkUrls = true,
-                            linkColor = userBubbleLinkColor,
-                            highlightQuery = activeSearchHighlight,
-                            mentionAgentIds = mentionAgentIds,
-                            onMentionAgentClick = onMentionAgentClick,
-                        ),
-                    )
-                }
-                if (tok.oneBasedIndex in 1..attachments.size) {
-                    appendInlineContent(
-                        id = "att_inline_${tok.oneBasedIndex}",
-                        alternateText = "⟦${tok.oneBasedIndex}⟧",
-                    )
-                }
-                cursor = tok.end
-            }
-            if (cursor < text.length) {
-                append(
-                    buildMentionAnnotatedString(
-                        text = text.substring(cursor),
-                        mentionAccents = mentionAccents,
-                        defaultAccent = colors.accent,
-                        isDark = colors.isDark,
-                        autoLinkUrls = true,
-                        linkColor = userBubbleLinkColor,
-                        highlightQuery = activeSearchHighlight,
-                        mentionAgentIds = mentionAgentIds,
-                        onMentionAgentClick = onMentionAgentClick,
-                    ),
-                )
-            }
-        }
-    }
-
-    val inlineContent = remember(attachments, colors.onUserBubble) {
-        attachments.mapIndexed { idx, att ->
-            val oneBased = idx + 1
-            "att_inline_$oneBased" to InlineTextContent(
-                placeholder = Placeholder(
-                    width = 30.sp,
-                    height = 18.sp,
-                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
-                ),
-            ) {
-                val modelSource = (att.previewUri ?: att.stagedServerPath).orEmpty()
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.onUserBubble.copy(alpha = 0.14f))
-                        .clickable(enabled = att.isImage && modelSource.isNotBlank()) {
-                            onImageClick(modelSource)
-                        }
-                        .testTag("sent_inline_thumb_$oneBased"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    InlineAttachmentMicroPillContent(
-                        attachment = att,
-                        oneBasedIndex = oneBased,
-                        textColor = colors.onUserBubble,
-                    )
-                }
-            }
-        }.toMap()
-    }
-
-    Text(
-        text = annotated,
-        inlineContent = inlineContent,
-        style = MaterialTheme.typography.bodyLarge,
-        color = colors.onUserBubble,
-    )
 }
