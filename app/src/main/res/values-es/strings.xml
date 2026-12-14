@@ -190,6 +190,12 @@
     <string name="chat_jump_to_quoted">Ir al mensaje citado</string>
     <string name="chat_return_to_quote">Volver a tu cita</string>
     <string name="chat_quoted_not_loaded">El mensaje original no está en el historial cargado</string>
+    <string name="chat_event_subagent_finished">Subagente completado</string>
+    <string name="chat_event_subagent_failed">Subagente con error</string>
+    <string name="chat_event_background_process">Proceso en segundo plano</string>
+    <string name="chat_event_context_compacted">Contexto compactado</string>
+    <string name="chat_event_routine_callback">Evento de rutina</string>
+    <string name="chat_event_system_note">Nota del sistema</string>
     <string name="chat_voice_note">Nota de voz</string>
     <string name="chat_voice_play">Reproducir nota de voz</string>
     <string name="chat_voice_pause">Pausar nota de voz</string>

@@ -201,7 +201,13 @@ data class AppUiState(
                 live != null && live.activeMood != BuddyMood.IDLE -> live.activeMood
                 else -> a.mood
             }
-            val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
+            val livePreview = live?.messages
+                ?.lastOrNull { m ->
+                    m.text.isNotBlank() &&
+                        !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text))
+                }
+                ?.text
+                ?.takeIf { it.isNotBlank() }
             val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
             val hasConversation = a.lastSessionId != null ||
                 a.canonicalSessionId != null ||
@@ -218,7 +224,10 @@ data class AppUiState(
             val draft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
                 ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
                 ?.takeIf { it.isNotBlank() }
-            val rawPreview = livePreview ?: a.lastPreview
+            val serverPreview = a.lastPreview.takeUnless {
+                dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(it)
+            }.orEmpty()
+            val rawPreview = livePreview ?: serverPreview
             val cleanPreview = if (isIntentionalSilenceText(rawPreview)) {
                 "Acknowledged silently"
             } else {
@@ -262,12 +271,21 @@ data class AppUiState(
                 g.isActive || live?.isStreaming == true -> BuddyMood.SPEAKING
                 else -> BuddyMood.IDLE
             }
-            val livePreview = live?.messages?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
+            val livePreview = live?.messages
+                ?.lastOrNull { m ->
+                    m.text.isNotBlank() &&
+                        !(m.author == MessageAuthor.USER && dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(m.text))
+                }
+                ?.text
+                ?.takeIf { it.isNotBlank() }
             val liveTimestamp = live?.messages?.lastOrNull()?.timestampLabel?.takeIf { it.isNotBlank() }
             val groupDraft = settings.sessionDrafts[key]?.takeIf { it.isNotBlank() }
                 ?.let { dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(it) }
                 ?.takeIf { it.isNotBlank() }
-            val rawGroupPreview = livePreview ?: g.lastPreview
+            val serverGroupPreview = g.lastPreview.takeUnless {
+                dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(it)
+            }.orEmpty()
+            val rawGroupPreview = livePreview ?: serverGroupPreview
             val cleanGroupPreview = if (isIntentionalSilenceText(rawGroupPreview)) {
                 "Acknowledged silently"
             } else {
@@ -1555,7 +1573,12 @@ class HermesRepository(
     }
 
     suspend fun searchCachedMessages(query: String): List<CachedMessageSearchHit> = withContext(ioDispatcher) {
-        runCatching { localCache.searchMessages(query) }.getOrDefault(emptyList())
+        runCatching { localCache.searchMessages(query) }
+            .getOrDefault(emptyList())
+            .filterNot { hit ->
+                hit.message.author == MessageAuthor.USER &&
+                    dev.hermes.android.core.model.SyntheticInternalEventClassifier.isSynthetic(hit.message.text)
+            }
     }
 
     private suspend fun refreshProjectInternal(projectId: String) {

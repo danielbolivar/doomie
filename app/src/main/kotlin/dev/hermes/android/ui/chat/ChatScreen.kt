@@ -175,6 +175,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -272,6 +273,9 @@ import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.PreviewTextFormatter
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptRequest
+import dev.hermes.android.core.model.SyntheticEventKind
+import dev.hermes.android.core.model.SyntheticInternalEvent
+import dev.hermes.android.core.model.SyntheticInternalEventClassifier
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.model.VoiceNoteData
 import dev.hermes.android.ui.components.AgentAvatar
@@ -1035,7 +1039,7 @@ fun ChatScreen(
         insertMentionHandle(canonicalTag, trackAgentId = member.agentId)
     }
 
-    // Smooth centered scroll helper used by Quote Jump, Composer Quote tap, and Global Search Focus
+    // Single-motion smooth centered scroll helper used by Quote Jump, Composer Quote tap, and Global Search Focus
     suspend fun smoothCenterScrollToMessage(
         targetMessageId: String,
         pulseAfterArrival: Boolean = true,
@@ -1055,29 +1059,7 @@ fun ChatScreen(
         val viewportHeight = listState.layoutInfo.viewportSize.height
         val centerOffset = if (viewportHeight > 0) -(viewportHeight * 0.28f).roundToInt() else 0
 
-        // When jumping far up/down, stage 6 items away so Compose glides smoothly instead of jumping abruptly
-        val currentFirst = listState.firstVisibleItemIndex
-        val distance = abs(exactLazyIndex - currentFirst)
-        if (distance > 10) {
-            val stageIdx = if (exactLazyIndex < currentFirst) {
-                (exactLazyIndex + 6).coerceAtMost(currentFirst)
-            } else {
-                (exactLazyIndex - 6).coerceAtLeast(currentFirst)
-            }
-            listState.scrollToItem(stageIdx, 0)
-            withFrameNanos { }
-        }
         listState.animateScrollToItem(exactLazyIndex, centerOffset)
-        // Settle once if variable-height items above shifted the target out of comfortable view
-        withFrameNanos { }
-        val updatedViewportHeight = listState.layoutInfo.viewportSize.height
-        val landedItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == exactLazyIndex }
-        if (landedItem == null ||
-            (updatedViewportHeight > 0 && (landedItem.offset < 0 || landedItem.offset > updatedViewportHeight * 0.68f))
-        ) {
-            val settleOffset = if (updatedViewportHeight > 0) -(updatedViewportHeight * 0.28f).roundToInt() else centerOffset
-            listState.animateScrollToItem(exactLazyIndex, settleOffset)
-        }
         if (pulseAfterArrival) {
             highlightedMessageId = targetMessageId
             highlightPulseTick++
@@ -3659,19 +3641,20 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp),
             ) {
                 Text(
                     text = stringResource(R.string.chat_sessions_title, session.title),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
+                    modifier = Modifier.padding(horizontal = 20.dp),
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = stringResource(R.string.chat_sessions_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkMuted,
+                    modifier = Modifier.padding(horizontal = 20.dp),
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -3693,95 +3676,102 @@ fun ChatScreen(
                         text = stringResource(R.string.chat_sessions_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkMuted,
-                        modifier = Modifier.padding(vertical = 20.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
                     )
                 } else {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        agentSessions.forEach { summary ->
+                        agentSessions.forEachIndexed { idx, summary ->
                             val isSelected = session.id == summary.resolvedId || session.id == summary.id
+                            val prevSelected = idx > 0 && agentSessions[idx - 1].let {
+                                session.id == it.resolvedId || session.id == it.id
+                            }
+                            if (idx > 0 && !isSelected && !prevSelected) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 20.dp),
+                                    thickness = 0.75.dp,
+                                    color = colors.hairline,
+                                )
+                            }
                             val sourceBadge = when {
                                 summary.isCanonical -> stringResource(R.string.chat_sessions_main_label)
                                 summary.source.isNotBlank() -> summary.source.replaceFirstChar { it.uppercase() }
                                 else -> stringResource(R.string.chat_sessions_chat_badge)
                             }
-                            Surface(
-                                shape = RoundedCornerShape(MintShapes.md),
-                                color = if (isSelected) colors.surface3 else colors.surfaceElevated,
+                            val bandColor = if (isSelected) {
+                                colors.accent.copy(alpha = if (colors.isDark) 0.13f else 0.10f)
+                            } else {
+                                Color.Transparent
+                            }
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(MintShapes.md))
+                                    .background(bandColor)
                                     .clickable {
                                         MintHaptics.tap(view)
                                         showSessionsSheet = false
                                         onSelectAgentSession(summary)
-                                    },
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 13.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
+                                    Text(
+                                        text = summary.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (summary.lastActiveLabel.isNotBlank()) {
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = summary.title,
-                                            style = MaterialTheme.typography.titleSmall.copy(
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                            ),
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (summary.lastActiveLabel.isNotBlank()) {
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = summary.lastActiveLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.inkMuted,
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = sourceBadge,
+                                            text = summary.lastActiveLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (summary.isCanonical) colors.ink else colors.inkMuted,
+                                            color = if (isSelected) colors.accent else colors.inkMuted,
                                         )
-                                        if (summary.messageCount > 0) {
-                                            Text(
-                                                text = stringResource(R.string.chat_sessions_msg_count, summary.messageCount),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.inkMuted,
-                                            )
-                                        }
                                     }
-                                    if (summary.preview.isNotBlank()) {
-                                        val cleanSessionPreview = remember(summary.preview) {
-                                            dev.hermes.android.core.model.PreviewTextFormatter.stripMarkdown(summary.preview)
-                                        }
-                                        if (cleanSessionPreview.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = cleanSessionPreview,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.inkSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = sourceBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSelected || summary.isCanonical) colors.ink else colors.inkMuted,
+                                    )
+                                    if (summary.messageCount > 0) {
+                                        Text(
+                                            text = stringResource(R.string.chat_sessions_msg_count, summary.messageCount),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                }
+                                if (summary.preview.isNotBlank()) {
+                                    val cleanSessionPreview = remember(summary.preview) {
+                                        PreviewTextFormatter.stripMarkdown(summary.preview)
+                                    }
+                                    if (cleanSessionPreview.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = cleanSessionPreview,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.inkSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }
@@ -4615,7 +4605,17 @@ private fun ChatMessageRow(
     val density = LocalDensity.current
     val swipeScope = rememberCoroutineScope()
     val copyableText = message.voiceNote?.transcript?.takeIf { it.isNotBlank() } ?: message.text
-    val hasCopyableContent = message.author != MessageAuthor.SYSTEM && !message.isStreaming && copyableText.isNotBlank()
+    val syntheticEvent = remember(message.author, message.text, message.voiceNote) {
+        if (message.author == MessageAuthor.USER && message.voiceNote == null) {
+            SyntheticInternalEventClassifier.classify(message.text)
+        } else {
+            null
+        }
+    }
+    val hasCopyableContent = message.author != MessageAuthor.SYSTEM &&
+        syntheticEvent == null &&
+        !message.isStreaming &&
+        copyableText.isNotBlank()
     val latestOnOpenActionMenu by rememberUpdatedState(onOpenActionMenu)
     val detectedLink = remember(copyableText) { extractPrimaryLink(copyableText) }
     var pressPositionPx by remember(message.id) { mutableStateOf(Offset.Zero) }
@@ -4704,32 +4704,25 @@ private fun ChatMessageRow(
             .fillMaxWidth()
             .graphicsLayer {
                 alpha = rowAlpha
-                scaleX = spotlightScale
-                scaleY = spotlightScale
             }
-            .then(
-                when {
-                    isSpotlighted -> Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.surface)
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                    jumpHighlightAlpha > 0.01f -> Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            colors.accent.copy(
-                                alpha = (if (colors.isDark) 0.14f else 0.10f) * jumpHighlightAlpha,
-                            ),
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = colors.accent.copy(
-                                alpha = (if (colors.isDark) 0.34f else 0.28f) * jumpHighlightAlpha,
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                    else -> Modifier
-                },
-            )
+            .drawBehind {
+                val bandColor = when {
+                    isSpotlighted -> colors.surface
+                    jumpHighlightAlpha > 0.01f -> colors.accent.copy(
+                        alpha = (if (colors.isDark) 0.13f else 0.10f) * jumpHighlightAlpha,
+                    )
+                    else -> null
+                }
+                if (bandColor != null) {
+                    val bleedX = 20.dp.toPx()
+                    val bleedY = 10.dp.toPx()
+                    drawRect(
+                        color = bandColor,
+                        topLeft = Offset(-bleedX, -bleedY),
+                        size = Size(size.width + bleedX * 2f, size.height + bleedY * 2f),
+                    )
+                }
+            }
             .then(swipeModifier)
             .semantics {
                 if (hasCopyableContent) {
@@ -4847,6 +4840,11 @@ private fun ChatMessageRow(
                     ),
             )
         }
+    } else if (syntheticEvent != null) {
+        SyntheticInternalEventRow(
+            messageId = message.id,
+            event = syntheticEvent,
+        )
     } else if (message.author == MessageAuthor.USER) {
         val effectiveOutboxStatus = message.outboxStatus ?: if (message.isPendingSend && !message.isSteer) OutboxStatus.PENDING else null
         val hasOutboxIndicator = effectiveOutboxStatus == OutboxStatus.PENDING || effectiveOutboxStatus == OutboxStatus.FAILED
@@ -6330,6 +6328,120 @@ private fun coalesceToolSteps(steps: List<ToolStep>): List<DisplayToolEntry> {
         }
     }
     return result
+}
+
+@Composable
+private fun SyntheticInternalEventRow(
+    messageId: String,
+    event: SyntheticInternalEvent,
+) {
+    val colors = Tinta.colors
+    val view = LocalView.current
+    var expanded by rememberSaveable("synth_$messageId") { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(180),
+        label = "synthetic-event-chevron",
+    )
+    val baseLabel = when (event.kind) {
+        SyntheticEventKind.ASYNC_DELEGATION -> stringResource(
+            if (event.isFailure) R.string.chat_event_subagent_failed else R.string.chat_event_subagent_finished,
+        )
+        SyntheticEventKind.BACKGROUND_PROCESS -> stringResource(R.string.chat_event_background_process)
+        SyntheticEventKind.CONTEXT_COMPACTION -> stringResource(R.string.chat_event_context_compacted)
+        SyntheticEventKind.CRON_OR_OUT_OF_BAND -> stringResource(R.string.chat_event_routine_callback)
+        SyntheticEventKind.SYSTEM_NOTICE -> stringResource(R.string.chat_event_system_note)
+    }
+    val summaryLabel = remember(baseLabel, event.durationHint) {
+        if (!event.durationHint.isNullOrBlank()) "$baseLabel · ${event.durationHint}" else baseLabel
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("synthetic_event_row_$messageId"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = MintTouch.chip)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    MintHaptics.tick(view)
+                    expanded = !expanded
+                }
+                .padding(vertical = 3.dp)
+                .testTag("synthetic_event_toggle_$messageId"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = summaryLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (event.isFailure) colors.danger else colors.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = stringResource(
+                    if (expanded) R.string.chat_hide_details else R.string.chat_show_details,
+                ),
+                tint = colors.inkMuted,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 4.dp, top = 2.dp, bottom = 4.dp)
+                    .testTag("synthetic_event_details_$messageId"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(colors.hairlineStrong),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (event.headerTag.isNotBlank()) {
+                        Text(
+                            text = event.headerTag,
+                            style = HermesMonoStyle.copy(fontSize = 11.5.sp),
+                            color = colors.inkSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (event.detailBody.isNotBlank()) {
+                        val clippedDetail = remember(event.detailBody) {
+                            if (event.detailBody.length > 1200) {
+                                "${event.detailBody.take(1200).trimEnd()}…"
+                            } else {
+                                event.detailBody
+                            }
+                        }
+                        Text(
+                            text = clippedDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -8264,10 +8376,12 @@ internal fun resolveInitialSearchFocusMessage(
     val q = highlightQuery.trim()
     if (q.isEmpty()) return null
     return messages.lastOrNull { msg ->
-        !isSilentReply(msg) && (
-            msg.text.contains(q, ignoreCase = true) ||
-                msg.voiceNote?.transcript?.contains(q, ignoreCase = true) == true
-            )
+        !isSilentReply(msg) &&
+            !(msg.author == MessageAuthor.USER && SyntheticInternalEventClassifier.isSynthetic(msg.text)) &&
+            (
+                msg.text.contains(q, ignoreCase = true) ||
+                    msg.voiceNote?.transcript?.contains(q, ignoreCase = true) == true
+                )
     }
 }
 

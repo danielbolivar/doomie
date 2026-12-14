@@ -886,19 +886,8 @@ private fun RoutineRow(
             .fillMaxWidth()
             .graphicsLayer {
                 alpha = rowAlpha
-                scaleX = spotlightScale
-                scaleY = spotlightScale
             }
-            .then(
-                if (isSpotlighted) {
-                    Modifier
-                        .padding(horizontal = 10.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.surface)
-                } else {
-                    Modifier.background(colors.bg)
-                },
-            )
+            .background(if (isSpotlighted) colors.surface else colors.bg)
             .defaultMinSize(minHeight = MintTouch.row)
             .tactilePress(interaction, 0.985f)
             .semantics {
@@ -933,7 +922,7 @@ private fun RoutineRow(
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
-            .padding(horizontal = if (isSpotlighted) 12.dp else 20.dp, vertical = 11.dp)
+            .padding(horizontal = 20.dp, vertical = 11.dp)
             .testTag("routine_row_${routine.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {

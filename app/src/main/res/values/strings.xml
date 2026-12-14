@@ -190,6 +190,12 @@
     <string name="chat_jump_to_quoted">Jump to quoted message</string>
     <string name="chat_return_to_quote">Return to quote</string>
     <string name="chat_quoted_not_loaded">Original message is outside loaded history</string>
+    <string name="chat_event_subagent_finished">Subagent finished</string>
+    <string name="chat_event_subagent_failed">Subagent failed</string>
+    <string name="chat_event_background_process">Background process update</string>
+    <string name="chat_event_context_compacted">Context compacted</string>
+    <string name="chat_event_routine_callback">Routine update</string>
+    <string name="chat_event_system_note">System note</string>
     <string name="chat_voice_note">Voice note</string>
     <string name="chat_voice_play">Play voice note</string>
     <string name="chat_voice_pause">Pause voice note</string>
