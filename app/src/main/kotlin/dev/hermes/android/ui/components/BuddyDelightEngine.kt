@@ -66,8 +66,8 @@ enum class BuddyIdleMicroMode {
 }
 
 /**
- * 10 flat-Tinta WORKING animations (1 locked per working turn, never repeating back-to-back):
- * preserves the original classic spinning gear + 5 v1.0 variants + 4 cozy new working styles.
+ * 9 flat-Tinta WORKING animations (1 locked per working turn, never repeating back-to-back):
+ * preserves the original classic spinning gear alongside 8 cute flat-Tinta working styles.
  */
 enum class BuddyWorkingStyle {
     CLASSIC_GEAR,
@@ -75,7 +75,6 @@ enum class BuddyWorkingStyle {
     MAGNIFYING_DETECTIVE,
     TWIN_GEARS,
     READING_NOTEBOOK,
-    ORBITING_IDEA_ORBS,
     CHECKLIST_TICK,
     STACKING_BLOCKS,
     SKETCHING_PENCIL,
@@ -996,17 +995,16 @@ internal fun DrawScope.drawSalutePaw(
 }
 
 /**
- * Draws all 10 flat-Tinta WORKING Buddy animations (zero harsh borders, silky smoothness):
+ * Draws all 9 flat-Tinta WORKING Buddy animations (zero harsh borders, silky smoothness):
  * 1. CLASSIC_GEAR: original classic single spinning gear
  * 2. LAPTOP_TYPING: flat-Tinta tiny laptop + typing nub-paws + floating progress dots
  * 3. MAGNIFYING_DETECTIVE: minimalist magnifying glass inspecting left-to-right
  * 4. TWIN_GEARS: two cleanly meshing interlocking gears spinning above-right
  * 5. READING_NOTEBOOK: cute open flat notebook with page-turn rhythm
- * 6. ORBITING_IDEA_ORBS: 3 smooth orbiting light orbs above antenna
- * 7. CHECKLIST_TICK: minimalist 3-line checklist with sequential popping checkmarks
- * 8. STACKING_BLOCKS: 3 cute rounded-square blocks stacking and snapping into a mini pyramid
- * 9. SKETCHING_PENCIL: rhythmic flat pencil drawing with tiny trailing sparkles
- * 10. LIGHTBULB_SPARK: minimalist glowing idea lightbulb pulsing above the antenna with soft rays
+ * 6. CHECKLIST_TICK: minimalist 3-line checklist with sequential popping checkmarks
+ * 7. STACKING_BLOCKS: 3 cute rounded-square blocks stacking and snapping into a mini pyramid
+ * 8. SKETCHING_PENCIL: rhythmic flat pencil drawing with tiny trailing sparkles
+ * 9. LIGHTBULB_SPARK: minimalist glowing idea lightbulb pulsing above the antenna with soft rays
  */
 internal fun DrawScope.drawWorkingOverlay(
     style: BuddyWorkingStyle,
@@ -1245,24 +1243,6 @@ internal fun DrawScope.drawWorkingOverlay(
                 // Cute nub-paws holding notebook sides
                 drawOval(accentColor.copy(alpha = vis), Offset(26.5f * s, 89f * s), Size(10f * s, 7.2f * s))
                 drawOval(accentColor.copy(alpha = vis), Offset(83.5f * s, 89f * s), Size(10f * s, 7.2f * s))
-            }
-        }
-
-        BuddyWorkingStyle.ORBITING_IDEA_ORBS -> {
-            val baseAngle = tSec * 2.4
-            val orbColors = listOf(accentColor, Color(0xFF93C5FD), Color(0xFFE5AE58))
-            val orbRadii = listOf(3.4f, 2.8f, 2.5f)
-            for (i in 0..2) {
-                val a = baseAngle + i * (2.0 * PI / 3.0)
-                val ox = (60f + cos(a).toFloat() * 24f * vis) * s
-                val oy = (15f + sin(a).toFloat() * 7.5f * vis) * s
-                val depthScale = 0.78f + 0.32f * ((sin(a).toFloat() + 1f) * 0.5f)
-                val alpha = (0.45f + 0.55f * ((sin(a).toFloat() + 1f) * 0.5f)) * vis
-                drawCircle(
-                    color = orbColors[i].copy(alpha = alpha),
-                    radius = orbRadii[i] * depthScale * s,
-                    center = Offset(ox, oy),
-                )
             }
         }
 

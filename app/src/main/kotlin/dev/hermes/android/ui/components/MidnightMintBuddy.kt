@@ -285,7 +285,6 @@ fun MidnightMintBuddy(
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> (-1.8f + cos(workTimeSec * 4.6).toFloat() * 0.9f) * workProgress
                 BuddyWorkingStyle.TWIN_GEARS -> (-1.9f * abs(sin(workTimeSec * 3.2)).toFloat()) * workProgress
                 BuddyWorkingStyle.READING_NOTEBOOK -> (-3.4f - abs(sin(workTimeSec * 2.6)).toFloat() * 1.1f) * workProgress
-                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> (-2.4f - sin(workTimeSec * 2.4).toFloat() * 1.6f) * workProgress
                 BuddyWorkingStyle.CHECKLIST_TICK -> (-2.8f - abs(sin(workTimeSec * 2.8)).toFloat() * 1.0f) * workProgress
                 BuddyWorkingStyle.STACKING_BLOCKS -> (-2.4f - abs(sin(workTimeSec * 3.8)).toFloat() * 1.2f) * workProgress
                 BuddyWorkingStyle.SKETCHING_PENCIL -> (-2.4f - abs(sin(workTimeSec * 6.0)).toFloat() * 1.1f) * workProgress
@@ -301,7 +300,6 @@ fun MidnightMintBuddy(
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> sin(workTimeSec * 2.3).toFloat() * 4.2f * workProgress
                 BuddyWorkingStyle.TWIN_GEARS -> (1.6f + sin(workTimeSec * 2.2).toFloat() * 1.8f) * workProgress
                 BuddyWorkingStyle.READING_NOTEBOOK -> sin(workTimeSec * 1.8).toFloat() * 1.6f * workProgress
-                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> sin(workTimeSec * 1.5).toFloat() * 2.5f * workProgress
                 BuddyWorkingStyle.CHECKLIST_TICK -> sin(workTimeSec * 1.8).toFloat() * 1.8f * workProgress
                 BuddyWorkingStyle.STACKING_BLOCKS -> sin(workTimeSec * 2.2).toFloat() * 2.4f * workProgress
                 BuddyWorkingStyle.SKETCHING_PENCIL -> (-2.2f + sin(workTimeSec * 4.2).toFloat() * 2.6f) * workProgress
@@ -326,7 +324,6 @@ fun MidnightMintBuddy(
                 }
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> sin(workTimeSec * 2.3).toFloat() * 3.1f * workProgress
                 BuddyWorkingStyle.TWIN_GEARS -> (2.0f + sin(workTimeSec * 2.2).toFloat() * 0.6f) * workProgress
-                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> cos(workTimeSec * 2.4).toFloat() * 1.8f * workProgress
                 BuddyWorkingStyle.CHECKLIST_TICK -> sin(workTimeSec * 1.8).toFloat() * 1.2f * workProgress
                 BuddyWorkingStyle.STACKING_BLOCKS -> {
                     val c = ((workTimeSec * 0.28f) % 1f + 1f) % 1f
@@ -363,7 +360,6 @@ fun MidnightMintBuddy(
                     (2.5f - 1.0f * liftToTop + 1.0f * backToBase) * workProgress
                 }
                 BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> 1.8f * workProgress
-                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> -1.8f * workProgress
                 BuddyWorkingStyle.TWIN_GEARS -> -1.6f * workProgress
                 BuddyWorkingStyle.CHECKLIST_TICK -> {
                     val rowCycle = ((workTimeSec * 0.28f) % 1f + 1f) % 1f
@@ -424,7 +420,6 @@ fun MidnightMintBuddy(
         val antennaGlow = (boopPose?.antennaGlow ?: 0f).coerceAtLeast(
             if (workProgress > 0.01f && (
                     workStyle == BuddyWorkingStyle.LAPTOP_TYPING ||
-                        workStyle == BuddyWorkingStyle.ORBITING_IDEA_ORBS ||
                         workStyle == BuddyWorkingStyle.LIGHTBULB_SPARK
                     )
             ) {

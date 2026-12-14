@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
+import dev.hermes.android.BuildConfig
 import dev.hermes.android.R
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.ThemeMode
@@ -69,7 +70,8 @@ class BrandThemeAndResourcesTest {
 
     @Test
     fun `strings use Doomie branding`() {
-        assertEquals("Doomie", context.getString(R.string.app_name))
+        val expectedAppName = if (BuildConfig.IS_PREVIEW_BUILD) "Doomie Preview" else "Doomie"
+        assertEquals(expectedAppName, context.getString(R.string.app_name))
         assertTrue(
             "Expected tile_talk_label to contain Doomie",
             context.getString(R.string.tile_talk_label).contains("Doomie"),
