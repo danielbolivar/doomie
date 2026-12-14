@@ -36,7 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -350,11 +350,48 @@ fun ChangelogScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = entry.tagName,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.ink,
-                                )
+                                if (entry.htmlUrl.isNotBlank()) {
+                                    val linkInteraction = remember { MutableInteractionSource() }
+                                    Row(
+                                        modifier = Modifier
+                                            .tactilePress(linkInteraction, 0.96f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(
+                                                interactionSource = linkInteraction,
+                                                indication = null,
+                                                onClickLabel = stringResource(R.string.changelog_view_on_github),
+                                            ) {
+                                                MintHaptics.tap(view)
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(entry.htmlUrl)),
+                                                    )
+                                                }
+                                            }
+                                            .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
+                                            .testTag("changelog_open_github_${entry.tagName}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = entry.tagName,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.ink,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.NorthEast,
+                                            contentDescription = stringResource(R.string.changelog_view_on_github),
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = entry.tagName,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.ink,
+                                    )
+                                }
                                 if (isInstalled) {
                                     Text(
                                         text = stringResource(R.string.changelog_installed_badge),
@@ -397,37 +434,6 @@ fun ChangelogScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 textColor = colors.inkSecondary,
                             )
-
-                            if (entry.htmlUrl.isNotBlank()) {
-                                Row(
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            MintHaptics.tap(view)
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(entry.htmlUrl)),
-                                                )
-                                            }
-                                        }
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.changelog_view_on_github),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkMuted,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = null,
-                                        tint = colors.inkMuted,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                            }
                         }
                     }
                 }

@@ -2740,47 +2740,37 @@ class HermesRepository(
             }
 
             val baseUrl = _state.value.settings.serverUrl
-            for (att in queued.attachments) {
-                val rawBytes = stagedAttachmentBytes[att.id]
-                    ?: att.localFilePath?.let { path ->
-                        runCatching { File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
-                    }
-                if (rawBytes != null) {
-                    if (att.isImage) {
-                        gateway.attachImageBytes(
-                            sessionId = activeSession.id,
-                            profile = activeSession.agentProfileId,
-                            bytes = rawBytes,
-                            mimeType = att.mimeType,
-                            filename = att.name,
-                        )
-                    } else if (baseUrl.isNotBlank()) {
-                        val uploaded = httpClient.uploadChatFile(
-                            baseUrl = baseUrl,
-                            fileName = att.name,
-                            mimeType = att.mimeType,
-                            bytes = rawBytes,
-                            profile = activeSession.agentProfileId,
-                        )
-                        gateway.attachFile(
-                            sessionId = activeSession.id,
-                            profile = activeSession.agentProfileId,
-                            stagedPath = uploaded.path,
+            val targetGroupId = activeSession.groupId
+            val isGroupSend = activeSession.kind == HomeItemKind.GROUP && targetGroupId != null
+
+            if (isGroupSend) {
+                val groupManifest = mutableListOf<dev.hermes.android.core.protocol.GroupAttachmentManifestDto>()
+                for (att in queued.attachments) {
+                    val rawBytes = stagedAttachmentBytes[att.id]
+                        ?: att.localFilePath?.let { path ->
+                            runCatching { File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+                        }
+                    if (rawBytes != null) {
+                        if (rawBytes.size > 15_000_000) {
+                            throw IllegalArgumentException("File exceeds the 15 MB group chat attachment limit")
+                        }
+                        groupManifest += gateway.uploadGroupAttachment(
+                            roomId = targetGroupId!!,
+                            uploadId = "${queued.messageId}_${att.id}",
                             name = att.name,
-                            mimeType = att.mimeType,
+                            declaredMime = att.mimeType,
+                            isImageHint = att.isImage,
+                            bytes = rawBytes,
                         )
                     }
                 }
-            }
-
-            val targetGroupId = activeSession.groupId
-            if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
-                markGroupOptimisticallyWorking(targetGroupId, effectiveText, queued.mentions)
+                markGroupOptimisticallyWorking(targetGroupId!!, effectiveText, queued.mentions)
                 val sendRes = gateway.sendGroupMessage(
                     roomId = targetGroupId,
                     text = effectiveText,
                     mentions = queued.mentions,
                     eventId = queued.messageId,
+                    attachments = groupManifest,
                 )
                 val assignedSeq = (sendRes as? JsonObject)?.let { obj ->
                     (obj["seq"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
@@ -2801,6 +2791,38 @@ class HermesRepository(
                 }
                 ensureGroupBackstopPolling(targetGroupId, justSent = true)
             } else {
+                for (att in queued.attachments) {
+                    val rawBytes = stagedAttachmentBytes[att.id]
+                        ?: att.localFilePath?.let { path ->
+                            runCatching { File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+                        }
+                    if (rawBytes != null) {
+                        if (att.isImage) {
+                            gateway.attachImageBytes(
+                                sessionId = activeSession.id,
+                                profile = activeSession.agentProfileId,
+                                bytes = rawBytes,
+                                mimeType = att.mimeType,
+                                filename = att.name,
+                            )
+                        } else if (baseUrl.isNotBlank()) {
+                            val uploaded = httpClient.uploadChatFile(
+                                baseUrl = baseUrl,
+                                fileName = att.name,
+                                mimeType = att.mimeType,
+                                bytes = rawBytes,
+                                profile = activeSession.agentProfileId,
+                            )
+                            gateway.attachFile(
+                                sessionId = activeSession.id,
+                                profile = activeSession.agentProfileId,
+                                stagedPath = uploaded.path,
+                                name = att.name,
+                                mimeType = att.mimeType,
+                            )
+                        }
+                    }
+                }
                 try {
                     gateway.submitPrompt(
                         sessionId = activeSession.id,
@@ -3708,7 +3730,7 @@ class HermesRepository(
             if (kindLower == "turn.settled" && !isPassedSilent) return@mapNotNull null
 
             val resolvedText = if (isPassedSilent) "[SILENT]" else ev.text
-            if (resolvedText.isBlank()) return@mapNotNull null
+            if (resolvedText.isBlank() && ev.attachments.isEmpty()) return@mapNotNull null
 
             val matchedAgent = currentAgents.firstOrNull {
                 it.id.equals(ev.actor, ignoreCase = true) ||
@@ -3739,6 +3761,7 @@ class HermesRepository(
                 timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatMessageTimestamp(ev.createdAt)
                     .ifBlank { dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()) },
                 seq = ev.seq,
+                attachments = ev.attachments,
             )
         }
 
@@ -3797,6 +3820,8 @@ class HermesRepository(
             )
             val localVoiceCandidates = base.messages.filter { it.author == MessageAuthor.USER && it.voiceNote != null }
             val matchedLocalVoiceIds = mutableSetOf<String>()
+            val localAttCandidates = base.messages.filter { it.author == MessageAuthor.USER && it.attachments.isNotEmpty() }
+            val matchedLocalAttIds = mutableSetOf<String>()
             val enrichedIncoming = incomingMsgs.map { inc ->
                 if (inc.author != MessageAuthor.USER) {
                     inc
@@ -3811,7 +3836,7 @@ class HermesRepository(
                                     ))
                             )
                     }
-                    if (matchedVoice != null) {
+                    var enriched = if (matchedVoice != null) {
                         matchedLocalVoiceIds += matchedVoice.id
                         val vn = matchedVoice.voiceNote!!
                         inc.copy(
@@ -3823,6 +3848,34 @@ class HermesRepository(
                     } else {
                         inc
                     }
+                    val matchedAttMsg = localAttCandidates.firstOrNull { candidate ->
+                        candidate.id !in matchedLocalAttIds && (
+                            candidate.id == inc.id ||
+                                (incNorm.isNotEmpty() && normalizeMergeText(candidate.text) == incNorm) ||
+                                (inc.attachments.isNotEmpty() && candidate.attachments.any { la ->
+                                    inc.attachments.any { sa -> sa.name.equals(la.name, ignoreCase = true) }
+                                })
+                            )
+                    }
+                    if (matchedAttMsg != null) {
+                        matchedLocalAttIds += matchedAttMsg.id
+                        val mergedAtts = if (enriched.attachments.isEmpty()) {
+                            matchedAttMsg.attachments
+                        } else {
+                            enriched.attachments.map { sa ->
+                                val la = matchedAttMsg.attachments.firstOrNull {
+                                    it.name.equals(sa.name, ignoreCase = true)
+                                }
+                                if (la != null && sa.previewUri == null && la.previewUri != null) {
+                                    sa.copy(previewUri = la.previewUri)
+                                } else {
+                                    sa
+                                }
+                            }
+                        }
+                        enriched = enriched.copy(attachments = mergedAtts)
+                    }
+                    enriched
                 }
             }
             val incomingUserIds = enrichedIncoming.filter { it.author == MessageAuthor.USER }.mapTo(HashSet()) { it.id }
@@ -3832,7 +3885,7 @@ class HermesRepository(
                 .toMutableList()
 
             val filteredBase = base.messages.filterNot { local ->
-                if (local.id in matchedLocalVoiceIds) return@filterNot true
+                if (local.id in matchedLocalVoiceIds || local.id in matchedLocalAttIds) return@filterNot true
                 // Drop legacy zombie steer-* messages in group rooms (groups don't support sessions.steer)
                 if (local.isSteer && local.seq == 0L) return@filterNot true
                 if (local.author == MessageAuthor.USER && local.seq == 0L) {

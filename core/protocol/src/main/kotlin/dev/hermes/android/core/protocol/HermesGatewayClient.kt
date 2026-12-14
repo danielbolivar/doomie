@@ -621,6 +621,60 @@ class HermesGatewayClient(
         return collected
     }
 
+    suspend fun uploadGroupAttachment(
+        roomId: String,
+        uploadId: String,
+        name: String,
+        declaredMime: String,
+        isImageHint: Boolean,
+        bytes: ByteArray,
+    ): GroupAttachmentManifestDto {
+        require(bytes.isNotEmpty()) { "Attachment file is empty" }
+        val (kind, mime) = resolveGroupAttachmentKindAndMime(
+            bytes = bytes,
+            declaredMime = declaredMime,
+            isImageHint = isImageHint,
+        )
+        val safeUploadId = uploadId
+            .replace(Regex("[^A-Za-z0-9._:-]"), "_")
+            .trimStart('.', '_', ':', '-')
+            .take(96)
+            .ifBlank { "up_${UUID.randomUUID().toString().take(12)}" }
+        val safeName = name
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\u0000\\r\\n]"), " ")
+            .trim()
+            .take(255)
+            .takeIf { it.isNotEmpty() && it != "." && it != ".." }
+            ?: "attachment"
+        val encoded = java.util.Base64.getEncoder().encodeToString(bytes)
+        val result = callRpc(
+            method = "groups.attachment.upload",
+            params = buildJsonObject {
+                put("room_id", roomId)
+                put("upload_id", safeUploadId)
+                put("kind", kind)
+                put("name", safeName)
+                put("mime", mime)
+                put("data_base64", encoded)
+            },
+            timeoutMs = 45_000L,
+        )
+        val rootObj = result as? JsonObject
+            ?: throw IllegalStateException("Unexpected groups.attachment.upload response")
+        val obj = (rootObj["attachment"] as? JsonObject) ?: rootObj
+        val attachmentId = (obj["attachment_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Missing attachment_id from groups.attachment.upload")
+        return GroupAttachmentManifestDto(
+            attachmentId = attachmentId,
+            kind = (obj["kind"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: kind,
+            name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: safeName,
+            size = (obj["size"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: bytes.size.toLong(),
+            mime = (obj["mime"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: mime,
+        )
+    }
+
     suspend fun sendGroupMessage(
         roomId: String,
         text: String,
@@ -628,6 +682,7 @@ class HermesGatewayClient(
         mentions: List<String> = emptyList(),
         eventId: String? = null,
         threadId: String? = null,
+        attachments: List<GroupAttachmentManifestDto> = emptyList(),
     ): JsonElement {
         val resolvedEventId = eventId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
         val resolvedThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedEventId
@@ -640,6 +695,7 @@ class HermesGatewayClient(
                     payload = GroupMessagePayloadDto(
                         text = text,
                         threadId = resolvedThreadId,
+                        attachments = attachments.takeIf { it.isNotEmpty() },
                     ),
                 ),
             ),
@@ -1522,6 +1578,94 @@ class HermesGatewayClient(
             if (fromMime != null) return fromMime
             val ext = filename.substringAfterLast('.', "").trim().lowercase()
             return ext.takeIf { it.isNotEmpty() && it.length <= 8 && it.all(Char::isLetterOrDigit) }
+        }
+
+        private val GROUP_ATTACHMENT_MIME_RE = Regex(
+            "^[A-Za-z0-9][A-Za-z0-9!#\$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#\$&^_.+-]*$",
+        )
+
+        /**
+         * Sniffs bytes using the same magic-header rules as Hermes's
+         * `gateway/hosted_room_attachments.py` so `groups.attachment.upload`
+         * never rejects a valid file due to a declared MIME/kind mismatch.
+         */
+        fun resolveGroupAttachmentKindAndMime(
+            bytes: ByteArray,
+            declaredMime: String,
+            @Suppress("UNUSED_PARAMETER")
+            isImageHint: Boolean = false,
+        ): Pair<String, String> {
+            val cleanDeclared = declaredMime
+                .substringBefore(';')
+                .trim()
+                .lowercase()
+                .takeIf { it.length in 1..127 && GROUP_ATTACHMENT_MIME_RE.matches(it) }
+                .orEmpty()
+
+            fun startsWithBytes(vararg expected: Int): Boolean {
+                if (bytes.size < expected.size) return false
+                for (i in expected.indices) {
+                    if ((bytes[i].toInt() and 0xFF) != expected[i]) return false
+                }
+                return true
+            }
+
+            if (startsWithBytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)) {
+                return "image" to "image/png"
+            }
+            if (startsWithBytes(0xFF, 0xD8, 0xFF)) {
+                return "image" to "image/jpeg"
+            }
+            if (startsWithBytes(0x47, 0x49, 0x46, 0x38, 0x37, 0x61) ||
+                startsWithBytes(0x47, 0x49, 0x46, 0x38, 0x39, 0x61)
+            ) {
+                return "image" to "image/gif"
+            }
+            if (startsWithBytes(0x42, 0x4D)) {
+                return "image" to "image/bmp"
+            }
+            if (bytes.size >= 12 &&
+                startsWithBytes(0x52, 0x49, 0x46, 0x46) &&
+                bytes[8] == 'W'.code.toByte() &&
+                bytes[9] == 'E'.code.toByte() &&
+                bytes[10] == 'B'.code.toByte() &&
+                bytes[11] == 'P'.code.toByte()
+            ) {
+                return "image" to "image/webp"
+            }
+            if (startsWithBytes(0x25, 0x50, 0x44, 0x46, 0x2D)) {
+                return "pdf" to "application/pdf"
+            }
+
+            val isZip = startsWithBytes(0x50, 0x4B, 0x03, 0x04)
+            val isGzip = startsWithBytes(0x1F, 0x8B)
+            val isValidUtf8Text = !isZip && !isGzip && bytes.none { it == 0.toByte() } && runCatching {
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                decoder.decode(java.nio.ByteBuffer.wrap(bytes))
+                true
+            }.getOrDefault(false)
+
+            if (isValidUtf8Text) {
+                val resolvedMime = if (cleanDeclared.startsWith("text/")) {
+                    cleanDeclared
+                } else {
+                    "text/plain"
+                }
+                return "file" to resolvedMime
+            }
+
+            val binaryMime = if (cleanDeclared.isNotBlank() &&
+                !cleanDeclared.startsWith("image/") &&
+                cleanDeclared != "application/pdf" &&
+                !cleanDeclared.startsWith("text/")
+            ) {
+                cleanDeclared
+            } else {
+                "application/octet-stream"
+            }
+            return "file" to binaryMime
         }
 
         private fun truncateUtf8(value: String, maxBytes: Int): String {

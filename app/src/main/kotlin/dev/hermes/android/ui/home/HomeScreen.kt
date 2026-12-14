@@ -618,13 +618,16 @@ fun HomeScreen(
                                                         )
                                                     }
                                                 }
-                                                OutlinedButton(
+                                                Button(
                                                     onClick = {
                                                         MintHaptics.tap(view)
                                                         showCreateAgentSheet = true
                                                     },
                                                     shape = CircleShape,
-                                                    border = BorderStroke(1.dp, colors.hairlineStrong),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = colors.surfaceElevated,
+                                                        contentColor = colors.ink,
+                                                    ),
                                                     modifier = Modifier
                                                         .tintaMinTouchTarget()
                                                         .testTag("empty_cta_create_agent"),
@@ -636,13 +639,16 @@ fun HomeScreen(
                                                     )
                                                 }
                                                 if (showGroups && agents.size >= 2) {
-                                                    OutlinedButton(
+                                                    Button(
                                                         onClick = {
                                                             MintHaptics.tap(view)
                                                             showCreateGroupSheet = true
                                                         },
                                                         shape = CircleShape,
-                                                        border = BorderStroke(1.dp, colors.hairlineStrong),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = colors.surfaceElevated,
+                                                            contentColor = colors.ink,
+                                                        ),
                                                         modifier = Modifier
                                                             .tintaMinTouchTarget()
                                                             .testTag("empty_cta_create_group"),
@@ -725,46 +731,12 @@ fun HomeScreen(
                             }
                         }
 
-                        val firstUnpinnedIdx = pageItems.indexOfFirst { !it.isPinned }
-                        val hasPinnedItems = pageItems.any { it.isPinned }
-                        if (hasPinnedItems) {
-                            item(key = "pinned-header-${pageFilter.name}") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp)
-                                        .testTag("home_pinned_header"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PushPin,
-                                        contentDescription = null,
-                                        tint = colors.inkMuted,
-                                        modifier = Modifier
-                                            .size(11.dp)
-                                            .graphicsLayer { rotationZ = 42f },
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.home_pinned_section),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            letterSpacing = 0.2.sp,
-                                        ),
-                                        color = colors.inkMuted,
-                                    )
-                                }
-                            }
-                        }
-
-                        itemsIndexed(pageItems, key = { _, item -> "${pageFilter.name}:${item.key}" }) { index, item ->
+                        itemsIndexed(pageItems, key = { _, item -> "${pageFilter.name}:${item.key}" }) { _, item ->
                             val isSpotlighted = contextRowItem?.key == item.key
                             val isDimmed = contextRowItem != null && !isSpotlighted
-                            val topGap = if (hasPinnedItems && index == firstUnpinnedIdx) 10.dp else 0.dp
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = topGap)
                                     .animateItem(
                                         placementSpec = spring(
                                             dampingRatio = 0.82f,
@@ -1830,7 +1802,6 @@ private fun SpeedDialPill(
     Surface(
         shape = CircleShape,
         color = colors.surfaceElevated,
-        border = BorderStroke(0.75.dp, borderColor),
         shadowElevation = 6.dp,
         modifier = Modifier
             .tintaMinTouchTarget()
@@ -2328,7 +2299,7 @@ private fun HomeChatRow(
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
                                     contentDescription = stringResource(R.string.cd_pinned),
-                                    tint = colors.accent,
+                                    tint = colors.inkMuted,
                                     modifier = Modifier
                                         .size(13.dp)
                                         .graphicsLayer { rotationZ = 42f },

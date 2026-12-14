@@ -566,10 +566,13 @@ fun QrScannerScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedButton(
+                    Button(
                         onClick = launchGalleryScan,
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, colors.hairlineStrong),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .tintaMinTouchTarget()
@@ -588,10 +591,13 @@ fun QrScannerScreen(
                             color = colors.ink,
                         )
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = pasteFromClipboard,
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, colors.hairlineStrong),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.ink,
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .tintaMinTouchTarget()
@@ -690,37 +696,46 @@ private fun CameraPermissionFallback(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedButton(
+            Button(
                 onClick = onScanFromImage,
                 modifier = Modifier
                     .weight(1f)
                     .tintaMinTouchTarget()
                     .testTag("qr_scan_from_image_button"),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, colors.hairlineStrong),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.ink,
+                ),
             ) {
                 Text(stringResource(R.string.qr_scan_from_image), color = colors.ink, style = MaterialTheme.typography.labelMedium)
             }
-            OutlinedButton(
+            Button(
                 onClick = onPasteLink,
                 modifier = Modifier
                     .weight(1f)
                     .tintaMinTouchTarget()
                     .testTag("qr_paste_link_button"),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, colors.hairlineStrong),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.ink,
+                ),
             ) {
                 Text(stringResource(R.string.qr_paste_link), color = colors.ink, style = MaterialTheme.typography.labelMedium)
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        OutlinedButton(
+        Button(
             onClick = onCancel,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(MintTouch.std),
             shape = CircleShape,
-            border = BorderStroke(1.dp, colors.hairlineStrong),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.surfaceElevated,
+                contentColor = colors.ink,
+            ),
         ) {
             Text(stringResource(R.string.qr_enter_url_manually), color = colors.ink)
         }

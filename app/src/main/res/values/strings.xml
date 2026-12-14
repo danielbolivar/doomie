@@ -269,6 +269,11 @@
     <string name="media_interactive_widget">Interactive widget</string>
     <string name="media_loading_preview">Loading preview…</string>
     <string name="media_loading_image">Loading image…</string>
+    <string name="media_loading_video">Loading video…</string>
+    <string name="media_play_video">Play video</string>
+    <string name="media_mute">Mute</string>
+    <string name="media_unmute">Unmute</string>
+    <string name="media_share_video">Share video</string>
     <string name="media_could_not_load_widget">Could not load widget</string>
     <string name="media_tap_to_retry">Tap to retry loading %1$s</string>
     <string name="media_svg_graphic">SVG graphic</string>
@@ -445,6 +450,7 @@
     <!-- Settings, Parakeet & Updater -->
     <string name="settings_title">Settings</string>
     <string name="settings_connection">Connection</string>
+    <string name="settings_server">Server</string>
     <string name="settings_no_server_paired">No server paired</string>
     <string name="settings_manage">Manage</string>
     <string name="settings_appearance">Appearance</string>

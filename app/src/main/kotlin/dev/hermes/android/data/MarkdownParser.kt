@@ -42,7 +42,7 @@ sealed interface InlineSpan {
     data class Bold(val text: String) : InlineSpan
     data class Italic(val text: String) : InlineSpan
     data class Strikethrough(val text: String) : InlineSpan
-    data class Code(val text: String) : InlineSpan
+    data class Code(val text: String, val bold: Boolean = false) : InlineSpan
     data class Link(val label: String, val url: String) : InlineSpan
 }
 
@@ -401,13 +401,18 @@ object MarkdownParser {
                 }
             }
 
-            // Bold **...** or __...__
+            // Bold **...** or __...__ (supporting inline `code` spans inside bold)
             if ((ch == '*' || ch == '_') && i + 1 < text.length && text[i + 1] == ch) {
                 val delimiter = if (ch == '*') "**" else "__"
                 val closeIdx = text.indexOf(delimiter, startIndex = i + 2)
                 if (closeIdx > i + 2) {
                     flushPlain()
-                    spans += InlineSpan.Bold(text.substring(i + 2, closeIdx))
+                    val inner = text.substring(i + 2, closeIdx)
+                    if ('`' in inner) {
+                        appendBoldWithInlineCode(inner, spans)
+                    } else {
+                        spans += InlineSpan.Bold(inner)
+                    }
                     i = closeIdx + 2
                     continue
                 }
@@ -437,6 +442,30 @@ object MarkdownParser {
 
         flushPlain()
         return spans
+    }
+
+    private fun appendBoldWithInlineCode(
+        inner: String,
+        out: MutableList<InlineSpan>,
+    ) {
+        var cursor = 0
+        while (cursor < inner.length) {
+            val tick = inner.indexOf('`', startIndex = cursor)
+            if (tick < 0) {
+                if (cursor < inner.length) out += InlineSpan.Bold(inner.substring(cursor))
+                return
+            }
+            val closeTick = inner.indexOf('`', startIndex = tick + 1)
+            if (closeTick <= tick + 1) {
+                out += InlineSpan.Bold(inner.substring(cursor))
+                return
+            }
+            if (tick > cursor) {
+                out += InlineSpan.Bold(inner.substring(cursor, tick))
+            }
+            out += InlineSpan.Code(inner.substring(tick + 1, closeTick), bold = true)
+            cursor = closeTick + 1
+        }
     }
 
     /**

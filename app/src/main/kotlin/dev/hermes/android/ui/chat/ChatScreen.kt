@@ -293,6 +293,8 @@ import dev.hermes.android.ui.components.AudioWaveformBar
 import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.LocalMentionAccents
+import dev.hermes.android.ui.components.LocalMentionAgentIds
+import dev.hermes.android.ui.components.LocalOnMentionAgentClick
 import dev.hermes.android.ui.components.LocalSearchHighlightQuery
 import dev.hermes.android.ui.components.LocalServerMediaBridge
 import dev.hermes.android.ui.components.MentionHighlightTransformation
@@ -336,6 +338,7 @@ fun ChatScreen(
     session: ChatSession,
     allAgents: List<AgentProfile> = emptyList(),
     onBack: () -> Unit,
+    onOpenAgentChat: ((String) -> Unit)? = null,
     onNewSession: () -> Unit = {},
     onSendMessage: (String, List<String>) -> Unit,
     onSteer: (String) -> Unit,
@@ -985,22 +988,42 @@ fun ChatScreen(
         }
     }
 
-    // Build @mention accent map (handle + displayName -> agent's buddy color)
-    val mentionAccents = remember(session.groupMembers, allAgents, colors.accent) {
+    // Build @mention accent + target agent ID maps strictly from existing agents
+    // (@all / @everyone only exist inside group chats).
+    val mentionAgentIds = remember(allAgents, session.groupMembers) {
+        buildMap<String, String> {
+            if (allAgents.isNotEmpty()) {
+                allAgents.forEach { ag ->
+                    put(ag.id.lowercase(), ag.id)
+                    if (ag.displayName.isNotBlank()) put(ag.displayName.lowercase(), ag.id)
+                }
+            } else {
+                session.groupMembers.forEach { m ->
+                    put(m.agentId.lowercase(), m.agentId)
+                    if (m.displayName.isNotBlank()) put(m.displayName.lowercase(), m.agentId)
+                }
+            }
+        }
+    }
+    val mentionAccents = remember(session.kind, session.groupMembers, allAgents, colors.accent) {
         buildMap<String, Color> {
-            allAgents.forEach { ag ->
-                val c = Color(ag.accentHex)
-                put(ag.id.lowercase(), c)
-                if (ag.displayName.isNotBlank()) put(ag.displayName.lowercase(), c)
+            if (allAgents.isNotEmpty()) {
+                allAgents.forEach { ag ->
+                    val c = Color(ag.accentHex)
+                    put(ag.id.lowercase(), c)
+                    if (ag.displayName.isNotBlank()) put(ag.displayName.lowercase(), c)
+                }
+            } else {
+                session.groupMembers.forEach { m ->
+                    val c = Color(m.accentHex)
+                    put(m.agentId.lowercase(), c)
+                    if (m.displayName.isNotBlank()) put(m.displayName.lowercase(), c)
+                }
             }
-            session.groupMembers.forEach { m ->
-                val matched = allAgents.firstOrNull { it.id.equals(m.agentId, ignoreCase = true) }
-                val c = Color(matched?.accentHex ?: m.accentHex)
-                put(m.agentId.lowercase(), c)
-                if (m.displayName.isNotBlank()) put(m.displayName.lowercase(), c)
+            if (session.kind == HomeItemKind.GROUP) {
+                put("all", colors.accent)
+                put("everyone", colors.accent)
             }
-            put("all", colors.accent)
-            put("everyone", colors.accent)
         }
     }
     val mentionVisualTransformation = remember(mentionAccents, colors.accent, colors.isDark) {
@@ -1342,6 +1365,8 @@ fun ChatScreen(
 
     CompositionLocalProvider(
         LocalMentionAccents provides mentionAccents,
+        LocalMentionAgentIds provides mentionAgentIds,
+        LocalOnMentionAgentClick provides onOpenAgentChat,
         LocalSearchHighlightQuery provides activeHighlightQuery,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -3310,7 +3335,6 @@ fun ChatScreen(
                 Surface(
                     shape = CircleShape,
                     color = colors.surfaceElevated,
-                    border = BorderStroke(0.75.dp, colors.hairline),
                     shadowElevation = 6.dp,
                 ) {
                     Row(
@@ -3345,7 +3369,6 @@ fun ChatScreen(
                 Surface(
                     shape = CircleShape,
                     color = colors.surfaceElevated,
-                    border = BorderStroke(0.75.dp, colors.hairline),
                     shadowElevation = 6.dp,
                 ) {
                     Text(
@@ -3383,7 +3406,6 @@ fun ChatScreen(
                         .tactilePress(returnInteraction, 0.94f)
                         .clip(CircleShape)
                         .background(colors.surfaceElevated)
-                        .border(0.75.dp, colors.hairlineStrong, CircleShape)
                         .clickable(interactionSource = returnInteraction, indication = null) {
                             val targetBackId = activeReturnAnchorId ?: return@clickable
                             MintHaptics.tap(view)
@@ -3427,7 +3449,6 @@ fun ChatScreen(
                         .tactilePress(jumpInteraction, 0.92f)
                         .clip(CircleShape)
                         .background(colors.surfaceElevated)
-                        .border(0.75.dp, colors.hairlineStrong, CircleShape)
                         .clickable(interactionSource = jumpInteraction, indication = null) {
                             MintHaptics.tap(view)
                             unreadWhileScrolledUp = 0
@@ -4341,8 +4362,7 @@ private fun GroupTurnStatusBar(
         if (hasRetries) {
             Surface(
                 shape = CircleShape,
-                color = colors.surfaceElevated,
-                border = BorderStroke(0.75.dp, colors.danger.copy(alpha = 0.5f)),
+                color = colors.danger.copy(alpha = 0.14f),
                 modifier = Modifier
                     .defaultMinSize(minHeight = MintTouch.chip)
                     .clip(CircleShape)
@@ -4365,7 +4385,6 @@ private fun GroupTurnStatusBar(
             Surface(
                 shape = CircleShape,
                 color = colors.surfaceElevated,
-                border = BorderStroke(0.75.dp, colors.hairlineStrong),
                 modifier = Modifier
                     .defaultMinSize(minHeight = MintTouch.chip)
                     .clip(CircleShape)
@@ -5109,12 +5128,7 @@ private fun ChatMessageRow(
                                     .defaultMinSize(minHeight = MintTouch.chip)
                                     .height(IntrinsicSize.Min)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.onUserBubble.copy(alpha = 0.07f))
-                                    .border(
-                                        width = 0.75.dp,
-                                        color = colors.accent.copy(alpha = 0.26f),
-                                        shape = RoundedCornerShape(10.dp),
-                                    )
+                                    .background(colors.onUserBubble.copy(alpha = 0.08f))
                                     .onGloballyPositioned { quotePillCoords = it }
                                     .clickable(onClickLabel = stringResource(R.string.chat_jump_to_quoted)) {
                                         onJumpToQuotedText(parsedQuote.first)
@@ -5662,7 +5676,6 @@ private fun OutboxActionsPopover(
         Surface(
             color = colors.surfaceElevated,
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.75.dp, colors.hairline),
             shadowElevation = 8.dp,
             tonalElevation = 0.dp,
             modifier = Modifier
@@ -6006,7 +6019,6 @@ private fun MessageSelectOverlay(
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.surfaceElevated,
-                            border = BorderStroke(0.75.dp, colors.hairline),
                             shadowElevation = 8.dp,
                             modifier = Modifier.testTag("select_floating_popup"),
                         ) {
@@ -7208,8 +7220,7 @@ private fun InlineDiffBlock(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.bg)
-            .border(0.75.dp, colors.hairline, shape)
+            .background(colors.surface)
             .horizontalScroll(rememberScrollState())
             .padding(vertical = 6.dp),
     ) {
@@ -7690,7 +7701,6 @@ private fun ClarifyCard(
                         Surface(
                             shape = CircleShape,
                             color = colors.surfaceElevated,
-                            border = BorderStroke(0.75.dp, colors.hairlineStrong),
                             modifier = Modifier.testTag("clarify_locked_badge_${question.id}"),
                         ) {
                             Row(

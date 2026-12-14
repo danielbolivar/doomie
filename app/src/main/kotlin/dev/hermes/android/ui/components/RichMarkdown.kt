@@ -407,8 +407,7 @@ private fun MarkdownCodeBlock(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surface)
-            .border(0.75.dp, colors.hairline, shape),
+            .background(colors.surface),
     ) {
         DisableSelection {
             Row(
@@ -564,7 +563,6 @@ private fun MarkdownTable(block: MarkdownBlock.Table) {
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surface)
-            .border(0.75.dp, colors.hairline, shape)
             .consumeHorizontalScrollDrag(tableScrollState),
     ) {
         Column(
@@ -709,6 +707,8 @@ fun rememberCoilImageModel(source: String): Any {
 }
 
 val LocalMentionAccents = compositionLocalOf<Map<String, Color>> { emptyMap() }
+val LocalMentionAgentIds = compositionLocalOf<Map<String, String>> { emptyMap() }
+val LocalOnMentionAgentClick = compositionLocalOf<((String) -> Unit)?> { null }
 val LocalSearchHighlightQuery = compositionLocalOf { "" }
 
 internal fun applySearchHighlight(
@@ -739,7 +739,7 @@ internal fun applySearchHighlight(
     }
 }
 
-private val MENTION_TOKEN_REGEX = Regex("@([A-Za-z0-9][A-Za-z0-9._:-]*)")
+private val MENTION_TOKEN_REGEX = Regex("@([\\p{L}\\p{N}][\\p{L}\\p{N}._:-]*)")
 
 internal data class MentionMatch(
     val start: Int,
@@ -775,13 +775,20 @@ internal fun findMentionMatches(
                         }
                     }
                 }
-                // 2) Try canonical @handle or @all / @everyone
+                // 2) Try canonical @handle (strictly must exist in knownKeys)
                 if (matched == null) {
                     val m = MENTION_TOKEN_REGEX.matchAt(text, i)
                     if (m != null) {
-                        val handle = m.groupValues[1].lowercase()
-                        if (handle in knownKeys || handle == "all" || handle == "everyone") {
+                        val rawHandle = m.groupValues[1]
+                        val handle = rawHandle.lowercase()
+                        if (handle in knownKeys) {
                             matched = MentionMatch(m.range.first, m.range.last + 1, handle)
+                        } else {
+                            val trimmedRaw = rawHandle.trimEnd('.', ':')
+                            val trimmedKey = trimmedRaw.lowercase()
+                            if (trimmedRaw.isNotEmpty() && trimmedRaw.length < rawHandle.length && trimmedKey in knownKeys) {
+                                matched = MentionMatch(m.range.first, m.range.first + 1 + trimmedRaw.length, trimmedKey)
+                            }
                         }
                     }
                 }
@@ -931,9 +938,18 @@ fun AnnotatedString.Builder.appendTextWithMentions(
     isDark: Boolean,
     autoLinkUrls: Boolean = true,
     linkColor: Color = defaultAccent,
+    mentionAgentIds: Map<String, String> = emptyMap(),
+    onMentionAgentClick: ((String) -> Unit)? = null,
 ) {
     if (!autoLinkUrls || (!text.contains("http://") && !text.contains("https://"))) {
-        appendMentionsOnly(text, mentionAccents, defaultAccent, isDark)
+        appendMentionsOnly(
+            text = text,
+            mentionAccents = mentionAccents,
+            defaultAccent = defaultAccent,
+            isDark = isDark,
+            mentionAgentIds = mentionAgentIds,
+            onMentionAgentClick = onMentionAgentClick,
+        )
         return
     }
     val segments = MarkdownParser.parsePlainTextWithLinks(text)
@@ -954,8 +970,22 @@ fun AnnotatedString.Builder.appendTextWithMentions(
                     append(segment.label)
                 }
             }
-            is InlineSpan.Text -> appendMentionsOnly(segment.text, mentionAccents, defaultAccent, isDark)
-            else -> appendMentionsOnly(segment.toString(), mentionAccents, defaultAccent, isDark)
+            is InlineSpan.Text -> appendMentionsOnly(
+                text = segment.text,
+                mentionAccents = mentionAccents,
+                defaultAccent = defaultAccent,
+                isDark = isDark,
+                mentionAgentIds = mentionAgentIds,
+                onMentionAgentClick = onMentionAgentClick,
+            )
+            else -> appendMentionsOnly(
+                text = segment.toString(),
+                mentionAccents = mentionAccents,
+                defaultAccent = defaultAccent,
+                isDark = isDark,
+                mentionAgentIds = mentionAgentIds,
+                onMentionAgentClick = onMentionAgentClick,
+            )
         }
     }
 }
@@ -965,6 +995,8 @@ private fun AnnotatedString.Builder.appendMentionsOnly(
     mentionAccents: Map<String, Color>,
     defaultAccent: Color,
     isDark: Boolean,
+    mentionAgentIds: Map<String, String> = emptyMap(),
+    onMentionAgentClick: ((String) -> Unit)? = null,
 ) {
     val matches = findMentionMatches(text, mentionAccents.keys)
     if (matches.isEmpty()) {
@@ -977,14 +1009,32 @@ private fun AnnotatedString.Builder.appendMentionsOnly(
             append(text.substring(cursor, match.start))
         }
         val tint = mentionAccents[match.key] ?: defaultAccent
-        withStyle(
-            SpanStyle(
-                color = tint,
-                fontWeight = FontWeight.SemiBold,
-                background = tint.copy(alpha = if (isDark) 0.18f else 0.14f),
-            ),
-        ) {
-            append(text.substring(match.start, match.end))
+        val mentionStyle = SpanStyle(
+            color = tint,
+            fontWeight = FontWeight.SemiBold,
+            background = tint.copy(alpha = if (isDark) 0.18f else 0.14f),
+        )
+        val targetAgentId = mentionAgentIds[match.key]
+        val mentionText = text.substring(match.start, match.end)
+        if (targetAgentId != null && onMentionAgentClick != null) {
+            withLink(
+                LinkAnnotation.Clickable(
+                    tag = "agent_mention:$targetAgentId",
+                    styles = TextLinkStyles(
+                        style = mentionStyle,
+                        pressedStyle = mentionStyle.copy(
+                            background = tint.copy(alpha = if (isDark) 0.30f else 0.24f),
+                        ),
+                    ),
+                    linkInteractionListener = { onMentionAgentClick(targetAgentId) },
+                ),
+            ) {
+                append(mentionText)
+            }
+        } else {
+            withStyle(mentionStyle) {
+                append(mentionText)
+            }
         }
         cursor = match.end
     }
@@ -1001,6 +1051,8 @@ fun buildMentionAnnotatedString(
     autoLinkUrls: Boolean = true,
     linkColor: Color = defaultAccent,
     highlightQuery: String = "",
+    mentionAgentIds: Map<String, String> = emptyMap(),
+    onMentionAgentClick: ((String) -> Unit)? = null,
 ): AnnotatedString {
     val base = buildAnnotatedString {
         appendTextWithMentions(
@@ -1010,6 +1062,8 @@ fun buildMentionAnnotatedString(
             isDark = isDark,
             autoLinkUrls = autoLinkUrls,
             linkColor = linkColor,
+            mentionAgentIds = mentionAgentIds,
+            onMentionAgentClick = onMentionAgentClick,
         )
     }
     return applySearchHighlight(
@@ -1069,8 +1123,18 @@ fun buildInlineAnnotatedString(
 ): AnnotatedString {
     val colors = Tinta.colors
     val mentionAccents = LocalMentionAccents.current
+    val mentionAgentIds = LocalMentionAgentIds.current
+    val onMentionAgentClick = LocalOnMentionAgentClick.current
     val highlightQuery = LocalSearchHighlightQuery.current
-    return remember(spans, colors, codeBackground, mentionAccents, highlightQuery) {
+    return remember(
+        spans,
+        colors,
+        codeBackground,
+        mentionAccents,
+        mentionAgentIds,
+        onMentionAgentClick,
+        highlightQuery,
+    ) {
         val base = buildAnnotatedString {
             spans.forEach { span ->
                 when (span) {
@@ -1080,6 +1144,8 @@ fun buildInlineAnnotatedString(
                         defaultAccent = colors.accent,
                         isDark = colors.isDark,
                         autoLinkUrls = false,
+                        mentionAgentIds = mentionAgentIds,
+                        onMentionAgentClick = onMentionAgentClick,
                     )
                     is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                         appendTextWithMentions(
@@ -1088,6 +1154,8 @@ fun buildInlineAnnotatedString(
                             defaultAccent = colors.accent,
                             isDark = colors.isDark,
                             autoLinkUrls = false,
+                            mentionAgentIds = mentionAgentIds,
+                            onMentionAgentClick = onMentionAgentClick,
                         )
                     }
                     is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
@@ -1097,6 +1165,8 @@ fun buildInlineAnnotatedString(
                             defaultAccent = colors.accent,
                             isDark = colors.isDark,
                             autoLinkUrls = false,
+                            mentionAgentIds = mentionAgentIds,
+                            onMentionAgentClick = onMentionAgentClick,
                         )
                     }
                     is InlineSpan.Strikethrough -> withStyle(
@@ -1111,12 +1181,15 @@ fun buildInlineAnnotatedString(
                             defaultAccent = colors.accent,
                             isDark = colors.isDark,
                             autoLinkUrls = false,
+                            mentionAgentIds = mentionAgentIds,
+                            onMentionAgentClick = onMentionAgentClick,
                         )
                     }
                     is InlineSpan.Code -> withStyle(
                         SpanStyle(
                             fontFamily = HermesMonoFamily,
                             fontSize = 13.5.sp,
+                            fontWeight = if (span.bold) FontWeight.SemiBold else null,
                             background = codeBackground,
                             color = colors.ink,
                         ),

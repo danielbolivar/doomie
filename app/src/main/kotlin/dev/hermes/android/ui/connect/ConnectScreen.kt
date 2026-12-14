@@ -1741,7 +1741,6 @@ private fun ConnectFeedbackBanner(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(MintShapes.md))
                 .background(colors.danger.copy(alpha = 0.10f))
-                .border(1.dp, colors.danger.copy(alpha = 0.35f), RoundedCornerShape(MintShapes.md))
                 .padding(14.dp)
                 .testTag("connect_error_feedback"),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1766,10 +1765,13 @@ private fun ConnectFeedbackBanner(
             val ctaLabel = mapped.ctaLabel
             val ctaAction = mapped.ctaAction
             if (!ctaLabel.isNullOrBlank() && ctaAction != null) {
-                OutlinedButton(
+                Button(
                     onClick = { onAction(ctaAction) },
                     shape = CircleShape,
-                    border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.danger.copy(alpha = 0.16f),
+                        contentColor = colors.danger,
+                    ),
                     modifier = Modifier
                         .tintaMinTouchTarget()
                         .testTag("connect_error_cta_button"),

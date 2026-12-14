@@ -269,6 +269,11 @@
     <string name="media_interactive_widget">Widget interactivo</string>
     <string name="media_loading_preview">Cargando vista previa…</string>
     <string name="media_loading_image">Cargando imagen…</string>
+    <string name="media_loading_video">Cargando video…</string>
+    <string name="media_play_video">Reproducir video</string>
+    <string name="media_mute">Silenciar</string>
+    <string name="media_unmute">Activar sonido</string>
+    <string name="media_share_video">Compartir video</string>
     <string name="media_could_not_load_widget">No se pudo cargar el widget</string>
     <string name="media_tap_to_retry">Toca para reintentar cargar %1$s</string>
     <string name="media_svg_graphic">Gráfico SVG</string>
@@ -445,6 +450,7 @@
     <!-- Ajustes, Parakeet y Actualizador -->
     <string name="settings_title">Ajustes</string>
     <string name="settings_connection">Conexión</string>
+    <string name="settings_server">Servidor</string>
     <string name="settings_no_server_paired">Ningún servidor vinculado</string>
     <string name="settings_manage">Gestionar</string>
     <string name="settings_appearance">Apariencia</string>

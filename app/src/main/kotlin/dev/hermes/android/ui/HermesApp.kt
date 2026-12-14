@@ -1178,6 +1178,18 @@ fun HermesApp(
                                     session = session,
                                     allAgents = state.agents,
                                     onBack = ::popRoute,
+                                    onOpenAgentChat = { targetAgentId ->
+                                        val matched = state.agents.firstOrNull {
+                                            it.id.equals(targetAgentId, ignoreCase = true)
+                                        }
+                                        if (matched != null) {
+                                            val targetKey = PinnedEntry.keyFor(HomeItemKind.AGENT, matched.id)
+                                            if (targetKey != route.sessionKey) {
+                                                repository.openAgentSession(matched.id)
+                                                pushRoute(ScreenRoute.Chat(targetKey))
+                                            }
+                                        }
+                                    },
                                     onNewSession = {
                                         repository.createNewSession(route.sessionKey)
                                     },
@@ -2484,9 +2496,16 @@ private val ERROR_TOAST_KEYWORDS = listOf(
     "connect to",
     "connect a",
     "enter a valid",
+    "went wrong",
+    "try again",
+    "too large",
+    "exceeds",
+    "limit",
+    "algo salió mal",
+    "intenta de nuevo",
 )
 
-private fun isErrorToast(message: String): Boolean {
+internal fun isErrorToast(message: String): Boolean {
     val lower = message.lowercase()
     return ERROR_TOAST_KEYWORDS.any { keyword -> lower.contains(keyword) }
 }

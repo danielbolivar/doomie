@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -471,7 +472,7 @@ fun SettingsConnectScreen(
                 ) {
                     when (section) {
                         SettingsSection.ROOT -> {
-                            // 1. Compact Connection header block
+                            // 1. S1 Server header block (consistent 34dp icon tile, zero redundancy)
                             TintaSettingsBlock {
                                 val statusLabel = when (connectionState) {
                                     is ConnectionState.Connected -> stringResource(R.string.connect_status_connected)
@@ -491,25 +492,27 @@ fun SettingsConnectScreen(
                                             MintHaptics.tap(view)
                                             onOpenConnect()
                                         }
-                                        .padding(horizontal = 16.dp, vertical = 15.dp)
+                                        .padding(horizontal = 16.dp, vertical = 13.dp)
                                         .testTag("settings_manage_connection_button"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                when {
-                                                    isError -> colors.amber
-                                                    isConnected -> colors.accent
-                                                    else -> colors.inkMuted
-                                                },
-                                            ),
-                                    )
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.surfaceElevated),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Dns,
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                     Text(
-                                        text = stringResource(R.string.settings_connection),
+                                        text = stringResource(R.string.settings_server),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = colors.ink,
                                         modifier = Modifier.weight(1f),
@@ -517,7 +520,11 @@ fun SettingsConnectScreen(
                                     Text(
                                         text = statusLabel,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (isError) colors.amber else colors.inkMuted,
+                                        color = when {
+                                            isError -> colors.amber
+                                            isConnected -> colors.accent
+                                            else -> colors.inkMuted
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1291,6 +1298,15 @@ private fun AppearanceSubpageContent(
                     val selected = activeAppIcon == option
                     val optionLabel = stringResource(option.labelRes)
                     val tileInteraction = remember { MutableInteractionSource() }
+                    val cushionColor by animateColorAsState(
+                        targetValue = if (selected) {
+                            colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
+                        } else {
+                            colors.surfaceElevated
+                        },
+                        animationSpec = tween(180),
+                        label = "appIconCushion",
+                    )
                     Column(
                         modifier = Modifier
                             .tactilePress(tileInteraction, 0.94f)
@@ -1307,35 +1323,38 @@ private fun AppearanceSubpageContent(
                                     MintHaptics.tap(view)
                                 }
                             }
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .padding(horizontal = 2.dp, vertical = 4.dp)
                             .testTag("settings_app_icon_${option.name.lowercase()}"),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(option.bgHex))
-                                .border(
-                                    width = if (selected) 2.dp else 0.75.dp,
-                                    color = if (selected) colors.ink else colors.hairline,
-                                    shape = RoundedCornerShape(16.dp),
-                                ),
+                                .clip(RoundedCornerShape(19.dp))
+                                .background(cushionColor)
+                                .padding(5.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            androidx.compose.runtime.CompositionLocalProvider(
-                                dev.hermes.android.ui.components.LocalGlobalBuddyVisorColor provides null,
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(Color(option.bgHex)),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                MidnightMintBuddy(
-                                    mood = BuddyMood.IDLE,
-                                    size = 40.dp,
-                                    accentColor = Color(option.bodyHex),
-                                    visorColor = Color(option.visorHex),
-                                    shape = BuddyShape.CLASSIC,
-                                    animationSeed = "icon-${option.name}",
-                                    showDisc = false,
-                                )
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    dev.hermes.android.ui.components.LocalGlobalBuddyVisorColor provides null,
+                                ) {
+                                    MidnightMintBuddy(
+                                        mood = BuddyMood.IDLE,
+                                        size = 38.dp,
+                                        accentColor = Color(option.bodyHex),
+                                        visorColor = Color(option.visorHex),
+                                        shape = BuddyShape.CLASSIC,
+                                        animationSeed = "icon-${option.name}",
+                                        showDisc = false,
+                                    )
+                                }
                             }
                         }
                         Text(
@@ -1345,6 +1364,12 @@ private fun AppearanceSubpageContent(
                             ),
                             color = if (selected) colors.ink else colors.inkMuted,
                             maxLines = 1,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) colors.accent else Color.Transparent),
                         )
                     }
                 }
@@ -2377,90 +2402,96 @@ private fun tintaSwitchColors() = SwitchDefaults.colors(
 )
 
 /**
- * Miniature vector rendering of the B1 · Papel & Tinta Doomie app icon.
+ * Borderless I1 vector badge of the active Doomie app icon on a soft surfaceElevated cushion
+ * so Paper pops in Light mode and Obsidian pops in Dark mode without any visible border.
  */
 @Composable
 fun DoomieB1Badge(
     size: Dp = 38.dp,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val colors = Tinta.colors
-    val paper = Color(0xFFF7F7F5)
-    val ink = Color(0xFF09090B)
-    val zinc = Color(0xFF3F3F46)
+    val activeIcon = remember(context) { DoomieAppIconManager.currentIcon(context) }
+    val bg = Color(activeIcon.bgHex)
+    val bodyColor = Color(activeIcon.bodyHex)
+    val visorColor = Color(activeIcon.visorHex)
+    val eyeColor = Color(activeIcon.eyeHex)
+    val accentEar = bodyColor.copy(alpha = 0.72f)
     val badgeShape = RoundedCornerShape(size * 0.27f)
-    Canvas(
+    Box(
         modifier = modifier
-            .size(size)
-            .clip(badgeShape)
-            .then(
-                if (!colors.isDark) {
-                    Modifier.border(0.75.dp, colors.hairlineStrong, badgeShape)
-                } else {
-                    Modifier
-                },
-            ),
+            .clip(RoundedCornerShape(size * 0.34f))
+            .background(colors.surfaceElevated)
+            .padding(4.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        val w = this.size.width
-        val h = this.size.height
-        val s = minOf(w, h) / 108f
+        Canvas(
+            modifier = Modifier
+                .size(size)
+                .clip(badgeShape),
+        ) {
+            val w = this.size.width
+            val h = this.size.height
+            val s = minOf(w, h) / 108f
 
-        drawRect(color = paper, topLeft = Offset.Zero, size = this.size)
+            drawRect(color = bg, topLeft = Offset.Zero, size = this.size)
 
-        rotate(degrees = -10f, pivot = Offset(31f * s, 58.5f * s)) {
-            drawOval(color = zinc, topLeft = Offset(26.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+            rotate(degrees = -10f, pivot = Offset(31f * s, 58.5f * s)) {
+                drawOval(color = accentEar, topLeft = Offset(26.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+            }
+            rotate(degrees = 10f, pivot = Offset(77f * s, 58.5f * s)) {
+                drawOval(color = accentEar, topLeft = Offset(72.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
+            }
+
+            drawLine(
+                color = accentEar,
+                start = Offset(54f * s, 40.5f * s),
+                end = Offset(54f * s, 31.5f * s),
+                strokeWidth = 3.1f * s,
+                cap = StrokeCap.Round,
+            )
+            drawCircle(color = bodyColor, radius = 3.8f * s, center = Offset(54f * s, 28.5f * s))
+
+            val body = Path().apply {
+                moveTo(54f * s, 39f * s)
+                cubicTo(68.8f * s, 39f * s, 76f * s, 46.6f * s, 76f * s, 60f * s)
+                cubicTo(76f * s, 72.8f * s, 67.4f * s, 81.4f * s, 54f * s, 81.4f * s)
+                cubicTo(40.6f * s, 81.4f * s, 32f * s, 72.8f * s, 32f * s, 60f * s)
+                cubicTo(32f * s, 46.6f * s, 39.2f * s, 39f * s, 54f * s, 39f * s)
+                close()
+            }
+            drawPath(body, color = bodyColor)
+
+            drawRoundRect(
+                color = visorColor,
+                topLeft = Offset(36.2f * s, 49.4f * s),
+                size = Size(35.6f * s, 21.6f * s),
+                cornerRadius = CornerRadius(10.8f * s, 10.8f * s),
+            )
+
+            drawRoundRect(
+                color = eyeColor,
+                topLeft = Offset(44.2f * s, 55f * s),
+                size = Size(5.0f * s, 8.0f * s),
+                cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
+            )
+            drawRoundRect(
+                color = eyeColor,
+                topLeft = Offset(58.8f * s, 55f * s),
+                size = Size(5.0f * s, 8.0f * s),
+                cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
+            )
+
+            val smile = Path().apply {
+                moveTo(50.6f * s, 65.4f * s)
+                quadraticTo(54f * s, 68.4f * s, 57.4f * s, 65.4f * s)
+            }
+            drawPath(
+                path = smile,
+                color = eyeColor,
+                style = Stroke(width = 2.1f * s, cap = StrokeCap.Round),
+            )
         }
-        rotate(degrees = 10f, pivot = Offset(77f * s, 58.5f * s)) {
-            drawOval(color = zinc, topLeft = Offset(72.1f * s, 50.5f * s), size = Size(9.8f * s, 16f * s))
-        }
-
-        drawLine(
-            color = zinc,
-            start = Offset(54f * s, 40.5f * s),
-            end = Offset(54f * s, 31.5f * s),
-            strokeWidth = 3.1f * s,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(color = ink, radius = 3.8f * s, center = Offset(54f * s, 28.5f * s))
-
-        val body = Path().apply {
-            moveTo(54f * s, 39f * s)
-            cubicTo(68.8f * s, 39f * s, 76f * s, 46.6f * s, 76f * s, 60f * s)
-            cubicTo(76f * s, 72.8f * s, 67.4f * s, 81.4f * s, 54f * s, 81.4f * s)
-            cubicTo(40.6f * s, 81.4f * s, 32f * s, 72.8f * s, 32f * s, 60f * s)
-            cubicTo(32f * s, 46.6f * s, 39.2f * s, 39f * s, 54f * s, 39f * s)
-            close()
-        }
-        drawPath(body, color = ink)
-
-        drawRoundRect(
-            color = paper,
-            topLeft = Offset(36.2f * s, 49.4f * s),
-            size = Size(35.6f * s, 21.6f * s),
-            cornerRadius = CornerRadius(10.8f * s, 10.8f * s),
-        )
-
-        drawRoundRect(
-            color = ink,
-            topLeft = Offset(44.2f * s, 55f * s),
-            size = Size(5.0f * s, 8.0f * s),
-            cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
-        )
-        drawRoundRect(
-            color = ink,
-            topLeft = Offset(58.8f * s, 55f * s),
-            size = Size(5.0f * s, 8.0f * s),
-            cornerRadius = CornerRadius(2.5f * s, 2.5f * s),
-        )
-
-        val smile = Path().apply {
-            moveTo(50.6f * s, 65.4f * s)
-            quadraticTo(54f * s, 68.4f * s, 57.4f * s, 65.4f * s)
-        }
-        drawPath(
-            path = smile,
-            color = ink,
-            style = Stroke(width = 2.1f * s, cap = StrokeCap.Round),
-        )
     }
 }

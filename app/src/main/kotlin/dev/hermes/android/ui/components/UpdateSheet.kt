@@ -239,7 +239,6 @@ fun UpdateBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.amberSurface, RoundedCornerShape(MintShapes.md))
-                        .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -352,8 +351,7 @@ fun UpdateBottomSheet(
                                     .fillMaxWidth()
                                     .height(MintTouch.std)
                                     .clip(CircleShape)
-                                    .background(colors.surfaceElevated)
-                                    .border(0.75.dp, colors.hairline, CircleShape),
+                                    .background(colors.surfaceElevated),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 // Unfilled track layer: colors.ink over colors.surfaceElevated
@@ -481,7 +479,6 @@ fun UpdateBottomSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(colors.amberSurface, RoundedCornerShape(MintShapes.md))
-                                    .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
                                     .padding(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -591,7 +588,6 @@ fun UpdateBottomSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.amberSurface, RoundedCornerShape(MintShapes.md))
-                                .border(1.dp, colors.amberBorder, RoundedCornerShape(MintShapes.md))
                                 .padding(14.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,

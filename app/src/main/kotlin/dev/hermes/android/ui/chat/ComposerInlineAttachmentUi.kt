@@ -67,6 +67,8 @@ import coil3.compose.AsyncImage
 import dev.hermes.android.R
 import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.ui.components.LocalMentionAccents
+import dev.hermes.android.ui.components.LocalMentionAgentIds
+import dev.hermes.android.ui.components.LocalOnMentionAgentClick
 import dev.hermes.android.ui.components.LocalSearchHighlightQuery
 import dev.hermes.android.ui.components.buildMentionAnnotatedString
 import dev.hermes.android.ui.components.rememberCoilImageModel
@@ -625,6 +627,8 @@ internal fun UserBubbleTextWithInlineAttachments(
 ) {
     val colors = Tinta.colors
     val mentionAccents = LocalMentionAccents.current
+    val mentionAgentIds = LocalMentionAgentIds.current
+    val onMentionAgentClick = LocalOnMentionAgentClick.current
     val activeSearchHighlight = LocalSearchHighlightQuery.current
     val tokens = remember(text) { InlineAttachmentMarkers.findTokens(text) }
 
@@ -632,6 +636,8 @@ internal fun UserBubbleTextWithInlineAttachments(
         val styled = remember(
             text,
             mentionAccents,
+            mentionAgentIds,
+            onMentionAgentClick,
             colors.accent,
             colors.isDark,
             userBubbleLinkColor,
@@ -645,6 +651,8 @@ internal fun UserBubbleTextWithInlineAttachments(
                 autoLinkUrls = true,
                 linkColor = userBubbleLinkColor,
                 highlightQuery = activeSearchHighlight,
+                mentionAgentIds = mentionAgentIds,
+                onMentionAgentClick = onMentionAgentClick,
             )
         }
         Text(
@@ -660,6 +668,8 @@ internal fun UserBubbleTextWithInlineAttachments(
         tokens,
         attachments,
         mentionAccents,
+        mentionAgentIds,
+        onMentionAgentClick,
         colors.accent,
         colors.isDark,
         userBubbleLinkColor,
@@ -679,6 +689,8 @@ internal fun UserBubbleTextWithInlineAttachments(
                             autoLinkUrls = true,
                             linkColor = userBubbleLinkColor,
                             highlightQuery = activeSearchHighlight,
+                            mentionAgentIds = mentionAgentIds,
+                            onMentionAgentClick = onMentionAgentClick,
                         ),
                     )
                 }
@@ -700,6 +712,8 @@ internal fun UserBubbleTextWithInlineAttachments(
                         autoLinkUrls = true,
                         linkColor = userBubbleLinkColor,
                         highlightQuery = activeSearchHighlight,
+                        mentionAgentIds = mentionAgentIds,
+                        onMentionAgentClick = onMentionAgentClick,
                     ),
                 )
             }

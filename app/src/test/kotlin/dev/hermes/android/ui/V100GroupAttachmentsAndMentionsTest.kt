@@ -1,0 +1,221 @@
+package dev.hermes.android.ui
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.LinkAnnotation
+import dev.hermes.android.core.model.AgentProfile
+import dev.hermes.android.core.model.ChatMessage
+import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.ConnectionState
+import dev.hermes.android.core.model.HomeItemKind
+import dev.hermes.android.core.model.MessageAuthor
+import dev.hermes.android.core.updater.ReleaseChangelogEntry
+import dev.hermes.android.data.InlineSpan
+import dev.hermes.android.data.MarkdownParser
+import dev.hermes.android.data.StoredSettings
+import dev.hermes.android.ui.chat.ChatScreen
+import dev.hermes.android.ui.components.VIDEO_EXTENSIONS
+import dev.hermes.android.ui.components.buildMentionAnnotatedString
+import dev.hermes.android.ui.components.findMentionMatches
+import dev.hermes.android.ui.components.formatVideoDuration
+import dev.hermes.android.ui.settings.ChangelogScreen
+import dev.hermes.android.ui.settings.SettingsConnectScreen
+import dev.hermes.android.ui.theme.MidnightMintTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class V100GroupAttachmentsAndMentionsTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun findMentionMatches_strictlyMatchesOnlyExistingKnownKeys() {
+        val known = setOf("builder", "chief", "chief of staff")
+
+        // Non-existent @tester and @all (outside group) must NOT match
+        val noGhost = findMentionMatches("Alineé a @tester y @all para hoy", known)
+        assertTrue(noGhost.isEmpty())
+
+        // Existing handles + trailing sentence punctuation + multi-word display names match cleanly
+        val sample = "Habla con @builder. También avisa a @Chief of Staff"
+        val valid = findMentionMatches(sample, known)
+        assertEquals(2, valid.size)
+        assertEquals("builder", valid[0].key)
+        assertEquals("@builder", sample.substring(valid[0].start, valid[0].end))
+        assertEquals("chief of staff", valid[1].key)
+    }
+
+    @Test
+    fun buildMentionAnnotatedString_attachesClickableLinkOnlyForExistingAgents() {
+        val accents = mapOf(
+            "builder" to Color(0xFF60A5FA),
+            "all" to Color(0xFF4ADE80),
+        )
+        val agentIds = mapOf("builder" to "builder")
+        val clicked = mutableListOf<String>()
+
+        val annotated = buildMentionAnnotatedString(
+            text = "Hola @builder, @tester y @all",
+            mentionAccents = accents,
+            defaultAccent = Color(0xFF4ADE80),
+            isDark = true,
+            mentionAgentIds = agentIds,
+            onMentionAgentClick = { clicked += it },
+        )
+
+        val links = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals(1, links.size)
+        val clickable = links[0].item as LinkAnnotation.Clickable
+        assertEquals("agent_mention:builder", clickable.tag)
+        assertEquals("@builder", annotated.text.substring(links[0].start, links[0].end))
+
+        clickable.linkInteractionListener?.onClick(clickable)
+        assertEquals(listOf("builder"), clicked)
+    }
+
+    @Test
+    fun chatScreen_wiresExistingAgentMentionLinksAndIgnoresUnknownHandles() {
+        val agents = listOf(
+            AgentProfile(id = "chief", displayName = "Chief of Staff", accentHex = 0xFF60A5FA),
+            AgentProfile(id = "builder", displayName = "Builder", accentHex = 0xFFA78BFA),
+        )
+        val session = ChatSession(
+            id = "s-chief",
+            kind = HomeItemKind.AGENT,
+            targetId = "chief",
+            title = "Chief of Staff",
+            agentProfileId = "chief",
+            messages = listOf(
+                ChatMessage(
+                    id = "m1",
+                    author = MessageAuthor.AGENT,
+                    text = "Ya coordiné con @builder y mencioné a @ghost_agent.",
+                    timestampLabel = "03:31",
+                ),
+            ),
+        )
+        val opened = mutableListOf<String>()
+
+        composeRule.setContent {
+            MidnightMintTheme {
+                ChatScreen(
+                    session = session,
+                    allAgents = agents,
+                    onBack = {},
+                    onOpenAgentChat = { opened += it },
+                    onSendMessage = { _, _ -> },
+                    onSteer = {},
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+
+        val node = composeRule.onNodeWithText("Ya coordiné con @builder y mencioné a @ghost_agent.").fetchSemanticsNode()
+        val texts = node.config.getOrElse(SemanticsProperties.Text) { emptyList() }
+        val rendered = texts.first()
+        val links = rendered.getLinkAnnotations(0, rendered.length)
+        assertEquals(1, links.size)
+        val clickable = links[0].item as LinkAnnotation.Clickable
+        assertEquals("agent_mention:builder", clickable.tag)
+        clickable.linkInteractionListener?.onClick(clickable)
+        assertEquals(listOf("builder"), opened)
+    }
+
+    @Test
+    fun markdownParser_rendersInlineCodeInsideBoldWithoutRawBackticks() {
+        val spans = MarkdownParser.parseInline("**movida a `TEST - Hecho y revisar`.**")
+        assertEquals(
+            listOf(
+                InlineSpan.Bold("movida a "),
+                InlineSpan.Code("TEST - Hecho y revisar", bold = true),
+                InlineSpan.Bold("."),
+            ),
+            spans,
+        )
+    }
+
+    @Test
+    fun isErrorToast_flagsGenericFailureAndLimitMessages() {
+        assertTrue(isErrorToast("Something went wrong. Please try again."))
+        assertTrue(isErrorToast("File exceeds the 15 MB group chat attachment limit"))
+        assertTrue(isErrorToast("Algo salió mal. Intenta de nuevo."))
+        assertFalse(isErrorToast("Copied"))
+        assertFalse(isErrorToast("Chat pinned"))
+    }
+
+    @Test
+    fun videoExtensionsAndDurationFormatting_coverMp4Playback() {
+        assertTrue("mp4" in VIDEO_EXTENSIONS)
+        assertTrue("webm" in VIDEO_EXTENSIONS)
+        assertTrue("mov" in VIDEO_EXTENSIONS)
+        assertEquals("0:34", formatVideoDuration(34_000L))
+        assertEquals("1:05", formatVideoDuration(65_000L))
+        assertEquals("1:02:03", formatVideoDuration(3_723_000L))
+    }
+
+    @Test
+    fun changelogScreen_placesGithubArrowBesideVersionWithoutFooterLink() {
+        val entries = listOf(
+            ReleaseChangelogEntry(
+                tagName = "v0.6.11",
+                title = "Doomie v0.6.11",
+                bodyMarkdown = "- Borderless flat Tinta polish",
+                publishedAtIso = "2026-12-14T08:00:00Z",
+                htmlUrl = "https://github.com/danielbolivar/doomie/releases/tag/v0.6.11",
+            ),
+        )
+        composeRule.setContent {
+            MidnightMintTheme {
+                ChangelogScreen(
+                    entries = entries,
+                    isLoading = false,
+                    errorMessage = null,
+                    availableUpdate = null,
+                    onBack = {},
+                    onRefresh = {},
+                    onCheckUpdates = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("changelog_open_github_v0.6.11").assertIsDisplayed()
+        composeRule.onNodeWithText("View on GitHub").assertDoesNotExist()
+    }
+
+    @Test
+    fun settingsScreen_rendersS1ServerRowInsteadOfRedundantConnectionLabel() {
+        composeRule.setContent {
+            MidnightMintTheme {
+                SettingsConnectScreen(
+                    settings = StoredSettings(),
+                    connectionState = ConnectionState.Connected("hpnode.tail2858e3.ts.net", "1.0.2"),
+                    availableUpdate = null,
+                    updateStatusMessage = null,
+                    onBack = {},
+                    onOpenConnect = {},
+                    onOpenQrScanner = {},
+                    onDisconnect = {},
+                    onTogglePrivateNotifications = {},
+                    onSetCapabilityEnabled = { _, _ -> },
+                    onCheckUpdates = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("settings_manage_connection_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Server").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected").assertIsDisplayed()
+    }
+}

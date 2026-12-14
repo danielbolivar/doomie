@@ -2,32 +2,43 @@ package dev.hermes.android.ui.components
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.graphics.SurfaceTexture
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.util.Base64
+import android.view.Surface
+import android.view.TextureView
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -45,12 +56,17 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -67,7 +83,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -114,6 +132,7 @@ val LocalServerMediaBridge = compositionLocalOf<ServerMediaBridge?> { null }
 
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
 private val AUDIO_EXTENSIONS = setOf("mp3", "wav", "ogg", "m4a", "aac", "opus", "flac")
+internal val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "webm", "mov", "mkv", "3gp")
 private val HTML_EXTENSIONS = setOf("html", "htm")
 
 internal fun isHtmlSnippetPreviewable(code: String): Boolean {
@@ -335,7 +354,6 @@ internal fun InlineHtmlPreviewWidget(
             .fillMaxWidth()
             .clip(cardShape)
             .background(colors.surface)
-            .border(0.75.dp, colors.hairline, cardShape)
             .testTag("inline_preview_widget"),
     ) {
         Row(
@@ -486,8 +504,7 @@ internal fun InlineSvgBlock(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(colors.surface)
-            .border(0.75.dp, colors.hairline, cardShape),
+            .background(colors.surface),
     ) {
         Row(
             modifier = Modifier
@@ -643,8 +660,7 @@ internal fun InlineMermaidBlock(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(colors.surface)
-            .border(0.75.dp, colors.hairline, cardShape),
+            .background(colors.surface),
     ) {
         Row(
             modifier = Modifier
@@ -762,6 +778,9 @@ internal fun ServerMediaFileCard(
         ext in AUDIO_EXTENSIONS -> {
             ServerAudioMediaView(filePath = filePath, modifier = modifier)
         }
+        ext in VIDEO_EXTENSIONS -> {
+            ServerVideoMediaView(filePath = filePath, modifier = modifier)
+        }
         else -> {
             ServerDownloadableFileCard(filePath = filePath, modifier = modifier)
         }
@@ -832,7 +851,6 @@ private fun ServerImageMediaView(
                     .fillMaxWidth()
                     .clip(cardShape)
                     .background(colors.surface)
-                    .border(0.75.dp, colors.hairline, cardShape)
                     .then(
                         if (onImageClick != null && dataUrl != null) {
                             Modifier.clickable {
@@ -863,8 +881,7 @@ private fun ServerImageMediaView(
                     .fillMaxWidth()
                     .height(160.dp)
                     .clip(cardShape)
-                    .background(colors.surface)
-                    .border(0.75.dp, colors.hairline, cardShape),
+                    .background(colors.surface),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
@@ -895,7 +912,6 @@ private fun ServerImageMediaView(
                     .defaultMinSize(minHeight = MintTouch.icon)
                     .clip(cardShape)
                     .background(colors.surface)
-                    .border(0.75.dp, colors.hairline, cardShape)
                     .clickable(enabled = bridge != null) {
                         MintHaptics.tap(view)
                         reloadTick++
@@ -967,7 +983,6 @@ private fun ServerAudioMediaView(
             .fillMaxWidth()
             .clip(cardShape)
             .background(colors.surface)
-            .border(0.75.dp, colors.hairline, cardShape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1065,6 +1080,556 @@ private fun ServerAudioMediaView(
     }
 }
 
+private data class VideoPreviewMetadata(
+    val poster: Bitmap?,
+    val durationMs: Long,
+    val aspectRatio: Float,
+)
+
+internal fun formatVideoDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return "0:00"
+    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+private fun extractVideoMetadata(file: File): VideoPreviewMetadata {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull() ?: 0L
+        val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toFloatOrNull() ?: 0f
+        val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toFloatOrNull() ?: 0f
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            ?.toIntOrNull() ?: 0
+        val (w, h) = if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
+        val aspect = if (w > 0f && h > 0f) (w / h).coerceIn(0.65f, 2.15f) else (16f / 9f)
+        val frame = runCatching {
+            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        }.getOrNull()
+        VideoPreviewMetadata(poster = frame, durationMs = durationMs, aspectRatio = aspect)
+    } catch (_: Throwable) {
+        VideoPreviewMetadata(poster = null, durationMs = 0L, aspectRatio = 16f / 9f)
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+@Composable
+private fun ServerVideoMediaView(
+    filePath: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val colors = Tinta.colors
+    val bridge = LocalServerMediaBridge.current
+    val fileName = filePath.substringAfterLast('/').substringAfterLast('\\').ifBlank { filePath }
+    var reloadTick by remember(filePath) { mutableIntStateOf(0) }
+    var localFile by remember(filePath) { mutableStateOf<File?>(null) }
+    var localMime by remember(filePath) { mutableStateOf("video/mp4") }
+    var metadata by remember(filePath) { mutableStateOf<VideoPreviewMetadata?>(null) }
+    var isLoading by remember(filePath) { mutableStateOf(bridge != null) }
+    var failed by remember(filePath) { mutableStateOf(false) }
+    var openFullscreen by remember(filePath) { mutableStateOf(false) }
+
+    LaunchedEffect(filePath, bridge, reloadTick) {
+        if (bridge == null) {
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        failed = false
+        val cachedTarget = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+            val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            File(dir, "${filePath.hashCode().toUInt()}_$safeName")
+        }
+        val resolvedFile = if (reloadTick == 0 && cachedTarget.isFile && cachedTarget.length() > 0L) {
+            cachedTarget
+        } else {
+            val fetched = bridge.fetchBytes(filePath, reloadTick > 0)
+            fetched.fold(
+                onSuccess = { (bytes, mime) ->
+                    if (mime.isNotBlank()) localMime = mime
+                    withContext(Dispatchers.IO) {
+                        cachedTarget.writeBytes(bytes)
+                        cachedTarget
+                    }
+                },
+                onFailure = { null },
+            )
+        }
+        if (resolvedFile != null && resolvedFile.isFile) {
+            val meta = withContext(Dispatchers.IO) { extractVideoMetadata(resolvedFile) }
+            localFile = resolvedFile
+            metadata = meta
+            isLoading = false
+        } else {
+            failed = true
+            isLoading = false
+        }
+    }
+
+    val cardShape = RoundedCornerShape(MintShapes.md)
+    when {
+        localFile != null -> {
+            val aspect = metadata?.aspectRatio ?: (16f / 9f)
+            val poster = metadata?.poster
+            val durationLabel = metadata?.durationMs?.takeIf { it > 0L }?.let(::formatVideoDuration)
+            val interaction = remember { MutableInteractionSource() }
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 160.dp, max = 380.dp)
+                    .aspectRatio(aspect)
+                    .tactilePress(interaction, 0.985f)
+                    .clip(cardShape)
+                    .background(Color(0xFF0A0B0E))
+                    .clickable(interactionSource = interaction, indication = null) {
+                        MintHaptics.tap(view)
+                        openFullscreen = true
+                    }
+                    .testTag("server_media_video"),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (poster != null) {
+                    Image(
+                        bitmap = poster.asImageBitmap(),
+                        contentDescription = fileName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.55f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.62f),
+                            ),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.media_play_video),
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = fileName,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (durationLabel != null) {
+                        Text(
+                            text = durationLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        isLoading -> {
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(cardShape)
+                    .background(colors.surface)
+                    .testTag("server_media_video_loading"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accent,
+                    )
+                    Text(
+                        text = fileName.ifBlank { stringResource(R.string.media_loading_video) },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        else -> {
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = MintTouch.icon)
+                    .clip(cardShape)
+                    .background(colors.surface)
+                    .clickable(enabled = bridge != null) {
+                        MintHaptics.tap(view)
+                        reloadTick++
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (failed) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = if (failed) {
+                        stringResource(R.string.media_tap_to_retry_file, fileName)
+                    } else {
+                        fileName
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    val activeFile = localFile
+    if (openFullscreen && activeFile != null) {
+        FullscreenVideoDialog(
+            videoFile = activeFile,
+            fileName = fileName,
+            mimeType = localMime,
+            aspectRatio = metadata?.aspectRatio ?: (16f / 9f),
+            initialDurationMs = metadata?.durationMs ?: 0L,
+            onDismiss = { openFullscreen = false },
+        )
+    }
+}
+
+@Composable
+private fun FullscreenVideoDialog(
+    videoFile: File,
+    fileName: String,
+    mimeType: String,
+    aspectRatio: Float,
+    initialDurationMs: Long,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val colors = Tinta.colors
+    var mediaPlayer by remember(videoFile) { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember(videoFile) { mutableStateOf(true) }
+    var isMuted by remember(videoFile) { mutableStateOf(false) }
+    var durationMs by remember(videoFile) { mutableIntStateOf(initialDurationMs.toInt().coerceAtLeast(0)) }
+    var positionMs by remember(videoFile) { mutableIntStateOf(0) }
+    var isScrubbing by remember(videoFile) { mutableStateOf(false) }
+    var showChrome by remember(videoFile) { mutableStateOf(true) }
+
+    DisposableEffect(videoFile) {
+        onDispose {
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+        }
+    }
+
+    LaunchedEffect(isPlaying, mediaPlayer, isScrubbing) {
+        while (isPlaying) {
+            val mp = mediaPlayer
+            if (mp != null && !isScrubbing) {
+                val dur = runCatching { mp.duration }.getOrDefault(0)
+                val pos = runCatching { mp.currentPosition }.getOrDefault(0)
+                if (dur > 0) durationMs = dur
+                if (pos >= 0) positionMs = pos
+            }
+            delay(150L)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    showChrome = !showChrome
+                }
+                .testTag("fullscreen_video_dialog"),
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            private var activeSurface: Surface? = null
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                val surface = Surface(st)
+                                activeSurface = surface
+                                runCatching {
+                                    val mp = MediaPlayer().apply {
+                                        setDataSource(videoFile.absolutePath)
+                                        setSurface(surface)
+                                        isLooping = false
+                                        setOnPreparedListener { ready ->
+                                            durationMs = ready.duration.coerceAtLeast(0)
+                                            val vol = if (isMuted) 0f else 1f
+                                            ready.setVolume(vol, vol)
+                                            ready.start()
+                                            isPlaying = true
+                                        }
+                                        setOnCompletionListener {
+                                            isPlaying = false
+                                            positionMs = durationMs
+                                            showChrome = true
+                                        }
+                                        prepareAsync()
+                                    }
+                                    mediaPlayer = mp
+                                }
+                            }
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                runCatching { mediaPlayer?.setSurface(null) }
+                                runCatching { mediaPlayer?.release() }
+                                mediaPlayer = null
+                                runCatching { activeSurface?.release() }
+                                activeSurface = null
+                                return true
+                            }
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .aspectRatio(aspectRatio),
+            )
+
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(200)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Top bar
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.72f),
+                                    1.0f to Color.Transparent,
+                                ),
+                            )
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        IconButton(onClick = {
+                            MintHaptics.tap(view)
+                            onDismiss()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.cd_close),
+                                tint = Color.White,
+                            )
+                        }
+                        Text(
+                            text = fileName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = {
+                            MintHaptics.tap(view)
+                            val nextMuted = !isMuted
+                            isMuted = nextMuted
+                            val vol = if (nextMuted) 0f else 1f
+                            runCatching { mediaPlayer?.setVolume(vol, vol) }
+                        }) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = stringResource(
+                                    if (isMuted) R.string.media_unmute else R.string.media_mute,
+                                ),
+                                tint = Color.White,
+                            )
+                        }
+                        IconButton(onClick = {
+                            MintHaptics.tap(view)
+                            runCatching {
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    videoFile,
+                                )
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = mimeType.ifBlank { "video/mp4" }
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, fileName))
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = stringResource(R.string.media_share_video),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
+                    // Center play/pause button
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(62.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .clickable {
+                                MintHaptics.tap(view)
+                                val mp = mediaPlayer ?: return@clickable
+                                if (isPlaying) {
+                                    runCatching { mp.pause() }
+                                    isPlaying = false
+                                } else {
+                                    if (durationMs > 0 && positionMs >= durationMs - 200) {
+                                        runCatching { mp.seekTo(0) }
+                                        positionMs = 0
+                                    }
+                                    runCatching { mp.start() }
+                                    isPlaying = true
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(if (isPlaying) R.string.media_pause else R.string.media_play),
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+
+                    // Bottom scrubber bar
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    1.0f to Color.Black.copy(alpha = 0.78f),
+                                ),
+                            )
+                            .navigationBarsPadding()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                    ) {
+                        val sliderFraction = if (durationMs > 0) {
+                            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        Slider(
+                            value = sliderFraction,
+                            onValueChange = { fraction ->
+                                isScrubbing = true
+                                if (durationMs > 0) {
+                                    positionMs = (fraction * durationMs).toInt()
+                                }
+                            },
+                            onValueChangeFinished = {
+                                runCatching { mediaPlayer?.seekTo(positionMs) }
+                                isScrubbing = false
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = formatVideoDuration(positionMs.toLong()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
+                            Text(
+                                text = formatVideoDuration(durationMs.toLong()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.7f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ServerDownloadableFileCard(
     filePath: String,
@@ -1090,7 +1655,6 @@ private fun ServerDownloadableFileCard(
             .defaultMinSize(minHeight = MintTouch.icon)
             .clip(cardShape)
             .background(colors.surface)
-            .border(0.75.dp, colors.hairline, cardShape)
             .clickable(enabled = !isDownloading && bridge != null) {
                 MintHaptics.tap(view)
                 scope.launch {

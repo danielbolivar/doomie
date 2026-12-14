@@ -310,6 +310,7 @@ data class GroupRoomEvent(
     val discussionEventId: String? = null,
     val activityStatus: String? = null,
     val reasonCode: String? = null,
+    val attachments: List<ChatAttachment> = emptyList(),
 )
 
 @Serializable

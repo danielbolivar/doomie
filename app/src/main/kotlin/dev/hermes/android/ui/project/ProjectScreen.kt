@@ -696,12 +696,6 @@ private fun ProjectChatsList(
             "project:${project.id}:${summary.id}" in pinnedKeys
         }
     }
-    val hasPinned = remember(sortedSessions, pinnedKeys, project.id) {
-        sortedSessions.any { "project:${project.id}:${it.id}" in pinnedKeys }
-    }
-    val firstUnpinnedIdx = remember(sortedSessions, pinnedKeys, project.id) {
-        sortedSessions.indexOfFirst { "project:${project.id}:${it.id}" !in pinnedKeys }
-    }
     val elasticState = rememberTintaElasticOverscrollState(
         allowTop = true,
         allowBottom = true,
@@ -744,33 +738,7 @@ private fun ProjectChatsList(
                 }
             }
 
-            if (hasPinned) {
-                item(key = "project_pinned_header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = null,
-                            tint = colors.inkMuted,
-                            modifier = Modifier
-                                .size(11.dp)
-                                .graphicsLayer { rotationZ = 42f },
-                        )
-                        Text(
-                            text = stringResource(R.string.home_pinned_section),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = colors.inkMuted,
-                        )
-                    }
-                }
-            }
-
-            itemsIndexed(sortedSessions, key = { _, s -> s.id }) { index, summary ->
+            itemsIndexed(sortedSessions, key = { _, s -> s.id }) { _, summary ->
                 val sessionPinKey = "project:${project.id}:${summary.id}"
                 val isPinned = sessionPinKey in pinnedKeys
                 val matchingAgent = agents.firstOrNull { it.id == summary.agentProfileId }
@@ -778,12 +746,10 @@ private fun ProjectChatsList(
                     ?: summary.agentProfileId.replaceFirstChar { it.uppercase() }
                 val agentAccent = Color(matchingAgent?.accentHex ?: project.accentHex)
                 val rowInteraction = remember { MutableInteractionSource() }
-                val topGap = if (hasPinned && index == firstUnpinnedIdx) 10.dp else 0.dp
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = topGap)
                         .animateItem(
                             placementSpec = spring(
                                 dampingRatio = 0.82f,
@@ -850,7 +816,7 @@ private fun ProjectChatsList(
                                         Icon(
                                             imageVector = Icons.Rounded.PushPin,
                                             contentDescription = stringResource(R.string.cd_pinned),
-                                            tint = colors.accent,
+                                            tint = colors.inkMuted,
                                             modifier = Modifier
                                                 .size(13.dp)
                                                 .graphicsLayer { rotationZ = 42f },

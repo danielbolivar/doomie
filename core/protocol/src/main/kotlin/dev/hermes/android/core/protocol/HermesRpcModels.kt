@@ -447,10 +447,21 @@ data class GroupContextParams(
 )
 
 @Serializable
+data class GroupAttachmentManifestDto(
+    @SerialName("attachment_id")
+    val attachmentId: String,
+    val kind: String,
+    val name: String,
+    val size: Long,
+    val mime: String,
+)
+
+@Serializable
 data class GroupMessagePayloadDto(
     val text: String,
     @SerialName("thread_id")
     val threadId: String,
+    val attachments: List<GroupAttachmentManifestDto>? = null,
 )
 
 @Serializable
@@ -696,6 +707,26 @@ data class GroupRoomEventDto(
         val discussionEventId = payload?.jsonString("discussion_event_id", "discussionEventId")
         val activityStatus = payload?.jsonString("status")
         val reasonCode = payload?.jsonString("reason_code", "reasonCode")
+        val resolvedAttachments = (payload?.get("attachments") as? JsonArray)
+            ?.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val attId = obj.jsonString("attachment_id", "attachmentId", "id")?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val attName = obj.jsonString("name")?.takeIf { it.isNotBlank() } ?: "attachment"
+                val attMime = obj.jsonString("mime", "mime_type", "mimeType")?.takeIf { it.isNotBlank() }
+                    ?: "application/octet-stream"
+                val attKind = obj.jsonString("kind")?.lowercase().orEmpty()
+                val attSize = (obj["size"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
+                ChatAttachment(
+                    id = attId,
+                    name = attName,
+                    mimeType = attMime,
+                    sizeBytes = attSize,
+                    isImage = attKind == "image" || attMime.startsWith("image/", ignoreCase = true),
+                    stagedServerPath = attId,
+                )
+            }
+            .orEmpty()
         return GroupRoomEvent(
             seq = seq,
             eventId = eventId.ifBlank { "ev-$seq" },
@@ -710,6 +741,7 @@ data class GroupRoomEventDto(
             discussionEventId = discussionEventId,
             activityStatus = activityStatus,
             reasonCode = reasonCode,
+            attachments = resolvedAttachments,
         )
     }
 }
