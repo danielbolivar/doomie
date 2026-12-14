@@ -637,22 +637,11 @@ fun SettingsConnectScreen(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Text(
-                                                    text = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME),
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = colors.ink,
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                    contentDescription = null,
-                                                    tint = colors.inkDim,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
+                                            Text(
+                                                text = stringResource(R.string.settings_version_format, BuildConfig.VERSION_NAME),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.ink,
+                                            )
                                             Text(
                                                 text = updateStatusMessage ?: if (availableUpdate != null) {
                                                     stringResource(R.string.settings_update_available, availableUpdate.versionTag)
