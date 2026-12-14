@@ -57,6 +57,7 @@ data class StoredSettings(
     val showRoutines: Boolean = true,
     val showAgentTechnicalTags: Boolean = false,
     val showUsageMetrics: Boolean = false,
+    val streamRepliesLive: Boolean = false,
     val globalBuddyVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
     val busySendBehavior: BusySendBehavior = BusySendBehavior.STEER,
     val universalSearchEnabled: Boolean = true,
@@ -113,6 +114,7 @@ class PreferencesStore(
         val SHOW_ROUTINES = booleanPreferencesKey("show_routines")
         val SHOW_AGENT_TECHNICAL_TAGS = booleanPreferencesKey("show_agent_technical_tags")
         val SHOW_USAGE_METRICS = booleanPreferencesKey("show_usage_metrics")
+        val STREAM_REPLIES_LIVE = booleanPreferencesKey("stream_replies_live")
         val GLOBAL_BUDDY_VISOR_HEX = longPreferencesKey("global_buddy_visor_hex")
         val BUSY_SEND_BEHAVIOR = stringPreferencesKey("busy_send_behavior")
         val UNIVERSAL_SEARCH_ENABLED = booleanPreferencesKey("universal_search_enabled")
@@ -228,6 +230,7 @@ class PreferencesStore(
             showRoutines = prefs[Keys.SHOW_ROUTINES] ?: true,
             showAgentTechnicalTags = prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] ?: false,
             showUsageMetrics = prefs[Keys.SHOW_USAGE_METRICS] ?: false,
+            streamRepliesLive = prefs[Keys.STREAM_REPLIES_LIVE] ?: false,
             globalBuddyVisorHex = prefs[Keys.GLOBAL_BUDDY_VISOR_HEX] ?: DEFAULT_BUDDY_VISOR_HEX,
             busySendBehavior = prefs[Keys.BUSY_SEND_BEHAVIOR]
                 ?.let { raw -> BusySendBehavior.entries.firstOrNull { it.name == raw } }
@@ -554,6 +557,13 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.SHOW_USAGE_METRICS] = enabled
+        }
+    }
+
+    suspend fun setStreamRepliesLive(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.STREAM_REPLIES_LIVE] = enabled
         }
     }
 

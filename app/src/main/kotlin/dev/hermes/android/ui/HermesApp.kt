@@ -1163,6 +1163,7 @@ fun HermesApp(
                                         repository.sendQueuedFollowUpNow(route.sessionKey, followUpId)
                                     },
                                     showUsageMetrics = state.settings.showUsageMetrics,
+                                    streamRepliesLive = state.settings.streamRepliesLive,
                                     initialFocusMessageId = route.focusMessageId,
                                     initialHighlightQuery = route.highlightQuery,
                                     voiceState = state.voiceState,
@@ -1243,6 +1244,7 @@ fun HermesApp(
                         onSetThemeModeWithOrigin = ::triggerThemeModeReveal,
                         onSetGlobalBuddyVisorHex = repository::setGlobalBuddyVisorHex,
                         onSetShowUsageMetrics = repository::setShowUsageMetrics,
+                        onSetStreamRepliesLive = repository::setStreamRepliesLive,
                         onSetBusySendBehavior = repository::setBusySendBehavior,
                         onSetShowGroups = repository::setShowGroups,
                         onSetShowProjects = repository::setShowProjects,

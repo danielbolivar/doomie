@@ -60,6 +60,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
@@ -218,6 +219,7 @@ fun SettingsConnectScreen(
     onSetThemeModeWithOrigin: ((ThemeMode, Offset) -> Unit)? = null,
     onSetGlobalBuddyVisorHex: (Long) -> Unit = {},
     onSetShowUsageMetrics: (Boolean) -> Unit = {},
+    onSetStreamRepliesLive: (Boolean) -> Unit = {},
     onSetBusySendBehavior: (BusySendBehavior) -> Unit = {},
     onSetShowGroups: (Boolean) -> Unit = {},
     onSetShowProjects: (Boolean) -> Unit = {},
@@ -740,6 +742,7 @@ fun SettingsConnectScreen(
                                 },
                                 onSelectGlobalVisor = onSetGlobalBuddyVisorHex,
                                 onSetShowUsageMetrics = onSetShowUsageMetrics,
+                                onSetStreamRepliesLive = onSetStreamRepliesLive,
                             )
                         }
 
@@ -1023,6 +1026,7 @@ private fun AppearanceSubpageContent(
     onSelectThemeMode: (ThemeMode, Offset) -> Unit,
     onSelectGlobalVisor: (Long) -> Unit,
     onSetShowUsageMetrics: (Boolean) -> Unit,
+    onSetStreamRepliesLive: (Boolean) -> Unit,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
@@ -1360,13 +1364,25 @@ private fun AppearanceSubpageContent(
         }
     }
 
-    // 4. Token & cost footer visibility toggle (off by default)
+    // 4. Chat reading preferences: Live streaming & token/cost footer (both off by default)
     TintaSettingsBlock {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
+            CapabilitySwitchRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = stringResource(R.string.settings_stream_replies_title),
+                subtitle = stringResource(R.string.settings_stream_replies_desc),
+                checked = settings.streamRepliesLive,
+                testTag = "settings_stream_replies_switch",
+                onCheckedChange = { enabled ->
+                    MintHaptics.toggle(view, enabled)
+                    onSetStreamRepliesLive(enabled)
+                },
+            )
+            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
             CapabilitySwitchRow(
                 icon = Icons.Rounded.Visibility,
                 title = stringResource(R.string.settings_usage_metrics_title),

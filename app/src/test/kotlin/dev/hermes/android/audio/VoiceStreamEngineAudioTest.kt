@@ -167,6 +167,58 @@ class VoiceStreamEngineAudioTest {
         assertEquals(AudioManager.MODE_NORMAL, audioManager.mode)
     }
 
+    @Test
+    fun `AndroidVoiceCaptureAudioRouter preserves call audio mode and skips exclusive focus during active VoIP call`() {
+        val context = RuntimeEnvironment.getApplication()
+        val audioManager = context.getSystemService(AudioManager::class.java)
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        val router = AndroidVoiceCaptureAudioRouter(context)
+
+        try {
+            val acquired = router.acquireCaptureFocusAndRouting {}
+            assertTrue(acquired)
+            assertEquals(AudioManager.MODE_IN_COMMUNICATION, audioManager.mode)
+            router.releaseCaptureFocusAndRouting()
+            // Never resets active VoIP call mode back to MODE_NORMAL
+            assertEquals(AudioManager.MODE_IN_COMMUNICATION, audioManager.mode)
+        } finally {
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    @Test
+    fun `isActiveCallMode distinguishes normal audio from VoIP and phone call modes`() {
+        org.junit.Assert.assertFalse(isActiveCallMode(AudioManager.MODE_NORMAL))
+        org.junit.Assert.assertFalse(isActiveCallMode(AudioManager.MODE_RINGTONE))
+        assertTrue(isActiveCallMode(AudioManager.MODE_IN_COMMUNICATION))
+        assertTrue(isActiveCallMode(AudioManager.MODE_IN_CALL))
+    }
+
+    @Test
+    fun `VoiceStreamEngine reports clear error when Android silences capture during an active call`() = runBlocking {
+        val silentFrames = List(16) { ByteArray(640) { 0 } }
+        val input = DrainingAudioInputSource(
+            liveFrames = silentFrames,
+            tailFramesAfterStop = emptyList(),
+            silencedBySystem = true,
+        )
+        val router = FakeCaptureAudioRouter(grantFocus = true)
+        val engine = VoiceStreamEngine(
+            audioInput = input,
+            audioOutput = NoOpAudioOutputSink(),
+            transport = NoOpVoiceTransport(),
+            captureAudioRouter = router,
+            tailFlushDelayMs = 0L,
+        )
+        try {
+            engine.startListening(baseUrl = "https://hermes.example:9120", forceBatchMode = true)
+            awaitCondition { engine.state.value.phase == VoicePhase.ERROR }
+            assertEquals("Microphone is in use by your active call", engine.state.value.errorMessage)
+        } finally {
+            engine.release()
+        }
+    }
+
     private suspend fun awaitCondition(
         timeoutMs: Long = 2_000L,
         predicate: () -> Boolean,
@@ -184,6 +236,7 @@ class VoiceStreamEngineAudioTest {
 private class DrainingAudioInputSource(
     private val liveFrames: List<ByteArray>,
     private val tailFramesAfterStop: List<ByteArray>,
+    private val silencedBySystem: Boolean = false,
 ) : AudioInputSource {
     private var liveIdx = 0
     private var tailIdx = 0
@@ -216,6 +269,8 @@ private class DrainingAudioInputSource(
             null
         }
     }
+
+    override fun isCaptureSilencedBySystem(): Boolean = silencedBySystem
 
     override fun stop() {
         active = false

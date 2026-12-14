@@ -75,7 +75,14 @@ interface AudioInputSource {
     fun readPcmFrame(): ByteArray?
     fun stop()
     fun release()
+    fun isCaptureSilencedBySystem(): Boolean = false
 }
+
+internal fun isActiveCallMode(audioMode: Int): Boolean =
+    audioMode == AudioManager.MODE_IN_COMMUNICATION ||
+        audioMode == AudioManager.MODE_IN_CALL ||
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            audioMode == AudioManager.MODE_CALL_SCREENING)
 
 /**
  * Injectable low-latency speaker playback seam (PCM s16le).
@@ -207,47 +214,90 @@ class AndroidAudioInputSource(
         ).coerceAtLeast(sampleRateHz / 5)
         frameSizeBytes = ((sampleRateHz * 2) / 25).coerceAtLeast(640) // ~40ms frame
 
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            sampleRateHz,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2,
-        )
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            record.release()
-            throw IllegalStateException("AudioRecord failed to initialize")
-        }
+        val audioManager = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val inActiveCall = audioManager != null && runCatching { isActiveCallMode(audioManager.mode) }.getOrDefault(false)
 
-        val ctx = appContext
-        if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching {
-                val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                val btInput = audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS)?.firstOrNull { device ->
-                    device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            device.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
-                }
-                if (btInput != null) {
-                    record.preferredDevice = btInput
+        val record = if (inActiveCall) {
+            // During an active VoIP/phone call, use VOICE_RECOGNITION (fallback MIC) instead of
+            // competing as a second VOICE_COMMUNICATION call stream.
+            createInitializedAudioRecord(
+                sources = intArrayOf(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
+                ),
+                sampleRateHz = sampleRateHz,
+                bufferSizeBytes = minBuf * 2,
+            )
+        } else {
+            createInitializedAudioRecord(
+                sources = intArrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION),
+                sampleRateHz = sampleRateHz,
+                bufferSizeBytes = minBuf * 2,
+            )
+        } ?: throw IllegalStateException("AudioRecord failed to initialize")
+
+        if (!inActiveCall) {
+            val ctx = appContext
+            if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching {
+                    val btInput = audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS)?.firstOrNull { device ->
+                        device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                device.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                    }
+                    if (btInput != null) {
+                        record.preferredDevice = btInput
+                    }
                 }
             }
-        }
 
-        val sessionId = record.audioSessionId
-        if (AcousticEchoCanceler.isAvailable()) {
-            aec = runCatching {
-                AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
-            }.getOrNull()
-        }
-        if (NoiseSuppressor.isAvailable()) {
-            noiseSuppressor = runCatching {
-                NoiseSuppressor.create(sessionId)?.apply { enabled = true }
-            }.getOrNull()
+            val sessionId = record.audioSessionId
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = runCatching {
+                    AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                }.getOrNull()
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = runCatching {
+                    NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                }.getOrNull()
+            }
         }
 
         record.startRecording()
         audioRecord = record
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createInitializedAudioRecord(
+        sources: IntArray,
+        sampleRateHz: Int,
+        bufferSizeBytes: Int,
+    ): AudioRecord? {
+        for (source in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    source,
+                    sampleRateHz,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSizeBytes,
+                )
+            }.getOrNull() ?: continue
+            if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                return candidate
+            }
+            runCatching { candidate.release() }
+        }
+        return null
+    }
+
+    override fun isCaptureSilencedBySystem(): Boolean {
+        val record = audioRecord ?: return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return runCatching {
+            record.activeRecordingConfiguration?.isClientSilenced == true
+        }.getOrDefault(false)
     }
 
     override fun readPcmFrame(): ByteArray? {
@@ -327,6 +377,14 @@ internal class AndroidVoiceCaptureAudioRouter(
         val manager = audioManager ?: return true
         synchronized(lock) {
             releaseLocked(manager)
+
+            // Call-aware mode: when a VoIP (Discord, WhatsApp, Meet) or phone call is already active,
+            // do NOT request exclusive AudioFocus or alter AudioManager.mode / BT routing so we never
+            // drop the call audio or fail with "Audio focus denied".
+            val currentMode = runCatching { manager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+            if (isActiveCallMode(currentMode)) {
+                return true
+            }
 
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -1207,9 +1265,18 @@ class VoiceStreamEngine(
             try {
                 // Start microphone capture immediately without waiting for network WS handshake
                 audioInput.start(sampleRateHz)
+                var consecutiveSystemSilencedFrames = 0
                 while (isActive) {
                     val frame = audioInput.readPcmFrame() ?: break
                     val instantRms = computePcm16Rms(frame)
+                    if (instantRms < 0.0001f && audioInput.isCaptureSilencedBySystem()) {
+                        consecutiveSystemSilencedFrames++
+                        if (consecutiveSystemSilencedFrames >= MAX_CONSECUTIVE_SILENCED_FRAMES) {
+                            throw IllegalStateException("Microphone is in use by your active call")
+                        }
+                    } else {
+                        consecutiveSystemSilencedFrames = 0
+                    }
                     smoothedRms = smoothRms(smoothedRms, instantRms)
                     val barsSnapshot = synchronized(bufferLock) {
                         if (recordedPcmBuffer.size() + frame.size <= MAX_BATCH_PCM_BYTES) {
@@ -1767,6 +1834,7 @@ class VoiceStreamEngine(
         const val WAV_HEADER_SIZE = 44
         const val MAX_BATCH_AUDIO_BYTES = 25 * 1024 * 1024 // 25 MiB
         const val MAX_BATCH_PCM_BYTES = MAX_BATCH_AUDIO_BYTES - WAV_HEADER_SIZE
+        private const val MAX_CONSECUTIVE_SILENCED_FRAMES = 12 // ~480ms confirmed OS-silenced capture
         const val RMS_SMOOTHING_ALPHA = 0.35f
         const val MAX_WAVEFORM_BARS = 56
         const val WAVEFORM_FRAMES_PER_BAR = 1

@@ -426,6 +426,9 @@ class HermesRepository(
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
     private val outboxFlushMutex = Mutex()
     private val chatScrollPositionsMap = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val pendingDraftWrites = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val draftPersistJobs = ConcurrentHashMap<String, Job>()
+    private val draftWriteGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastBackgroundServiceTarget = java.util.concurrent.atomic.AtomicReference<Pair<Boolean, String?>?>(null)
     private val pendingPushPairAfterUnifiedPush = AtomicBoolean(false)
     private val appInForeground = AtomicBoolean(false)
@@ -491,16 +494,30 @@ class HermesRepository(
                 stored.lastNotifiedSignatures.forEach { (k, v) ->
                     lastNotifiedSignatures.putIfAbsent(k, v)
                 }
+                val effectiveStored = if (pendingDraftWrites.isEmpty()) {
+                    stored
+                } else {
+                    val mergedDrafts = stored.sessionDrafts.toMutableMap()
+                    pendingDraftWrites.forEach { (key, entry) ->
+                        val pendingText = entry.second
+                        if (pendingText.isBlank()) {
+                            mergedDrafts.remove(key)
+                        } else {
+                            mergedDrafts[key] = pendingText
+                        }
+                    }
+                    stored.copy(sessionDrafts = mergedDrafts)
+                }
                 _state.update {
                     it.copy(
-                        settings = stored,
-                        savedServers = stored.savedServers,
+                        settings = effectiveStored,
+                        savedServers = effectiveStored.savedServers,
                     )
                 }
                 syncBackgroundServiceState()
-                if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(stored.pushRelayUrl)) {
+                if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(effectiveStored.pushRelayUrl)) {
                     if (pendingPushPairAfterUnifiedPush.compareAndSet(true, false)) {
-                        togglePrivateNotifications(enabled = true, relayUrl = stored.pushRelayUrl)
+                        togglePrivateNotifications(enabled = true, relayUrl = effectiveStored.pushRelayUrl)
                     }
                 }
             }
@@ -2292,9 +2309,7 @@ class HermesRepository(
             st.copy(settings = nextSettings, sessions = nextSessions)
         }
         draftToPersist?.let { draft ->
-            scope.launch(ioDispatcher) {
-                runCatching { prefs.saveSessionDraft(sessionKey, draft) }
-            }
+            persistSessionDraftSerialized(sessionKey, draft)
         }
     }
 
@@ -2332,7 +2347,6 @@ class HermesRepository(
             isStreaming = !isCurrentlyOffline,
             activeMood = if (isCurrentlyOffline) session.activeMood else BuddyMood.THINKING,
         )
-        val hadDraft = sessionKey in _state.value.settings.sessionDrafts
         chatScrollPositionsMap.remove(sessionKey)
         _state.update { st ->
             val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
@@ -2360,23 +2374,19 @@ class HermesRepository(
         )
 
         if (isCurrentlyOffline) {
+            persistSessionDraftSerialized(sessionKey, "")
             scope.launch(ioDispatcher) {
                 runCatching { localCache.saveSession(sessionKey, updated) }
                 runCatching { localCache.upsertOutbox(outboxEntry) }
-                if (hadDraft) {
-                    runCatching { prefs.saveSessionDraft(sessionKey, "") }
-                }
             }
             ensureBackgroundConnected()
             return
         }
 
+        persistSessionDraftSerialized(sessionKey, "")
         scope.launch(ioDispatcher) {
             runCatching { localCache.saveSession(sessionKey, updated) }
             runCatching { localCache.upsertOutbox(outboxEntry) }
-            if (hadDraft) {
-                runCatching { prefs.saveSessionDraft(sessionKey, "") }
-            }
             dispatchOutboxEntry(outboxEntry, isInitialOnlineSend = true)
         }
     }
@@ -2469,8 +2479,8 @@ class HermesRepository(
             }
             runCatching { localCache.deleteOutbox(messageId) }
             _state.value.sessions[sessionKey]?.let { runCatching { localCache.saveSession(sessionKey, it) } }
-            runCatching { prefs.saveSessionDraft(sessionKey, recoveredText) }
         }
+        persistSessionDraftSerialized(sessionKey, recoveredText)
         return recoveredText
     }
 
@@ -2994,7 +3004,7 @@ class HermesRepository(
             )
         }
         updatedSession?.let { persistSessionAsync(sessionKey, it) }
-        scope.launch(ioDispatcher) { runCatching { prefs.saveSessionDraft(sessionKey, "") } }
+        persistSessionDraftSerialized(sessionKey, "")
     }
 
     fun editQueuedFollowUp(sessionKey: String, followUpId: String): String {
@@ -5214,6 +5224,11 @@ class HermesRepository(
         scope.launch(ioDispatcher) { prefs.setShowUsageMetrics(enabled) }
     }
 
+    fun setStreamRepliesLive(enabled: Boolean) {
+        _state.update { st -> st.copy(settings = st.settings.copy(streamRepliesLive = enabled)) }
+        scope.launch(ioDispatcher) { prefs.setStreamRepliesLive(enabled) }
+    }
+
     fun setGlobalBuddyVisorHex(visorHex: Long) {
         _state.update { st ->
             val nextAgents = st.agents.map { it.copy(visorHex = visorHex) }
@@ -5277,10 +5292,30 @@ class HermesRepository(
         }
     }
 
+    private fun persistSessionDraftSerialized(sessionKey: String, text: String) {
+        val cleanKey = sessionKey.trim()
+        if (cleanKey.isBlank()) return
+        val clean = text.take(4000)
+        val gen = draftWriteGeneration.incrementAndGet()
+        pendingDraftWrites[cleanKey] = gen to clean
+        draftPersistJobs.remove(cleanKey)?.cancel()
+        val job = scope.launch(ioDispatcher) {
+            try {
+                runCatching { prefs.saveSessionDraft(cleanKey, clean) }
+            } finally {
+                pendingDraftWrites.compute(cleanKey) { _, existing ->
+                    if (existing?.first == gen) null else existing
+                }
+            }
+        }
+        draftPersistJobs[cleanKey] = job
+    }
+
     fun saveDraft(sessionKey: String, text: String) {
         val clean = text.take(4000)
         val currentDraft = _state.value.settings.sessionDrafts[sessionKey].orEmpty()
-        if (currentDraft == clean) return
+        val pendingDraft = pendingDraftWrites[sessionKey.trim()]?.second
+        if (currentDraft == clean && (pendingDraft == null || pendingDraft == clean)) return
         _state.update { st ->
             val nextDrafts = if (clean.isBlank()) {
                 st.settings.sessionDrafts - sessionKey
@@ -5289,9 +5324,7 @@ class HermesRepository(
             }
             st.copy(settings = st.settings.copy(sessionDrafts = nextDrafts))
         }
-        scope.launch(ioDispatcher) {
-            runCatching { prefs.saveSessionDraft(sessionKey, clean) }
-        }
+        persistSessionDraftSerialized(sessionKey, clean)
     }
 
     fun getChatScrollPosition(sessionKey: String): Pair<Int, Int>? =

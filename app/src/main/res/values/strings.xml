@@ -897,4 +897,26 @@
     <string name="app_icon_mint">Mint</string>
     <string name="app_icon_amber">Amber</string>
     <string name="app_icon_violet">Violet</string>
+
+    <!-- v0.6.7: Normal Chat Reply Mode & 5 Flat Tinta Home Screen Widgets -->
+    <string name="settings_stream_replies_title">Stream replies live</string>
+    <string name="settings_stream_replies_desc">Show words as they arrive instead of waiting for the complete reply</string>
+    <string name="widget_spotlight_label">Doomie Spotlight</string>
+    <string name="widget_needs_ok">Needs OK</string>
+    <string name="widget_open_chat_button">Open chat</string>
+    <string name="widget_voice_button">Voice</string>
+    <string name="widget_quick_talk_label">Doomie Quick Talk</string>
+    <string name="widget_quick_talk_desc">One-tap prompt and voice pill for your default agent</string>
+    <string name="widget_quick_talk_prompt">Ask %1$s…</string>
+    <string name="widget_agent_dock_label">Doomie Agent Dock</string>
+    <string name="widget_agent_dock_desc">Quick 1-tap access to your top 4 agents and groups</string>
+    <string name="widget_connect_to_see_agents">Connect to see your agents</string>
+    <string name="widget_inbox_label">Doomie Inbox &amp; Approvals</string>
+    <string name="widget_inbox_desc">Latest conversations and pending approvals at a glance</string>
+    <string name="widget_routines_label">Doomie Routines</string>
+    <string name="widget_routines_desc">Upcoming scheduled routines and live run status</string>
+    <string name="widget_no_routines">No routines yet</string>
+    <string name="widget_routine_running">Running</string>
+    <string name="widget_routine_paused">Paused</string>
+    <string name="widget_routine_error">Error</string>
 </resources>

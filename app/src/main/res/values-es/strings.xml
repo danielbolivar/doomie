@@ -897,4 +897,26 @@
     <string name="app_icon_mint">Menta</string>
     <string name="app_icon_amber">Ámbar</string>
     <string name="app_icon_violet">Violeta</string>
+
+    <!-- v0.6.7: Modo Chat Normal y 5 Widgets Planos Tinta -->
+    <string name="settings_stream_replies_title">Respuestas en tiempo real</string>
+    <string name="settings_stream_replies_desc">Muestra el texto palabra por palabra en lugar de esperar la respuesta completa</string>
+    <string name="widget_spotlight_label">Doomie Destacado</string>
+    <string name="widget_needs_ok">Requiere OK</string>
+    <string name="widget_open_chat_button">Abrir chat</string>
+    <string name="widget_voice_button">Voz</string>
+    <string name="widget_quick_talk_label">Doomie Voz Rápida</string>
+    <string name="widget_quick_talk_desc">Barra minimalista para escribir o dictar en un toque</string>
+    <string name="widget_quick_talk_prompt">Pregunta a %1$s…</string>
+    <string name="widget_agent_dock_label">Doomie Dock de Agentes</string>
+    <string name="widget_agent_dock_desc">Acceso en un toque a tus 4 agentes y grupos favoritos</string>
+    <string name="widget_connect_to_see_agents">Conecta para ver tus agentes</string>
+    <string name="widget_inbox_label">Doomie Bandeja y Aprobaciones</string>
+    <string name="widget_inbox_desc">Últimas conversaciones y aprobaciones pendientes de un vistazo</string>
+    <string name="widget_routines_label">Doomie Rutinas</string>
+    <string name="widget_routines_desc">Próximas rutinas programadas y estado en vivo</string>
+    <string name="widget_no_routines">Sin rutinas todavía</string>
+    <string name="widget_routine_running">Activa</string>
+    <string name="widget_routine_paused">Pausada</string>
+    <string name="widget_routine_error">Error</string>
 </resources>

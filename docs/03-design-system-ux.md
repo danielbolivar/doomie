@@ -202,6 +202,10 @@ flowchart TD
   - Copying displays a brief floating **`Copied`** confirmation pill at top-center.
 - **Composer & Voice:**
   - Single unified pill: `+` opens a snug `Popup` `8 dp` above `+` (`Camera · Photos · Files`); mic supports tap-to-dictate **and** hold-to-record (slide left to cancel clipped cleanly away from timer, slide up to lock). Voice notes remain playable inline with italic unclipped transcripts (`"Transcribing…"` → italic transcript).
+  - **Call-Aware voice capture:** When an active VoIP/phone call is in progress (`MODE_IN_COMMUNICATION`, `MODE_IN_CALL`, or `MODE_CALL_SCREENING`), Doomie never requests exclusive audio focus or mutates call routing/Bluetooth SCO, falling back to passive `VOICE_RECOGNITION` capture and aborting cleanly if Android silences the microphone for the call.
+- **Reply delivery mode (`Complete Reply` default vs `Stream replies live`):**
+  - By default (`streamRepliesLive = false`), Doomie behaves like a calm normal chat app: while the agent is working (`isStreaming = true`), partial streaming prose stays hidden behind the inline `Thinking…` wave shimmer and tool activity lines, then reveals the finished reply cleanly once complete.
+  - Users who prefer live token-by-token streaming can opt in via **Settings → Appearance → Stream replies live**.
 
 ### 5.4. Routines (`Dock 5 + R1`)
 - **List (5th tab in Home Dock):** Edge-to-edge flat rows with `0.75 dp` hairlines, zero card borders, zero colourful badges/caps. Left edge carries a **`7 dp` matte status dot** (mint = active, blue = running, amber = warning, danger = error, dim = paused), title + schedule/summary line + next/last run timestamp (`tnum`).
@@ -220,6 +224,14 @@ flowchart TD
 - **Settings (`SettingsConnectScreen`):** Grouped flat `surface` blocks (zero borders, `0.75 dp` inner hairlines), full-row switch taps, `>=44 dp` touch targets, `Manage` server link (no redundant bottom Disconnect), notification scope (`All · Default · Custom`), speech-to-text (`Server · Phone` + Parakeet v3 with confirmation before removal), and version check.
 - **QR Scanner (`QrScannerScreen`):** Full-bleed camera with `dp`-scaled viewfinder, `ALSO_INVERTED` dark-QR decoding, tap-to-focus metering + visual ring, debounced auto-resetting warnings, torch cleanup on dispose, and `"Open Settings"` recovery on permanent permission denial.
 - **Updater (`UpdateSheet`):** Dynamic buddy mood synced to download/verify/error state, tonal progress track (`surfaceElevated`) + smooth Electric Sky Blue fill + `RollingCounterText` (crisp in both Dark & Light), mono SHA-256 display, and `"Download again"` fallback.
+
+### 5.7. Home Screen Widgets (`Glance · Flat Tinta`)
+All five Android home screen widgets share a single flat `SurfaceCard` (`#141416` dark / `#FFFFFF` light, `24 dp` rounded corners or full capsule for Quick Talk, zero borders, zero nested cards) and render authentic plush `MidnightMintBuddy` bitmaps respecting the user's global visor colour (default Cream `#F4EFE6`):
+1. **Doomie Spotlight (`4×2`, `DoomieTalkWidget`):** Plush Buddy + default agent name, smart timestamp, amber `Needs OK` or Electric Sky Blue unread badge, clean 2-line preview (stripping synthetic callbacks), and `New chat` + `Open chat` pills.
+2. **Doomie Quick Talk (`4×1`, `DoomieQuickTalkWidget`):** Minimalist full-pill bar with plush Buddy, `Ask <Agent>…` prompt tap target, and one-tap primary mic circle for instant dictation.
+3. **Doomie Agent Dock (`4×1`, `DoomieAgentDockWidget`):** Horizontal 1-tap dock of up to 4 pinned/active agents & groups with plush Buddies and corner unread/approval status dots.
+4. **Doomie Inbox & Approvals (`4×2`, `DoomieInboxWidget`):** Quiet command center listing up to 3 priority threads (pending approvals first, then unread, then most recent) separated by `0.75 dp` hairlines.
+5. **Doomie Routines (`4×2`, `DoomieRoutinesWidget`):** Flat `R1` editorial list of up to 3 scheduled routines with `7 dp` matte status dots (`Running`, `Error`, `Active`, `Paused`) and next-run/live labels.
 
 ---
 

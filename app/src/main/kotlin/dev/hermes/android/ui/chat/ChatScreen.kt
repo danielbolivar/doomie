@@ -362,6 +362,7 @@ fun ChatScreen(
     onRemoveQueuedFollowUp: (followUpId: String) -> Unit = {},
     onSendQueuedFollowUpNow: (followUpId: String) -> Unit = {},
     showUsageMetrics: Boolean = false,
+    streamRepliesLive: Boolean = true,
     initialFocusMessageId: String? = null,
     initialHighlightQuery: String = "",
     voiceState: VoiceEngineState = VoiceEngineState(),
@@ -396,9 +397,18 @@ fun ChatScreen(
     var draftField by remember(session.id) {
         mutableStateOf(TextFieldValue(initialDraft, TextRange(initialDraft.length)))
     }
+    var lastSubmittedDraft by remember(session.id) { mutableStateOf<String?>(null) }
+    var lastReportedDraft by remember(session.id) { mutableStateOf(initialDraft) }
     LaunchedEffect(session.id, initialDraft) {
-        if (initialDraft.isNotBlank() && initialDraft != draftField.text) {
+        if (
+            initialDraft.isNotBlank() &&
+            initialDraft != draftField.text &&
+            initialDraft != lastSubmittedDraft &&
+            initialDraft != lastReportedDraft
+        ) {
             draftField = TextFieldValue(initialDraft, TextRange(initialDraft.length))
+            lastReportedDraft = initialDraft
+            lastSubmittedDraft = null
         }
     }
     val draft = draftField.text
@@ -413,6 +423,7 @@ fun ChatScreen(
     // Debounced draft persistence so typing never triggers full AppUiState recomposition per keystroke
     LaunchedEffect(session.id, draft) {
         delay(320L)
+        lastReportedDraft = draft
         onDraftChanged(draft)
     }
 
@@ -1168,6 +1179,8 @@ fun ChatScreen(
         } else {
             onSteer(currentDraft)
         }
+        lastSubmittedDraft = currentDraft
+        lastReportedDraft = ""
         draftField = TextFieldValue("")
         onDraftChanged("")
         trackedMentions.clear()
@@ -1180,6 +1193,8 @@ fun ChatScreen(
         MintHaptics.tap(view)
         val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
         onQueueFollowUp(currentDraft, resolvedMentions)
+        lastSubmittedDraft = currentDraft
+        lastReportedDraft = ""
         draftField = TextFieldValue("")
         onDraftChanged("")
         trackedMentions.clear()
@@ -1224,6 +1239,8 @@ fun ChatScreen(
             } else {
                 currentDraft
             }
+            lastSubmittedDraft = currentDraft
+            lastReportedDraft = ""
             draftField = TextFieldValue("")
             onDraftChanged("")
             quotedMessage = null
@@ -2299,7 +2316,12 @@ fun ChatScreen(
                                 }
                                 BasicTextField(
                                     value = draftField,
-                                    onValueChange = { draftField = it },
+                                    onValueChange = {
+                                        draftField = it
+                                        if (it.text.isNotBlank()) {
+                                            lastSubmittedDraft = null
+                                        }
+                                    },
                                     maxLines = 4,
                                     keyboardOptions = KeyboardOptions(
                                         capitalization = KeyboardCapitalization.Sentences,
@@ -2935,6 +2957,7 @@ fun ChatScreen(
                                         onCancelOutbox(msg.id)
                                     },
                                     showUsageMetrics = showUsageMetrics,
+                                    streamRepliesLive = streamRepliesLive,
                                     onJumpToQuotedText = { quotedSnippet ->
                                         val normQuote = normalizeForQuoteMatch(quotedSnippet)
                                         val normReply = normalizeForQuoteMatch(
@@ -4598,6 +4621,7 @@ private fun ChatMessageRow(
     onShareMessage: () -> Unit = {},
     onImageClick: (String) -> Unit = {},
     showUsageMetrics: Boolean = false,
+    streamRepliesLive: Boolean = true,
 ) {
     val colors = Tinta.colors
     val context = LocalContext.current
@@ -5227,9 +5251,10 @@ private fun ChatMessageRow(
                 val hasThinking = !message.thinkingText.isNullOrBlank()
                 val hasTools = message.toolSteps.isNotEmpty()
                 val isActivelyWorking = message.isStreaming || message.toolSteps.any { it.isRunning }
+                val hideStreamingDraft = !streamRepliesLive && message.isStreaming
 
-                if (message.isStreaming && message.text.isBlank() && !hasTools && !hasThinking) {
-                    // C1 Before first token: clean inline dots + shimmering text directly on canvas
+                if (message.isStreaming && (message.text.isBlank() || hideStreamingDraft) && !hasTools && !hasThinking) {
+                    // C1 Before first token (or while waiting for complete reply in non-streaming mode)
                     val liveLabel = activeToolLabel?.let { stringResource(R.string.chat_status_using_tool, it) }
                         ?: stringResource(R.string.chat_status_thinking)
                     C1ThinkingInline(label = liveLabel)
@@ -5252,7 +5277,7 @@ private fun ChatMessageRow(
                     )
                 }
 
-                if (message.text.isNotBlank()) {
+                if (message.text.isNotBlank() && !hideStreamingDraft) {
                     RichMarkdown(
                         markdown = message.text,
                         modifier = Modifier.fillMaxWidth(),
