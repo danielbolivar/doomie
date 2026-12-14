@@ -855,4 +855,31 @@
     <string name="agent_picker_choose_agent">Choose agent</string>
     <string name="agent_picker_choose_agents">Choose agents</string>
     <string name="agent_picker_runner_agent">Agent</string>
+
+    <!-- v0.6.3 Polish: Steer vs Queue, Share UX & App Icon Switcher -->
+    <string name="chat_queue_button">Queue</string>
+    <string name="chat_queue_one">1 queued</string>
+    <string name="chat_queue_many">%1$d queued</string>
+    <string name="chat_queue_title">Queued messages</string>
+    <string name="chat_queue_hint">Tap a message to edit it in the composer, or send it immediately.</string>
+    <string name="chat_send_option_steer_desc">Guide the current turn</string>
+    <string name="chat_send_option_queue_desc">Send once this turn finishes</string>
+    <string name="chat_send_option_default">Default</string>
+    <string name="settings_busy_send_title">When sending while busy</string>
+    <string name="settings_busy_send_steer_desc">Steers the active turn mid-flight (hold Send to Queue)</string>
+    <string name="settings_busy_send_queue_desc">Queues follow-ups until the turn ends (hold Send to Steer)</string>
+    <string name="share_composer_hint">Opens in the composer so you can add a note before sending</string>
+    <string name="share_attachment_photo_one">1 photo</string>
+    <string name="share_attachment_photo_many">%1$d photos</string>
+    <string name="share_attachment_file_one">1 file</string>
+    <string name="share_attachment_file_many">%1$d files</string>
+    <string name="settings_app_icon_title">App icon</string>
+    <string name="settings_app_icon_desc">Choose how Doomie looks on your home screen</string>
+    <string name="settings_app_icon_updated">App icon set to %1$s</string>
+    <string name="app_icon_paper">Paper</string>
+    <string name="app_icon_obsidian">Obsidian</string>
+    <string name="app_icon_cobalt">Cobalt</string>
+    <string name="app_icon_mint">Mint</string>
+    <string name="app_icon_amber">Amber</string>
+    <string name="app_icon_violet">Violet</string>
 </resources>

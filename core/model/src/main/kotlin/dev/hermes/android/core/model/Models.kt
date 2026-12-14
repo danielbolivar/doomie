@@ -87,6 +87,20 @@ enum class ThemeMode {
 }
 
 @Serializable
+enum class BusySendBehavior {
+    STEER,
+    QUEUE,
+}
+
+@Serializable
+data class QueuedFollowUp(
+    val id: String,
+    val text: String,
+    val mentions: List<String> = emptyList(),
+    val timestampLabel: String = "",
+)
+
+@Serializable
 enum class NotificationScope {
     ALL,
     DEFAULT_ONLY,
@@ -277,6 +291,7 @@ data class GroupRoom(
     val pausedDiscussionEventId: String? = null,
     val pendingGroupRetries: List<GroupPendingRetryAction> = emptyList(),
     val groupLastError: String? = null,
+    val queuedMessages: List<QueuedFollowUp> = emptyList(),
 )
 
 @Serializable
@@ -523,6 +538,7 @@ data class ChatSession(
     val pausedDiscussionEventId: String? = null,
     val pendingGroupRetries: List<GroupPendingRetryAction> = emptyList(),
     val groupLastError: String? = null,
+    val queuedMessages: List<QueuedFollowUp> = emptyList(),
 )
 
 @Serializable

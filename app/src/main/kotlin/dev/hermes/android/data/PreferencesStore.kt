@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.hermes.android.core.model.AuthMode
 import dev.hermes.android.core.model.BackgroundSyncMode
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.BusySendBehavior
 import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
@@ -57,6 +58,7 @@ data class StoredSettings(
     val showAgentTechnicalTags: Boolean = false,
     val showUsageMetrics: Boolean = false,
     val globalBuddyVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
+    val busySendBehavior: BusySendBehavior = BusySendBehavior.STEER,
     val universalSearchEnabled: Boolean = true,
     val savedServers: List<SavedServerEntry> = emptyList(),
     val pushEnabled: Boolean = false,
@@ -112,6 +114,7 @@ class PreferencesStore(
         val SHOW_AGENT_TECHNICAL_TAGS = booleanPreferencesKey("show_agent_technical_tags")
         val SHOW_USAGE_METRICS = booleanPreferencesKey("show_usage_metrics")
         val GLOBAL_BUDDY_VISOR_HEX = longPreferencesKey("global_buddy_visor_hex")
+        val BUSY_SEND_BEHAVIOR = stringPreferencesKey("busy_send_behavior")
         val UNIVERSAL_SEARCH_ENABLED = booleanPreferencesKey("universal_search_enabled")
         val SAVED_SERVERS = stringPreferencesKey("saved_servers")
         val PUSH_ENABLED = booleanPreferencesKey("push_enabled")
@@ -226,6 +229,9 @@ class PreferencesStore(
             showAgentTechnicalTags = prefs[Keys.SHOW_AGENT_TECHNICAL_TAGS] ?: false,
             showUsageMetrics = prefs[Keys.SHOW_USAGE_METRICS] ?: false,
             globalBuddyVisorHex = prefs[Keys.GLOBAL_BUDDY_VISOR_HEX] ?: DEFAULT_BUDDY_VISOR_HEX,
+            busySendBehavior = prefs[Keys.BUSY_SEND_BEHAVIOR]
+                ?.let { raw -> BusySendBehavior.entries.firstOrNull { it.name == raw } }
+                ?: BusySendBehavior.STEER,
             universalSearchEnabled = prefs[Keys.UNIVERSAL_SEARCH_ENABLED] ?: true,
             savedServers = parsedSavedServers,
             pushEnabled = prefs[Keys.PUSH_ENABLED] ?: false,
@@ -555,6 +561,13 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.GLOBAL_BUDDY_VISOR_HEX] = visorHex
+        }
+    }
+
+    suspend fun setBusySendBehavior(behavior: BusySendBehavior) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.BUSY_SEND_BEHAVIOR] = behavior.name
         }
     }
 

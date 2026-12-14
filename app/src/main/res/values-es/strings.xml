@@ -855,4 +855,31 @@
     <string name="agent_picker_choose_agent">Elegir agente</string>
     <string name="agent_picker_choose_agents">Elegir agentes</string>
     <string name="agent_picker_runner_agent">Agente</string>
+
+    <!-- Pulido v0.6.3: Steer vs Queue, Compartir y Selector de Ícono -->
+    <string name="chat_queue_button">Encolar</string>
+    <string name="chat_queue_one">1 en cola</string>
+    <string name="chat_queue_many">%1$d en cola</string>
+    <string name="chat_queue_title">Mensajes en cola</string>
+    <string name="chat_queue_hint">Toca un mensaje para editarlo en el compositor o envíalo de inmediato.</string>
+    <string name="chat_send_option_steer_desc">Guiar el turno actual</string>
+    <string name="chat_send_option_queue_desc">Enviar cuando termine este turno</string>
+    <string name="chat_send_option_default">Por defecto</string>
+    <string name="settings_busy_send_title">Al enviar mientras trabaja</string>
+    <string name="settings_busy_send_steer_desc">Envía como Steer en medio del turno (mantén Enviar para Encolar)</string>
+    <string name="settings_busy_send_queue_desc">Encola el mensaje hasta que termine (mantén Enviar para Steer)</string>
+    <string name="share_composer_hint">Se abre en el compositor para que puedas escribir antes de enviar</string>
+    <string name="share_attachment_photo_one">1 foto</string>
+    <string name="share_attachment_photo_many">%1$d fotos</string>
+    <string name="share_attachment_file_one">1 archivo</string>
+    <string name="share_attachment_file_many">%1$d archivos</string>
+    <string name="settings_app_icon_title">Ícono de la app</string>
+    <string name="settings_app_icon_desc">Elige cómo se ve Doomie en tu pantalla de inicio</string>
+    <string name="settings_app_icon_updated">Ícono cambiado a %1$s</string>
+    <string name="app_icon_paper">Papel</string>
+    <string name="app_icon_obsidian">Obsidiana</string>
+    <string name="app_icon_cobalt">Cobalto</string>
+    <string name="app_icon_mint">Menta</string>
+    <string name="app_icon_amber">Ámbar</string>
+    <string name="app_icon_violet">Violeta</string>
 </resources>

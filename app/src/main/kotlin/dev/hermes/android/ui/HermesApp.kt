@@ -56,6 +56,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1109,6 +1111,19 @@ fun HermesApp(
                                     onSendQueuedSteerNow = { messageId ->
                                         repository.sendQueuedSteerNow(route.sessionKey, messageId)
                                     },
+                                    busySendBehavior = state.settings.busySendBehavior,
+                                    onQueueFollowUp = { text, mentions ->
+                                        repository.enqueueFollowUp(route.sessionKey, text, mentions)
+                                    },
+                                    onEditQueuedFollowUp = { followUpId ->
+                                        repository.editQueuedFollowUp(route.sessionKey, followUpId)
+                                    },
+                                    onRemoveQueuedFollowUp = { followUpId ->
+                                        repository.removeQueuedFollowUp(route.sessionKey, followUpId)
+                                    },
+                                    onSendQueuedFollowUpNow = { followUpId ->
+                                        repository.sendQueuedFollowUpNow(route.sessionKey, followUpId)
+                                    },
                                     showUsageMetrics = state.settings.showUsageMetrics,
                                     voiceState = state.voiceState,
                                     onStartDictation = {
@@ -1188,6 +1203,7 @@ fun HermesApp(
                         onSetThemeModeWithOrigin = ::triggerThemeModeReveal,
                         onSetGlobalBuddyVisorHex = repository::setGlobalBuddyVisorHex,
                         onSetShowUsageMetrics = repository::setShowUsageMetrics,
+                        onSetBusySendBehavior = repository::setBusySendBehavior,
                         onSetShowGroups = repository::setShowGroups,
                         onSetShowProjects = repository::setShowProjects,
                         onSetShowKanban = repository::setShowKanban,
@@ -1547,6 +1563,17 @@ private fun ShareRecipientPickerSheet(
 ) {
     val colors = Tinta.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredRecipients = remember(recipients, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            recipients
+        } else {
+            recipients.filter { r ->
+                r.title.lowercase().contains(q) || r.subtitle.lowercase().contains(q)
+            }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1575,15 +1602,23 @@ private fun ShareRecipientPickerSheet(
                     color = colors.ink,
                 )
                 Text(
-                    text = stringResource(R.string.select_recipient),
+                    text = stringResource(R.string.share_composer_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkMuted,
                 )
+                val isImageShare = payload.mimeType?.startsWith("image/", ignoreCase = true) == true
+                val attachmentSummary = when {
+                    payload.uris.isEmpty() -> ""
+                    isImageShare && payload.uris.size == 1 -> stringResource(R.string.share_attachment_photo_one)
+                    isImageShare -> stringResource(R.string.share_attachment_photo_many, payload.uris.size)
+                    payload.uris.size == 1 -> stringResource(R.string.share_attachment_file_one)
+                    else -> stringResource(R.string.share_attachment_file_many, payload.uris.size)
+                }
                 val preview = buildString {
                     payload.text?.trim()?.takeIf { it.isNotEmpty() }?.let { append(it) }
-                    if (payload.uris.isNotEmpty()) {
+                    if (attachmentSummary.isNotEmpty()) {
                         if (isNotEmpty()) append(" · ")
-                        append("${payload.uris.size}")
+                        append(attachmentSummary)
                     }
                 }
                 if (preview.isNotEmpty()) {
@@ -1601,11 +1636,40 @@ private fun ShareRecipientPickerSheet(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
+                if (recipients.size > 4) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.agent_picker_search_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .testTag("share_recipient_search"),
+                        shape = CircleShape,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surfaceElevated,
+                            unfocusedContainerColor = colors.surfaceElevated,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedTextColor = colors.ink,
+                            unfocusedTextColor = colors.ink,
+                            cursorColor = colors.ink,
+                        ),
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            if (recipients.isEmpty()) {
+            if (filteredRecipients.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1614,12 +1678,14 @@ private fun ShareRecipientPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.share_no_agents_available),
+                        text = stringResource(
+                            if (recipients.isEmpty()) R.string.share_no_agents_available else R.string.agent_picker_empty,
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkMuted,
                         textAlign = TextAlign.Center,
                     )
-                    if (!isServerConfigured) {
+                    if (recipients.isEmpty() && !isServerConfigured) {
                         TextButton(onClick = onOpenConnect) {
                             Text(
                                 text = stringResource(R.string.home_empty_cta_connect),
@@ -1636,7 +1702,7 @@ private fun ShareRecipientPickerSheet(
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
                     itemsIndexed(
-                        items = recipients,
+                        items = filteredRecipients,
                         key = { _, item -> item.sessionKey },
                     ) { index, recipient ->
                         if (index > 0) {
@@ -1662,7 +1728,6 @@ private fun ShareRecipientPickerSheet(
                                         mood = BuddyMood.IDLE,
                                         size = 40.dp,
                                         accentColor = Color(recipient.accentHex),
-                                        visorColor = Color(recipient.visorHex),
                                         avatarDataUrl = recipient.avatarDataUrl,
                                         buddyShape = recipient.buddyShape,
                                         animationSeed = recipient.sessionKey,
@@ -1673,8 +1738,6 @@ private fun ShareRecipientPickerSheet(
                                     GroupDuoBuddy(
                                         primaryAccent = Color(recipient.accentHex),
                                         secondaryAccent = Color(recipient.secondaryAccentHex),
-                                        primaryVisorColor = Color(recipient.visorHex),
-                                        secondaryVisorColor = Color(recipient.secondaryVisorHex),
                                         size = 40.dp,
                                         primaryShape = recipient.buddyShape,
                                         secondaryShape = recipient.secondaryBuddyShape,

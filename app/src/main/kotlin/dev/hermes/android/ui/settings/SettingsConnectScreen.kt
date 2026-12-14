@@ -140,6 +140,8 @@ import dev.hermes.android.audio.ParakeetOnDeviceStt
 import dev.hermes.android.core.model.AgentProfile
 import dev.hermes.android.core.model.BackgroundSyncMode
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.BusySendBehavior
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.NotificationScope
 import dev.hermes.android.core.model.PhoneCapabilityKind
@@ -148,6 +150,8 @@ import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.notifications.NotificationChannels
+import dev.hermes.android.shortcuts.DoomieAppIcon
+import dev.hermes.android.shortcuts.DoomieAppIconManager
 import dev.hermes.android.ui.chat.BuddyVisorSwatchesRow
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AgentPickerFieldRow
@@ -214,6 +218,7 @@ fun SettingsConnectScreen(
     onSetThemeModeWithOrigin: ((ThemeMode, Offset) -> Unit)? = null,
     onSetGlobalBuddyVisorHex: (Long) -> Unit = {},
     onSetShowUsageMetrics: (Boolean) -> Unit = {},
+    onSetBusySendBehavior: (BusySendBehavior) -> Unit = {},
     onSetShowGroups: (Boolean) -> Unit = {},
     onSetShowProjects: (Boolean) -> Unit = {},
     onSetShowKanban: (Boolean) -> Unit = {},
@@ -785,6 +790,7 @@ fun SettingsConnectScreen(
                         SettingsSection.WORKSPACE -> {
                             WorkspaceSubpageContent(
                                 settings = settings,
+                                onSetBusySendBehavior = onSetBusySendBehavior,
                                 onSetShowGroups = onSetShowGroups,
                                 onSetShowProjects = onSetShowProjects,
                                 onSetShowKanban = onSetShowKanban,
@@ -1219,7 +1225,138 @@ private fun AppearanceSubpageContent(
         }
     }
 
-    // 3. Token & cost footer visibility toggle (off by default)
+    // 3. Selectable App Icon (6 curated Doomie Buddy colorways)
+    val context = LocalContext.current
+    var activeAppIcon by remember { mutableStateOf(DoomieAppIconManager.currentIcon(context)) }
+    var iconFeedbackLabel by remember { mutableStateOf<String?>(null) }
+    var iconChangeTick by remember { mutableStateOf(0) }
+    LaunchedEffect(iconChangeTick) {
+        if (iconChangeTick > 0) {
+            kotlinx.coroutines.delay(2200L)
+            iconFeedbackLabel = null
+        }
+    }
+    TintaSettingsBlock {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_app_icon_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_app_icon_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                }
+                Text(
+                    text = stringResource(activeAppIcon.labelRes),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("settings_active_app_icon_pill"),
+                )
+            }
+
+            val iconUpdatedTemplate = stringResource(R.string.settings_app_icon_updated, "%s")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DoomieAppIcon.entries.forEach { option ->
+                    val selected = activeAppIcon == option
+                    val optionLabel = stringResource(option.labelRes)
+                    val tileInteraction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier
+                            .tactilePress(tileInteraction, 0.94f)
+                            .clip(RoundedCornerShape(MintShapes.md))
+                            .clickable(interactionSource = tileInteraction, indication = null) {
+                                if (activeAppIcon != option) {
+                                    MintHaptics.confirm(view)
+                                    if (DoomieAppIconManager.applyIcon(context, option)) {
+                                        activeAppIcon = option
+                                        iconFeedbackLabel = iconUpdatedTemplate.replace("%s", optionLabel)
+                                        iconChangeTick++
+                                    }
+                                } else {
+                                    MintHaptics.tap(view)
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("settings_app_icon_${option.name.lowercase()}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(option.bgHex))
+                                .border(
+                                    width = if (selected) 2.dp else 0.75.dp,
+                                    color = if (selected) colors.ink else colors.hairline,
+                                    shape = RoundedCornerShape(16.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MidnightMintBuddy(
+                                mood = BuddyMood.IDLE,
+                                size = 40.dp,
+                                accentColor = Color(option.bodyHex),
+                                visorColor = Color(option.visorHex),
+                                shape = BuddyShape.CLASSIC,
+                                animationSeed = "icon-${option.name}",
+                                showDisc = false,
+                            )
+                        }
+                        Text(
+                            text = optionLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (selected) colors.ink else colors.inkMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = iconFeedbackLabel != null,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(220)),
+            ) {
+                Text(
+                    text = iconFeedbackLabel.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.accent,
+                    modifier = Modifier.testTag("settings_app_icon_feedback"),
+                )
+            }
+        }
+    }
+
+    // 4. Token & cost footer visibility toggle (off by default)
     TintaSettingsBlock {
         Column(
             modifier = Modifier
@@ -1844,6 +1981,7 @@ private fun VoiceSubpageContent(
 @Composable
 private fun WorkspaceSubpageContent(
     settings: StoredSettings,
+    onSetBusySendBehavior: (BusySendBehavior) -> Unit = {},
     onSetShowGroups: (Boolean) -> Unit,
     onSetShowProjects: (Boolean) -> Unit,
     onSetShowKanban: (Boolean) -> Unit,
@@ -1853,6 +1991,45 @@ private fun WorkspaceSubpageContent(
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
+
+    TintaSettingsBlock {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_busy_send_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.ink,
+                )
+                Text(
+                    text = stringResource(
+                        if (settings.busySendBehavior == BusySendBehavior.QUEUE) {
+                            R.string.settings_busy_send_queue_desc
+                        } else {
+                            R.string.settings_busy_send_steer_desc
+                        },
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                )
+            }
+            TintaSegmentedControl(
+                options = listOf(
+                    Triple(BusySendBehavior.STEER, stringResource(R.string.chat_steer_button), "busy_send_steer"),
+                    Triple(BusySendBehavior.QUEUE, stringResource(R.string.chat_queue_button), "busy_send_queue"),
+                ),
+                selected = settings.busySendBehavior,
+                onSelect = { behavior ->
+                    MintHaptics.segmentTick(view)
+                    onSetBusySendBehavior(behavior)
+                },
+            )
+        }
+    }
 
     TintaSettingsBlock {
         Column(

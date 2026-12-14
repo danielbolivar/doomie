@@ -3,21 +3,30 @@ package dev.hermes.android.ui
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import dev.hermes.android.TestFixtures
 import dev.hermes.android.core.model.BuddyMood
+import dev.hermes.android.core.model.BusySendBehavior
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ConnectionState
 import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.MessageUsage
+import dev.hermes.android.core.model.QueuedFollowUp
 import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.model.TimestampFormat
+import dev.hermes.android.core.model.VoiceNoteData
+import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.data.StoredSettings
+import dev.hermes.android.shortcuts.DoomieAppIcon
+import dev.hermes.android.shortcuts.DoomieAppIconManager
+import org.robolectric.RuntimeEnvironment
 import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.components.BuddyVisorSwatches
 import dev.hermes.android.ui.components.SingleAgentPickerSheet
@@ -228,5 +237,141 @@ class V062FixesAndUxTest {
         composeRule.onNodeWithTag("agent_picker_item_spark").assertIsDisplayed().performClick()
         assertEquals("spark", pickedAgentId)
         assertTrue(pickedAgentId == "spark")
+    }
+
+    @Test
+    fun `mergeServerMessagesWithLocal drops orphaned silent-failed vn- voice notes without active outbox`() {
+        val serverMsgs = listOf(
+            ChatMessage(id = "s-1", author = MessageAuthor.USER, text = "hola", timestampLabel = "18:51", seq = 10L),
+            ChatMessage(id = "s-2", author = MessageAuthor.AGENT, text = "hola", timestampLabel = "18:51", seq = 11L),
+        )
+        val orphanedVoice = ChatMessage(
+            id = "vn-1551-dead",
+            author = MessageAuthor.USER,
+            text = "",
+            timestampLabel = "15:51",
+            voiceNote = VoiceNoteData(durationSeconds = 21, transcript = null, isTranscribing = false),
+            seq = 0L,
+            isPendingSend = false,
+            outboxStatus = null,
+        )
+        val merged = HermesRepository.mergeServerMessagesWithLocal(
+            local = serverMsgs + orphanedVoice,
+            server = serverMsgs,
+        )
+        assertEquals(2, merged.size)
+        assertTrue(merged.none { it.id == "vn-1551-dead" })
+    }
+
+    @Test
+    fun `Send button while busy uses default Steer on tap and opens Steer-Queue menu on long press`() {
+        var steeredText: String? = null
+        var queuedText: String? = null
+        var editedFollowUpId: String? = null
+        var sentNowFollowUpId: String? = null
+
+        val session = TestFixtures.lowRiskApprovalSession().copy(
+            pendingApproval = null,
+            isStreaming = true,
+            activeMood = BuddyMood.THINKING,
+            queuedMessages = listOf(
+                QueuedFollowUp(id = "q-1", text = "Follow up after this", timestampLabel = "18:52"),
+            ),
+        )
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                ChatScreen(
+                    session = session,
+                    allAgents = TestFixtures.sampleAgents,
+                    busySendBehavior = BusySendBehavior.STEER,
+                    onBack = {},
+                    onSendMessage = { _, _ -> },
+                    onSteer = { steeredText = it },
+                    onQueueFollowUp = { text, _ -> queuedText = text },
+                    onEditQueuedFollowUp = { id ->
+                        editedFollowUpId = id
+                        "Follow up after this"
+                    },
+                    onSendQueuedFollowUpNow = { sentNowFollowUpId = it },
+                    onStop = {},
+                    onRespondApproval = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Type text while streaming -> normal Send button is shown (no separate "Steer" pill)
+        composeRule.onNodeWithTag("chat_composer_input").performTextInput("Check tests")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("steer_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("send_button").assertIsDisplayed()
+
+        // Long-press Send -> Steer & Queue popover appears -> pick Queue
+        composeRule.onNodeWithTag("send_button").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("send_options_popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("send_option_steer").assertIsDisplayed()
+        composeRule.onNodeWithTag("send_option_queue").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Check tests", queuedText)
+
+        // Tap Send while streaming -> defaults to Steer
+        composeRule.onNodeWithTag("chat_composer_input").performTextInput("Steer right now")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Steer right now", steeredText)
+
+        // Flat Queue sheet opens and supports tap-to-edit and Send now
+        composeRule.onNodeWithTag("steer_queue_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_send_now_q-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals("q-1", sentNowFollowUpId)
+
+        composeRule.onNodeWithTag("steer_queue_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queue_item_q-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals("q-1", editedFollowUpId)
+    }
+
+    @Test
+    fun `Settings exposes busy send default and 6 selectable App Icons`() {
+        var pickedBehavior: BusySendBehavior? = null
+        val appContext = RuntimeEnvironment.getApplication()
+        assertTrue(DoomieAppIconManager.applyIcon(appContext, DoomieAppIcon.COBALT))
+        assertEquals(DoomieAppIcon.COBALT, DoomieAppIconManager.currentIcon(appContext))
+        assertTrue(DoomieAppIconManager.applyIcon(appContext, DoomieAppIcon.PAPER))
+
+        composeRule.setContent {
+            MidnightMintTheme(reducedMotion = true) {
+                SettingsConnectScreen(
+                    settings = StoredSettings(
+                        serverUrl = "https://hermes.example:9120",
+                        busySendBehavior = BusySendBehavior.STEER,
+                    ),
+                    connectionState = ConnectionState.Connected("https://hermes.example:9120", "1.0.5"),
+                    availableUpdate = null,
+                    updateStatusMessage = null,
+                    agents = TestFixtures.sampleAgents,
+                    defaultAgentId = "doomie",
+                    initialSection = SettingsSection.WORKSPACE,
+                    onBack = {},
+                    onOpenConnect = {},
+                    onOpenQrScanner = {},
+                    onDisconnect = {},
+                    onTogglePrivateNotifications = {},
+                    onSetCapabilityEnabled = { _, _ -> },
+                    onSetBusySendBehavior = { pickedBehavior = it },
+                    onCheckUpdates = {},
+                    onOpenUpdateSheet = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("busy_send_queue").performScrollTo().performClick()
+        assertEquals(BusySendBehavior.QUEUE, pickedBehavior)
     }
 }

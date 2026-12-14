@@ -28,6 +28,7 @@ import dev.hermes.android.core.model.AuthSession
 import dev.hermes.android.core.model.BackgroundSyncMode
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.BusySendBehavior
 import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
 import dev.hermes.android.core.model.ChatSession
@@ -50,6 +51,7 @@ import dev.hermes.android.core.model.PhoneCapabilityKind
 import dev.hermes.android.core.model.PinnedEntry
 import dev.hermes.android.core.model.ProjectKanbanState
 import dev.hermes.android.core.model.ProjectSessionSummary
+import dev.hermes.android.core.model.QueuedFollowUp
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.RoutineRunRecord
 import dev.hermes.android.core.model.RoutineStatus
@@ -413,6 +415,7 @@ class HermesRepository(
     private val explicitlySelectedSessionIds = ConcurrentHashMap<String, String>()
     private val lastNotifiedSignatures = ConcurrentHashMap<String, String>()
     private val activeGroupPollJobs = ConcurrentHashMap<String, Job>()
+    private val groupRefreshMutexes = ConcurrentHashMap<String, Mutex>()
     private val pendingGroupApprovalsByRoom = ConcurrentHashMap<String, List<GroupPendingApprovalAction>>()
     private val staleRefreshTimestamps = ConcurrentHashMap<String, Long>()
     private val directNotificationHandler: NotificationHandler by lazy {
@@ -540,12 +543,37 @@ class HermesRepository(
             }
 
             val hydratedSessions = snapshot?.sessions.orEmpty().mapValues { (_, sess) ->
-                // Clean any legacy zombie steer-* messages (seq == 0) left behind by older versions
-                val cleanedMsgs = sess.messages.filterNot { m ->
-                    m.isSteer && m.id.startsWith("steer-") && m.seq == 0L &&
+                // Clean any legacy zombie steer-*, vn-*, or u-* messages left behind by older versions
+                // (e.g., old silent-failed 0:21 voice notes with empty text and no active outbox status)
+                val cleanedMsgs = sess.messages.mapNotNull { m ->
+                    val isZombieSteer = m.isSteer && m.id.startsWith("steer-") && m.seq == 0L &&
                         (sess.kind == HomeItemKind.GROUP || !sess.isStreaming)
+                    if (isZombieSteer) return@mapNotNull null
+
+                    val hasActiveOutbox = m.outboxStatus == OutboxStatus.PENDING ||
+                        m.outboxStatus == OutboxStatus.FAILED ||
+                        m.isPendingSend
+                    val isOrphanedVoiceNote = m.author == MessageAuthor.USER &&
+                        m.voiceNote != null &&
+                        m.id.startsWith("vn-") &&
+                        m.seq == 0L &&
+                        !hasActiveOutbox &&
+                        m.text.isBlank() &&
+                        m.voiceNote?.transcript.isNullOrBlank()
+                    if (isOrphanedVoiceNote) return@mapNotNull null
+
+                    // Never leave a dead isTranscribing spinner across cold restarts
+                    if (m.voiceNote?.isTranscribing == true) {
+                        val vn = m.voiceNote!!
+                        if (!hasActiveOutbox && m.text.isBlank() && vn.transcript.isNullOrBlank()) {
+                            return@mapNotNull null
+                        }
+                        m.copy(voiceNote = vn.copy(isTranscribing = false))
+                    } else {
+                        m
+                    }
                 }
-                if (cleanedMsgs.size != sess.messages.size) {
+                if (cleanedMsgs != sess.messages) {
                     sess.copy(messages = cleanedMsgs, isStreaming = false)
                 } else {
                     sess
@@ -1352,25 +1380,46 @@ class HermesRepository(
             )
         }
 
-        val updatedGroupSessions = linkedMapOf<String, ChatSession>()
-        mergedGroups.forEach { grp ->
-            val gKey = PinnedEntry.keyFor(HomeItemKind.GROUP, grp.id)
-            val existingGroupSession = currentState.sessions[gKey]
-            if (existingGroupSession != null) {
-                updatedGroupSessions[gKey] = existingGroupSession.copy(
-                    title = grp.name,
-                    subtitle = "${grp.memberStatuses.size} agents",
-                    groupMembers = grp.memberStatuses,
-                )
-            }
-        }
-
         runCatching {
             localCache.replaceCatalog(mergedProfiles, mergedGroups, projects)
         }
 
+        val updatedGroupSessionsToPersist = linkedMapOf<String, ChatSession>()
+        val reboundSessionsToPersist = linkedMapOf<String, ChatSession>()
         _state.update { st ->
-            val nextSessions = st.sessions + updatedGroupSessions + sessionsToRebind
+            // Merge group metadata into LIVE sessions inside _state.update so we NEVER
+            // clobber newly received group messages, lastSeq, or live member moods with a stale snapshot.
+            val liveGroupUpdates = linkedMapOf<String, ChatSession>()
+            mergedGroups.forEach { grp ->
+                val gKey = PinnedEntry.keyFor(HomeItemKind.GROUP, grp.id)
+                val liveSession = st.sessions[gKey] ?: return@forEach
+                val refreshedMembers = recomputeGroupMemberStatuses(
+                    memberIds = grp.memberIds.ifEmpty { liveSession.groupMembers.map { it.agentId } },
+                    agents = mergedProfiles,
+                    existingStatuses = liveSession.groupMembers.ifEmpty { grp.memberStatuses },
+                )
+                val updated = liveSession.copy(
+                    title = grp.name,
+                    subtitle = "${refreshedMembers.size} agents",
+                    groupMembers = refreshedMembers,
+                )
+                liveGroupUpdates[gKey] = updated
+                updatedGroupSessionsToPersist[gKey] = updated
+            }
+            val safeRebinds = linkedMapOf<String, ChatSession>()
+            sessionsToRebind.forEach { (key, rebound) ->
+                val live = st.sessions[key]
+                val mergedRebind = if (live != null && live.id == rebound.id) {
+                    live.copy(title = rebound.title, subtitle = rebound.subtitle)
+                } else if (live != null && live.messages.isNotEmpty() && rebound.messages.isEmpty()) {
+                    rebound.copy(messages = live.messages, lastSeq = live.lastSeq)
+                } else {
+                    rebound
+                }
+                safeRebinds[key] = mergedRebind
+                reboundSessionsToPersist[key] = mergedRebind
+            }
+            val nextSessions = st.sessions + liveGroupUpdates + safeRebinds
             st.copy(
                 agents = mergedProfiles,
                 groups = mergedGroups,
@@ -1378,8 +1427,8 @@ class HermesRepository(
                 sessions = nextSessions,
             )
         }
-        sessionsToRebind.forEach { (k, s) -> persistSessionAsync(k, s) }
-        updatedGroupSessions.forEach { (k, s) -> persistSessionAsync(k, s) }
+        reboundSessionsToPersist.forEach { (k, s) -> persistSessionAsync(k, s) }
+        updatedGroupSessionsToPersist.forEach { (k, s) -> persistSessionAsync(k, s) }
 
         // Proactively subscribe to and hydrate canonical Bot Chats so full history is loaded
         // and the gateway streams new routines, briefs, and cross-device replies live.
@@ -2544,12 +2593,29 @@ class HermesRepository(
             val targetGroupId = activeSession.groupId
             if (activeSession.kind == HomeItemKind.GROUP && targetGroupId != null) {
                 markGroupOptimisticallyWorking(targetGroupId, effectiveText, queued.mentions)
-                gateway.sendGroupMessage(
+                val sendRes = gateway.sendGroupMessage(
                     roomId = targetGroupId,
                     text = effectiveText,
                     mentions = queued.mentions,
                     eventId = queued.messageId,
                 )
+                val assignedSeq = (sendRes as? JsonObject)?.let { obj ->
+                    (obj["seq"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                        ?: ((obj["event"] as? JsonObject)?.get("seq") as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                }
+                if (assignedSeq != null && assignedSeq > 0L) {
+                    _state.update { st ->
+                        val cur = st.sessions[queued.sessionKey] ?: return@update st
+                        val stampedMsgs = cur.messages.map { m ->
+                            if (m.id == queued.messageId && m.seq <= 0L) {
+                                m.copy(seq = assignedSeq)
+                            } else {
+                                m
+                            }
+                        }
+                        st.copy(sessions = st.sessions + (queued.sessionKey to cur.copy(messages = stampedMsgs)))
+                    }
+                }
                 ensureGroupBackstopPolling(targetGroupId, justSent = true)
             } else {
                 try {
@@ -2865,6 +2931,99 @@ class HermesRepository(
                     showToast(err.message ?: "Unable to steer session")
                 }
         }
+    }
+
+    fun enqueueFollowUp(
+        sessionKey: String,
+        text: String,
+        mentions: List<String> = emptyList(),
+    ) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val session = _state.value.sessions[sessionKey] ?: return
+        val isBusy = session.isStreaming ||
+            (session.kind == HomeItemKind.GROUP && session.groupMembers.any {
+                it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
+            })
+        if (!isBusy) {
+            sendMessage(sessionKey, clean, mentions)
+            return
+        }
+        val item = QueuedFollowUp(
+            id = "q-${nowMillis()}-${UUID.randomUUID().toString().take(5)}",
+            text = clean,
+            mentions = mentions,
+            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+        )
+        var updatedSession: ChatSession? = null
+        _state.update { st ->
+            val cur = st.sessions[sessionKey] ?: return@update st
+            val next = cur.copy(queuedMessages = cur.queuedMessages + item)
+            updatedSession = next
+            val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
+                st.settings.copy(sessionDrafts = st.settings.sessionDrafts - sessionKey)
+            } else {
+                st.settings
+            }
+            st.copy(
+                settings = nextSettings,
+                sessions = st.sessions + (sessionKey to next),
+            )
+        }
+        updatedSession?.let { persistSessionAsync(sessionKey, it) }
+        scope.launch(ioDispatcher) { runCatching { prefs.saveSessionDraft(sessionKey, "") } }
+    }
+
+    fun editQueuedFollowUp(sessionKey: String, followUpId: String): String {
+        val session = _state.value.sessions[sessionKey] ?: return ""
+        val target = session.queuedMessages.firstOrNull { it.id == followUpId } ?: return ""
+        removeQueuedFollowUp(sessionKey, followUpId)
+        return target.text
+    }
+
+    fun removeQueuedFollowUp(sessionKey: String, followUpId: String) {
+        var updatedSession: ChatSession? = null
+        _state.update { st ->
+            val cur = st.sessions[sessionKey] ?: return@update st
+            val next = cur.copy(queuedMessages = cur.queuedMessages.filterNot { it.id == followUpId })
+            updatedSession = next
+            st.copy(sessions = st.sessions + (sessionKey to next))
+        }
+        updatedSession?.let { persistSessionAsync(sessionKey, it) }
+    }
+
+    fun sendQueuedFollowUpNow(sessionKey: String, followUpId: String) {
+        val session = _state.value.sessions[sessionKey] ?: return
+        val target = session.queuedMessages.firstOrNull { it.id == followUpId } ?: return
+        val text = target.text.trim()
+        removeQueuedFollowUp(sessionKey, followUpId)
+        if (text.isEmpty()) return
+        if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
+            stopGroup(session.groupId!!)
+        } else {
+            stopStreaming(sessionKey)
+        }
+        sendMessage(sessionKey, text, target.mentions)
+    }
+
+    private fun drainNextQueuedFollowUpIfIdle(sessionKey: String) {
+        var popped: QueuedFollowUp? = null
+        var updatedSession: ChatSession? = null
+        _state.update { st ->
+            val cur = st.sessions[sessionKey] ?: return@update st
+            val isBusy = cur.isStreaming ||
+                (cur.kind == HomeItemKind.GROUP && cur.groupMembers.any {
+                    it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
+                })
+            if (isBusy || cur.queuedMessages.isEmpty()) return@update st
+            popped = cur.queuedMessages.first()
+            val next = cur.copy(queuedMessages = cur.queuedMessages.drop(1))
+            updatedSession = next
+            st.copy(sessions = st.sessions + (sessionKey to next))
+        }
+        val nextItem = popped ?: return
+        updatedSession?.let { persistSessionAsync(sessionKey, it) }
+        sendMessage(sessionKey, nextItem.text, nextItem.mentions)
     }
 
     fun editQueuedSteer(sessionKey: String, messageId: String): String {
@@ -3275,7 +3434,7 @@ class HermesRepository(
     private suspend fun refreshGroupSessionInternal(
         groupId: String,
         preserveOptimisticIfEmpty: Boolean = false,
-    ): Boolean {
+    ): Boolean = groupRefreshMutexes.computeIfAbsent(groupId) { Mutex() }.withLock {
         val sessionKey = PinnedEntry.keyFor(HomeItemKind.GROUP, groupId)
         val existing = _state.value.sessions[sessionKey]
         val existingGroup = _state.value.groups.firstOrNull { it.id == groupId }
@@ -3470,9 +3629,14 @@ class HermesRepository(
                 false
             }
             val keptIds = filteredBase.mapTo(HashSet()) { it.id }
-            val newUnique = enrichedIncoming.filter { it.id !in keptIds }
-            val mergedMsgs = (filteredBase + newUnique)
-                .sortedWith(compareBy<ChatMessage> { if (it.seq > 0L) 0 else 1 }.thenBy { it.seq })
+            val keptSeqs = filteredBase.mapNotNullTo(HashSet()) { m -> m.seq.takeIf { it > 0L } }
+            val newUnique = enrichedIncoming.filter { inc ->
+                inc.id !in keptIds && (inc.seq <= 0L || inc.seq !in keptSeqs)
+            }
+            val combined = filteredBase + newUnique
+            val syncedSorted = combined.filter { it.seq > 0L }.sortedBy { it.seq }
+            val pendingLocal = combined.filter { it.seq <= 0L }
+            val mergedMsgs = syncedSorted + pendingLocal
             val maxSeq = maxOf(base.lastSeq, logEvents.maxOfOrNull { it.seq } ?: 0L)
             val resolvedSubtitle = "${resolvedMembers.size} agents"
             val latestPreviewMsg = mergedMsgs.lastOrNull { msg ->
@@ -3528,9 +3692,16 @@ class HermesRepository(
                 sessions = st.sessions + (sessionKey to next),
             )
         }
+        val wasWorkingBefore = existing?.isStreaming == true ||
+            existing?.groupMembers?.any {
+                it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
+            } == true
         toPersist?.let { persistSessionAsync(sessionKey, it) }
         persistCatalogAsync()
-        return serverWorking
+        if (wasWorkingBefore && !effectiveWorking) {
+            drainNextQueuedFollowUpIfIdle(sessionKey)
+        }
+        serverWorking
     }
 
     private fun resolvePausedDiscussionEventId(
@@ -5037,6 +5208,11 @@ class HermesRepository(
         scope.launch(ioDispatcher) { prefs.setGlobalBuddyVisorHex(visorHex) }
     }
 
+    fun setBusySendBehavior(behavior: BusySendBehavior) {
+        _state.update { st -> st.copy(settings = st.settings.copy(busySendBehavior = behavior)) }
+        scope.launch(ioDispatcher) { prefs.setBusySendBehavior(behavior) }
+    }
+
     fun setNotificationScope(scopeMode: NotificationScope) {
         scope.launch(ioDispatcher) {
             prefs.setNotificationScope(scopeMode)
@@ -6253,6 +6429,9 @@ class HermesRepository(
                             ),
                         )
                     }
+                    completedSessionKey?.let { key ->
+                        drainNextQueuedFollowUpIfIdle(key)
+                    }
                 }
             }
 
@@ -7191,12 +7370,17 @@ class HermesRepository(
                     msg.outboxStatus == OutboxStatus.FAILED ||
                     msg.isPendingSend
                 val isQueuedSteer = msg.isSteer && msg.isPendingSend
+                val isActivelyTranscribing = msg.voiceNote?.isTranscribing == true
+                val hasNonBlankContent = normalizeMergeText(msg.text).isNotEmpty() ||
+                    normalizeMergeText(msg.voiceNote?.transcript.orEmpty()).isNotEmpty() ||
+                    msg.attachments.isNotEmpty()
+                // Preserve genuinely in-flight/failed outbox items, actively transcribing voice notes,
+                // or freshly sent optimistic user turns with real content — never resurrect dead blank vn-*/u-* rows.
                 val isOptimisticUser = msg.author == MessageAuthor.USER && (
                     hasActiveOutbox ||
-                        msg.id.startsWith("u-") ||
-                        msg.id.startsWith("vn-") ||
                         isQueuedSteer ||
-                        msg.voiceNote?.isTranscribing == true
+                        isActivelyTranscribing ||
+                        ((msg.id.startsWith("u-") || msg.id.startsWith("vn-")) && hasNonBlankContent)
                     )
                 val isLiveAgent = msg.author == MessageAuthor.AGENT && (
                     msg.isStreaming || msg.id.startsWith("live-") || msg.id.startsWith("interim-")
@@ -7206,7 +7390,7 @@ class HermesRepository(
                     val norm = normalizeMergeText(msg.text)
                     val voiceNorm = normalizeMergeText(msg.voiceNote?.transcript.orEmpty())
                     val effectiveNorm = norm.ifEmpty { voiceNorm }
-                    if (effectiveNorm.isNotEmpty() && msg.voiceNote?.isTranscribing != true) {
+                    if (effectiveNorm.isNotEmpty() && !isActivelyTranscribing) {
                         val matchIdx = recentServerUserTexts.indexOf(effectiveNorm)
                         if (matchIdx >= 0) {
                             // Server already persisted this user turn — never duplicate it at the tail

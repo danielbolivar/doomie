@@ -31,8 +31,8 @@ android {
         applicationId = "dev.hermes.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = (System.getenv("HERMES_VERSION_CODE")?.toIntOrNull()) ?: 54
-        versionName = (System.getenv("HERMES_VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "0.6.2"
+        versionCode = (System.getenv("HERMES_VERSION_CODE")?.toIntOrNull()) ?: 55
+        versionName = (System.getenv("HERMES_VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "0.6.3"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -119,6 +119,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.sharetarget)
 
     // Glance Home-Screen Widgets
     implementation(libs.androidx.glance.appwidget)

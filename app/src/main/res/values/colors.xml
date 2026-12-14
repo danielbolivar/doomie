@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="launcher_paper_bg">#F7F7F5</color>
+    <color name="launcher_obsidian_bg">#0B0B0E</color>
+    <color name="launcher_cobalt_bg">#0B1324</color>
+    <color name="launcher_mint_bg">#0A1D17</color>
+    <color name="launcher_amber_bg">#1A140C</color>
+    <color name="launcher_violet_bg">#141024</color>
     <color name="paper_bg">#FFFFFF</color>
     <color name="paper_surface">#F3F3F6</color>
     <color name="paper_surface_2">#E6E6EC</color>

@@ -255,6 +255,7 @@ import dev.hermes.android.core.model.ApprovalChoice
 import dev.hermes.android.core.model.ApprovalRequest
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.BusySendBehavior
 import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.ChatAttachment
 import dev.hermes.android.core.model.ChatMessage
@@ -347,6 +348,11 @@ fun ChatScreen(
     onEditQueuedSteer: (messageId: String) -> String = { "" },
     onCancelQueuedSteer: (messageId: String) -> Unit = {},
     onSendQueuedSteerNow: (messageId: String) -> Unit = {},
+    busySendBehavior: BusySendBehavior = BusySendBehavior.STEER,
+    onQueueFollowUp: (String, List<String>) -> Unit = { _, _ -> },
+    onEditQueuedFollowUp: (followUpId: String) -> String = { "" },
+    onRemoveQueuedFollowUp: (followUpId: String) -> Unit = {},
+    onSendQueuedFollowUpNow: (followUpId: String) -> Unit = {},
     showUsageMetrics: Boolean = false,
     voiceState: VoiceEngineState = VoiceEngineState(),
     onStartDictation: () -> Unit = {},
@@ -448,11 +454,14 @@ fun ChatScreen(
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGroupManageSheet by remember { mutableStateOf(false) }
     var showSteerQueueSheet by rememberSaveable(session.id) { mutableStateOf(false) }
+    var showSendOptionsMenu by remember(session.id) { mutableStateOf(false) }
+    val queuedFollowUps = session.queuedMessages
     val queuedSteers = remember(session.messages) {
         session.messages.filter { it.isSteer && it.isPendingSend }
     }
-    LaunchedEffect(queuedSteers.isEmpty()) {
-        if (queuedSteers.isEmpty()) {
+    val totalQueuedCount = queuedFollowUps.size + queuedSteers.size
+    LaunchedEffect(totalQueuedCount == 0) {
+        if (totalQueuedCount == 0) {
             showSteerQueueSheet = false
         }
     }
@@ -1048,16 +1057,44 @@ fun ChatScreen(
         }
     }
 
+    fun submitAsSteer() {
+        val currentDraft = draft
+        if (currentDraft.isBlank()) return
+        MintHaptics.tick(view)
+        stickToBottom = true
+        forceScrollNextUpdate = true
+        if (session.kind == HomeItemKind.GROUP) {
+            val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
+            onSendMessage(currentDraft, resolvedMentions)
+        } else {
+            onSteer(currentDraft)
+        }
+        draftField = TextFieldValue("")
+        onDraftChanged("")
+        trackedMentions.clear()
+        showSendOptionsMenu = false
+    }
+
+    fun submitAsQueue() {
+        val currentDraft = draft
+        if (currentDraft.isBlank()) return
+        MintHaptics.tap(view)
+        val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
+        onQueueFollowUp(currentDraft, resolvedMentions)
+        draftField = TextFieldValue("")
+        onDraftChanged("")
+        trackedMentions.clear()
+        showSendOptionsMenu = false
+    }
+
     fun submitComposerAction() {
         val currentDraft = draft
         if (session.isStreaming && currentDraft.isNotBlank()) {
-            MintHaptics.tick(view)
-            stickToBottom = true
-            forceScrollNextUpdate = true
-            onSteer(currentDraft)
-            draftField = TextFieldValue("")
-            onDraftChanged("")
-            trackedMentions.clear()
+            if (busySendBehavior == BusySendBehavior.QUEUE) {
+                submitAsQueue()
+            } else {
+                submitAsSteer()
+            }
         } else if (currentDraft.isNotBlank() || session.stagedAttachments.isNotEmpty()) {
             MintHaptics.tap(view)
             val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
@@ -1619,17 +1656,29 @@ fun ChatScreen(
                     }
                 }
 
-                // Minimal flat Steer Queue button right above composer when unread steers exist
+                // Minimal flat Queue button right above composer when queued follow-ups or unread steers exist
                 AnimatedVisibility(
-                    visible = queuedSteers.isNotEmpty(),
+                    visible = totalQueuedCount > 0,
                     enter = expandVertically(tween(180)) + fadeIn(tween(150)),
                     exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
                 ) {
                     val queueInteraction = remember { MutableInteractionSource() }
-                    val queueLabel = if (queuedSteers.size == 1) {
-                        stringResource(R.string.chat_steer_queue_one)
-                    } else {
-                        stringResource(R.string.chat_steer_queue_many, queuedSteers.size)
+                    val queueLabel = when {
+                        queuedFollowUps.isNotEmpty() && queuedSteers.isEmpty() -> {
+                            if (queuedFollowUps.size == 1) {
+                                stringResource(R.string.chat_queue_one)
+                            } else {
+                                stringResource(R.string.chat_queue_many, queuedFollowUps.size)
+                            }
+                        }
+                        queuedSteers.isNotEmpty() && queuedFollowUps.isEmpty() -> {
+                            if (queuedSteers.size == 1) {
+                                stringResource(R.string.chat_steer_queue_one)
+                            } else {
+                                stringResource(R.string.chat_steer_queue_many, queuedSteers.size)
+                            }
+                        }
+                        else -> stringResource(R.string.chat_queue_many, totalQueuedCount)
                     }
                     Row(
                         modifier = Modifier
@@ -1654,7 +1703,11 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.SubdirectoryArrowRight,
+                                imageVector = if (queuedFollowUps.isNotEmpty()) {
+                                    Icons.Rounded.Schedule
+                                } else {
+                                    Icons.Rounded.SubdirectoryArrowRight
+                                },
                                 contentDescription = null,
                                 tint = colors.inkMuted,
                                 modifier = Modifier.size(14.dp),
@@ -2211,49 +2264,95 @@ fun ChatScreen(
                                 }
                             }
 
-                            !isHoldingVoice && session.isStreaming && hasText -> {
-                                val steerInteraction = remember { MutableInteractionSource() }
-                                Box(
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .tactilePress(steerInteraction, 0.92f)
-                                        .clip(CircleShape)
-                                        .background(colors.primary)
-                                        .clickable(interactionSource = steerInteraction, indication = null) {
-                                            submitComposerAction()
-                                        }
-                                        .padding(horizontal = 14.dp)
-                                        .testTag("steer_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.chat_steer_button),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.onPrimary,
-                                    )
-                                }
-                            }
-
                             !isHoldingVoice && hasContent -> {
+                                val isBusyNow = session.isStreaming
                                 val sendInteraction = remember { MutableInteractionSource() }
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .tactilePress(sendInteraction, 0.90f)
-                                        .clip(CircleShape)
-                                        .background(colors.primary)
-                                        .clickable(interactionSource = sendInteraction, indication = null) {
-                                            submitComposerAction()
+                                Box(contentAlignment = Alignment.Center) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .tactilePress(sendInteraction, 0.90f)
+                                            .clip(CircleShape)
+                                            .background(colors.primary)
+                                            .combinedClickable(
+                                                interactionSource = sendInteraction,
+                                                indication = null,
+                                                onClick = { submitComposerAction() },
+                                                onLongClick = {
+                                                    if (isBusyNow && hasText) {
+                                                        MintHaptics.longPress(view)
+                                                        showSendOptionsMenu = true
+                                                    }
+                                                },
+                                            )
+                                            .testTag("send_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                                            contentDescription = stringResource(R.string.action_send),
+                                            tint = colors.onPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
+                                    if (showSendOptionsMenu && isBusyNow && hasText) {
+                                        val popupGapPx = with(density) { 10.dp.roundToPx() }
+                                        val popupEdgePx = with(density) { 14.dp.roundToPx() }
+                                        val sendPopupPos = remember(popupGapPx, popupEdgePx) {
+                                            object : PopupPositionProvider {
+                                                override fun calculatePosition(
+                                                    anchorBounds: IntRect,
+                                                    windowSize: IntSize,
+                                                    layoutDirection: LayoutDirection,
+                                                    popupContentSize: IntSize,
+                                                ): IntOffset {
+                                                    val x = (anchorBounds.right - popupContentSize.width)
+                                                        .coerceIn(popupEdgePx, (windowSize.width - popupContentSize.width - popupEdgePx).coerceAtLeast(popupEdgePx))
+                                                    val y = (anchorBounds.top - popupContentSize.height - popupGapPx)
+                                                        .coerceAtLeast(popupEdgePx)
+                                                    return IntOffset(x, y)
+                                                }
+                                            }
                                         }
-                                        .testTag("send_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                                        contentDescription = stringResource(R.string.action_send),
-                                        tint = colors.onPrimary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                        Popup(
+                                            popupPositionProvider = sendPopupPos,
+                                            onDismissRequest = { showSendOptionsMenu = false },
+                                            properties = PopupProperties(focusable = true),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .widthIn(min = 220.dp, max = 264.dp)
+                                                    .clip(RoundedCornerShape(MintShapes.md))
+                                                    .background(colors.surfaceElevated)
+                                                    .border(0.75.dp, colors.hairline, RoundedCornerShape(MintShapes.md))
+                                                    .padding(vertical = 4.dp)
+                                                    .testTag("send_options_popover"),
+                                            ) {
+                                                SendBusyOptionRow(
+                                                    icon = Icons.Rounded.SubdirectoryArrowRight,
+                                                    title = stringResource(R.string.chat_steer_button),
+                                                    subtitle = stringResource(R.string.chat_send_option_steer_desc),
+                                                    isDefault = busySendBehavior == BusySendBehavior.STEER,
+                                                    testTag = "send_option_steer",
+                                                    onClick = { submitAsSteer() },
+                                                )
+                                                HorizontalDivider(
+                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    thickness = 0.75.dp,
+                                                    color = colors.hairline,
+                                                )
+                                                SendBusyOptionRow(
+                                                    icon = Icons.Rounded.Schedule,
+                                                    title = stringResource(R.string.chat_queue_button),
+                                                    subtitle = stringResource(R.string.chat_send_option_queue_desc),
+                                                    isDefault = busySendBehavior == BusySendBehavior.QUEUE,
+                                                    testTag = "send_option_queue",
+                                                    onClick = { submitAsQueue() },
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -3059,10 +3158,10 @@ fun ChatScreen(
         }
     }
 
-    if (showSteerQueueSheet && queuedSteers.isNotEmpty()) {
+    if (showSteerQueueSheet && totalQueuedCount > 0) {
         ModalBottomSheet(
             onDismissRequest = { showSteerQueueSheet = false },
-            containerColor = colors.surfaceElevated,
+            containerColor = colors.surface,
             contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
@@ -3070,110 +3169,120 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp)
                     .testTag("steer_queue_sheet"),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(
-                        text = stringResource(R.string.chat_steer_queue_title),
+                        text = stringResource(
+                            if (queuedFollowUps.isNotEmpty()) R.string.chat_queue_title else R.string.chat_steer_queue_title,
+                        ),
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.ink,
                     )
                     Text(
-                        text = stringResource(R.string.chat_steer_queue_hint),
+                        text = stringResource(R.string.chat_queue_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkMuted,
                     )
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(MintShapes.md))
-                        .background(colors.surface),
-                ) {
-                    queuedSteers.forEachIndexed { idx, steerMsg ->
-                        if (idx > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                thickness = 0.75.dp,
-                                color = colors.hairline,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    MintHaptics.tap(view)
-                                    val edited = onEditQueuedSteer(steerMsg.id)
-                                    val recovered = edited.ifBlank { steerMsg.text }
-                                    if (recovered.isNotBlank()) {
-                                        draftField = TextFieldValue(recovered, TextRange(recovered.length))
-                                        onDraftChanged(recovered)
-                                    }
-                                    showSteerQueueSheet = false
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("steer_queue_item_${steerMsg.id}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = steerMsg.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.ink,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${stringResource(R.string.chat_steer_queued)} · ${formatExactTimeHHmm(steerMsg.timestampLabel)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 36.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primary)
-                                    .clickable {
-                                        MintHaptics.confirm(view)
-                                        onSendQueuedSteerNow(steerMsg.id)
-                                        showSteerQueueSheet = false
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .testTag("steer_send_now_${steerMsg.id}"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.chat_steer_send_now),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.onPrimary,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    MintHaptics.tap(view)
-                                    onCancelQueuedSteer(steerMsg.id)
-                                },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("steer_remove_${steerMsg.id}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.action_delete),
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
+
+                // Flat borderless list directly on the sheet background (no encapsulated cards)
+                var renderedRows = 0
+                queuedFollowUps.forEach { followUp ->
+                    if (renderedRows > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                            thickness = 0.75.dp,
+                            color = colors.hairline,
+                        )
                     }
+                    renderedRows++
+                    FlatQueuedMessageRow(
+                        text = followUp.text,
+                        meta = buildString {
+                            append(stringResource(R.string.chat_steer_queued))
+                            val t = formatExactTimeHHmm(followUp.timestampLabel)
+                            if (t.isNotBlank()) {
+                                append(" · ")
+                                append(t)
+                            }
+                        },
+                        rowTestTag = "queue_item_${followUp.id}",
+                        sendNowTestTag = "queue_send_now_${followUp.id}",
+                        removeTestTag = "queue_remove_${followUp.id}",
+                        onEdit = {
+                            MintHaptics.tap(view)
+                            val edited = onEditQueuedFollowUp(followUp.id)
+                            val recovered = edited.ifBlank { followUp.text }
+                            if (recovered.isNotBlank()) {
+                                draftField = TextFieldValue(recovered, TextRange(recovered.length))
+                                onDraftChanged(recovered)
+                            }
+                            showSteerQueueSheet = false
+                        },
+                        onSendNow = {
+                            MintHaptics.confirm(view)
+                            onSendQueuedFollowUpNow(followUp.id)
+                            showSteerQueueSheet = false
+                        },
+                        onRemove = {
+                            MintHaptics.tap(view)
+                            onRemoveQueuedFollowUp(followUp.id)
+                        },
+                    )
+                }
+
+                queuedSteers.forEach { steerMsg ->
+                    if (renderedRows > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                            thickness = 0.75.dp,
+                            color = colors.hairline,
+                        )
+                    }
+                    renderedRows++
+                    FlatQueuedMessageRow(
+                        text = steerMsg.text,
+                        meta = buildString {
+                            append(stringResource(R.string.chat_steer_button))
+                            append(" · ")
+                            append(stringResource(R.string.chat_steer_queued))
+                            val t = formatExactTimeHHmm(steerMsg.timestampLabel)
+                            if (t.isNotBlank()) {
+                                append(" · ")
+                                append(t)
+                            }
+                        },
+                        rowTestTag = "steer_queue_item_${steerMsg.id}",
+                        sendNowTestTag = "steer_send_now_${steerMsg.id}",
+                        removeTestTag = "steer_remove_${steerMsg.id}",
+                        onEdit = {
+                            MintHaptics.tap(view)
+                            val edited = onEditQueuedSteer(steerMsg.id)
+                            val recovered = edited.ifBlank { steerMsg.text }
+                            if (recovered.isNotBlank()) {
+                                draftField = TextFieldValue(recovered, TextRange(recovered.length))
+                                onDraftChanged(recovered)
+                            }
+                            showSteerQueueSheet = false
+                        },
+                        onSendNow = {
+                            MintHaptics.confirm(view)
+                            onSendQueuedSteerNow(steerMsg.id)
+                            showSteerQueueSheet = false
+                        },
+                        onRemove = {
+                            MintHaptics.tap(view)
+                            onCancelQueuedSteer(steerMsg.id)
+                        },
+                    )
                 }
             }
         }
@@ -8429,5 +8538,130 @@ private fun extractDayDividerLabel(
         }
         Regex("^\\d{1,2}:\\d{2}").matches(trimmed) -> todayLabel
         else -> null
+    }
+}
+
+@Composable
+private fun SendBusyOptionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    isDefault: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val colors = Tinta.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 50.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.ink,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                )
+                if (isDefault) {
+                    Text(
+                        text = stringResource(R.string.chat_send_option_default),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FlatQueuedMessageRow(
+    text: String,
+    meta: String,
+    rowTestTag: String,
+    sendNowTestTag: String,
+    removeTestTag: String,
+    onEdit: () -> Unit,
+    onSendNow: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = Tinta.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEdit)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .testTag(rowTestTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.ink,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.chat_steer_send_now),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.accent,
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onSendNow)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag(sendNowTestTag),
+        )
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier
+                .size(34.dp)
+                .testTag(removeTestTag),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.action_delete),
+                tint = colors.inkMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }

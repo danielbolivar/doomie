@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import androidx.core.app.Person
+import androidx.core.content.LocusIdCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.ColorUtils
@@ -117,22 +118,23 @@ object DoomieShortcuts {
             }
             ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)
 
-            // Ensure top pinned/recent Buddies & Groups are published as long-lived Direct Share targets
-            val publishedIds = shortcuts.map { it.id }.toSet()
-            selectDirectShareItems(items, maxCount = MAX_DIRECT_SHARE_ITEMS).forEachIndexed { idx, item ->
-                val id = directShareShortcutIdFor(item.key)
-                if (id !in publishedIds) {
+            // Push ALL top pinned/recent Buddies & Groups via pushDynamicShortcut (in reverse rank
+            // order so rank 0 lands highest) so Android 11–17's ShortcutManager & OEM Share Sheets
+            // (including HyperOS/MIUI) index them into the Direct Share carousel immediately.
+            selectDirectShareItems(items, maxCount = MAX_DIRECT_SHARE_ITEMS)
+                .withIndex()
+                .reversed()
+                .forEach { (idx, item) ->
                     val shareShortcut = buildHomeItemShortcut(
                         context = context,
                         item = item,
-                        id = id,
+                        id = directShareShortcutIdFor(item.key),
                         rank = idx,
                         visorColor = visorColor,
                         enableDirectShare = true,
                     )
                     ShortcutManagerCompat.pushDynamicShortcut(context, shareShortcut)
                 }
-            }
         }
     }
 
@@ -210,6 +212,7 @@ object DoomieShortcuts {
         if (enableDirectShare) {
             builder
                 .setLongLived(true)
+                .setLocusId(LocusIdCompat(id))
                 .setCategories(setOf(SHARE_TARGET_CATEGORY))
                 .setPerson(
                     Person.Builder()
