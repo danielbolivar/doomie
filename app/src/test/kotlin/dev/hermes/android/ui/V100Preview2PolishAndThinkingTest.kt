@@ -12,10 +12,15 @@ import dev.hermes.android.core.model.resolveGroupDuo
 import dev.hermes.android.data.InlineSpan
 import dev.hermes.android.data.MarkdownParser
 import dev.hermes.android.ui.components.BuddyDelightRandomizer
+import dev.hermes.android.ui.components.BuddyIdleMicroMode
 import dev.hermes.android.ui.components.BuddyThinkingStyle
 import dev.hermes.android.ui.components.BuddyThinkingTurnLocker
+import dev.hermes.android.ui.components.IDLE_BLINK_BRIDGE_MIDPOINT_MS
+import dev.hermes.android.ui.components.IDLE_BLINK_BRIDGE_TOTAL_MS
+import dev.hermes.android.ui.components.IDLE_LOOP_CADENCE_MS
 import dev.hermes.android.ui.components.INLINE_CODE_BG_TAG
 import dev.hermes.android.ui.components.buildInlineAnnotatedString
+import dev.hermes.android.ui.components.evaluateIdleBlinkBridge
 import dev.hermes.android.ui.settings.stripRedundantChangelogLead
 import dev.hermes.android.ui.theme.MidnightMintTheme
 import kotlin.random.Random
@@ -36,12 +41,11 @@ class V100Preview2PolishAndThinkingTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun thinkingStylePool_hasSixPropFreeStylesAndLocksOnePerTurn() {
-        assertEquals(6, BuddyThinkingStyle.entries.size)
+    fun thinkingStylePool_hasFivePropFreeStylesAndLocksOnePerTurn() {
+        assertEquals(5, BuddyThinkingStyle.entries.size)
         assertTrue(BuddyThinkingStyle.CLASSIC_THINKING in BuddyThinkingStyle.entries)
         assertTrue(BuddyThinkingStyle.UPWARD_GAZE_DRIFT in BuddyThinkingStyle.entries)
         assertTrue(BuddyThinkingStyle.FLOATING_THOUGHT_PUFF in BuddyThinkingStyle.entries)
-        assertTrue(BuddyThinkingStyle.CURIOUS_HEAD_TILT_PERK in BuddyThinkingStyle.entries)
         assertTrue(BuddyThinkingStyle.ANTENNA_BREATHE_GLOW in BuddyThinkingStyle.entries)
         assertTrue(BuddyThinkingStyle.COZY_SQUINT_BLINK in BuddyThinkingStyle.entries)
 
@@ -67,6 +71,38 @@ class V100Preview2PolishAndThinkingTest {
         val turn2 = locker.onMood(BuddyMood.THINKING)
         assertNotEquals(turn1, turn2)
         assertEquals(turn2, locker.onMood(BuddyMood.THINKING))
+    }
+
+    @Test
+    fun idleLoopsAndBlinkBridge_useFourCleanModesThreeMinCadenceAnd750msTransition() {
+        assertEquals(4, BuddyIdleMicroMode.entries.size)
+        assertEquals(180_000L, IDLE_LOOP_CADENCE_MS)
+        assertEquals(350L, IDLE_BLINK_BRIDGE_MIDPOINT_MS)
+        assertEquals(750L, IDLE_BLINK_BRIDGE_TOTAL_MS)
+
+        val inactive = evaluateIdleBlinkBridge(-1f)
+        assertEquals(1f, inactive.moodBlend, 0.001f)
+        assertEquals(1f, inactive.blinkScaleY, 0.001f)
+
+        val start = evaluateIdleBlinkBridge(0f)
+        assertEquals(1f, start.moodBlend, 0.001f)
+        assertEquals(1f, start.blinkScaleY, 0.001f)
+
+        // At 350ms midpoint: mood motion at neutral (0f), eyes fully closed (0.08f) for invisible swap
+        val mid = evaluateIdleBlinkBridge(350f)
+        assertEquals(0f, mid.moodBlend, 0.001f)
+        assertEquals(0.08f, mid.blinkScaleY, 0.001f)
+        assertTrue("Expected subtle cozy inhale squash at midpoint", mid.scaleX > 1.02f && mid.scaleY < 0.98f)
+
+        // Mid-reopen at 550ms: mood blending back in and eyes reopening smoothly
+        val reopen = evaluateIdleBlinkBridge(550f)
+        assertTrue(reopen.moodBlend in 0.35f..0.75f)
+        assertTrue(reopen.blinkScaleY > 0.5f)
+
+        // At 750ms completion: back to full neutral/open
+        val end = evaluateIdleBlinkBridge(750f)
+        assertEquals(1f, end.moodBlend, 0.001f)
+        assertEquals(1f, end.blinkScaleY, 0.001f)
     }
 
     @Test

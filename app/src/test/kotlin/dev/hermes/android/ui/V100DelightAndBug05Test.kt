@@ -81,7 +81,7 @@ class V100DelightAndBug05Test {
 
     @Test
     fun idleAndWorkingRandomizers_preserveClassicAndCoverAllAdditiveModesWithoutBackToBackRepeats() {
-        assertEquals(6, BuddyIdleMicroMode.entries.size)
+        assertEquals(4, BuddyIdleMicroMode.entries.size)
         assertTrue(BuddyIdleMicroMode.CLASSIC_LIVING_IDLE in BuddyIdleMicroMode.entries)
         assertEquals(9, BuddyWorkingStyle.entries.size)
         assertTrue(BuddyWorkingStyle.CLASSIC_GEAR in BuddyWorkingStyle.entries)

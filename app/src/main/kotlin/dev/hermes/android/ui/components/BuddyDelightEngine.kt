@@ -53,28 +53,92 @@ enum class BuddyBoopReaction(val durationMs: Long) {
 }
 
 /**
- * 6 calm, silky-smooth rotating IDLE micro-behaviors:
- * preserves the classic living IDLE alongside 5 additive micro-animations.
+ * 4 calm, silky-smooth rotating IDLE micro-behaviors:
+ * preserves the classic living IDLE alongside 3 clean additive micro-animations,
+ * cycling on a 3-minute cadence via a 750ms organic blink-bridge transition.
  */
 enum class BuddyIdleMicroMode {
     CLASSIC_LIVING_IDLE,
     BREATHE_DOUBLE_BLINK,
     CURIOUS_GLANCE,
     EAR_PERK_ANTENNA_SWAY,
-    HAPPY_HUM_BOB,
-    COZY_DROWSY_BLINK,
+}
+
+/** 3-minute calm loop duration between seamless IDLE micro-behavior transitions. */
+internal const val IDLE_LOOP_CADENCE_MS: Long = 180_000L
+
+/** Total duration of the organic blink-bridge transition (`0..350ms` close + `350..750ms` reopen). */
+internal const val IDLE_BLINK_BRIDGE_TOTAL_MS: Long = 750L
+
+/** Midpoint when eyes are fully closed and mood motion reaches neutral for the invisible swap. */
+internal const val IDLE_BLINK_BRIDGE_MIDPOINT_MS: Long = 350L
+
+internal data class IdleBlinkBridgeFrame(
+    val moodBlend: Float,
+    val blinkScaleY: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+    val offsetY: Float,
+)
+
+/**
+ * Pure frame evaluator for the 750ms organic IDLE blink-bridge transition:
+ * - `0..350ms`: cubic smoothstep fades current IDLE motion to neutral while eyes close softly
+ *   with a subtle cozy inhale squash.
+ * - `350ms`: eyes fully closed (`0.08f`), motion at neutral (`0f`) — invisible mood swap point.
+ * - `350..750ms`: damped spring exhale and smooth eye re-open into the next IDLE loop.
+ */
+internal fun evaluateIdleBlinkBridge(elapsedMs: Float): IdleBlinkBridgeFrame {
+    if (elapsedMs < 0f || elapsedMs >= IDLE_BLINK_BRIDGE_TOTAL_MS.toFloat()) {
+        return IdleBlinkBridgeFrame(
+            moodBlend = 1f,
+            blinkScaleY = 1f,
+            scaleX = 1f,
+            scaleY = 1f,
+            offsetY = 0f,
+        )
+    }
+    fun smoothstep(t: Float): Float {
+        val c = t.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+    val mid = IDLE_BLINK_BRIDGE_MIDPOINT_MS.toFloat()
+    val reopenDur = (IDLE_BLINK_BRIDGE_TOTAL_MS - IDLE_BLINK_BRIDGE_MIDPOINT_MS).toFloat()
+    return if (elapsedMs <= mid) {
+        val p = (elapsedMs / mid).coerceIn(0f, 1f)
+        val u = smoothstep(p)
+        val blinkClose = smoothstep(((p - 0.12f) / 0.84f).coerceIn(0f, 1f))
+        IdleBlinkBridgeFrame(
+            moodBlend = 1f - u,
+            blinkScaleY = 1f - 0.92f * blinkClose,
+            scaleX = 1f + 0.032f * u,
+            scaleY = 1f - 0.028f * u,
+            offsetY = 1.6f * u,
+        )
+    } else {
+        val v = ((elapsedMs - mid) / reopenDur).coerceIn(0f, 1f)
+        val springExhale = (1.0 - exp(-5.2 * v) * cos(v * PI * 1.5)).toFloat()
+        val remainingSquash = (1f - springExhale).coerceIn(-0.18f, 1f)
+        val blinkOpen = smoothstep(((v - 0.05f) / 0.68f).coerceIn(0f, 1f))
+        IdleBlinkBridgeFrame(
+            moodBlend = smoothstep(v),
+            blinkScaleY = 0.08f + 0.92f * blinkOpen,
+            scaleX = 1f + 0.032f * remainingSquash,
+            scaleY = 1f - 0.028f * remainingSquash,
+            offsetY = 1.6f * remainingSquash,
+        )
+    }
 }
 
 /**
- * 6 calm, introspective, prop-free THINKING animations (1 locked per thinking turn, never
- * repeating back-to-back): preserves the original classic thinking alongside 5 additive
+ * 5 calm, introspective, prop-free THINKING animations (1 locked per thinking turn, never
+ * repeating back-to-back): preserves the original classic thinking alongside 4 additive
  * prop-free variations so THINKING stays unmistakably distinct from WORKING's physical props.
  */
 enum class BuddyThinkingStyle {
     CLASSIC_THINKING,
     UPWARD_GAZE_DRIFT,
     FLOATING_THOUGHT_PUFF,
-    CURIOUS_HEAD_TILT_PERK,
     ANTENNA_BREATHE_GLOW,
     COZY_SQUINT_BLINK,
 }
@@ -230,7 +294,6 @@ internal enum class BuddyFxStyle {
     N4_SIGH,
     DELIGHT_SPARKS,
     SLEEPY_Z,
-    DROWSY_MOTE,
 }
 
 internal data class BuddyBoopPose(
@@ -1004,14 +1067,6 @@ internal fun DrawScope.drawDelightFx(
                 color = highlightColor.copy(alpha = fade * 0.9f),
                 style = Stroke(width = 2.2f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
-        }
-
-        BuddyFxStyle.DROWSY_MOTE -> {
-            val wave = 0.5f + 0.5f * sin(loopPhaseRad * 1.4).toFloat()
-            val my = (26f - wave * 10f) * s
-            val mx = (90f + sin(loopPhaseRad * 0.9).toFloat() * 3f) * s
-            drawCircle(Color(0xFF93C5FD).copy(alpha = 0.25f + 0.52f * wave), 2.2f * s, Offset(mx, my))
-            drawCircle(Color(0xFFD2E6FE).copy(alpha = 0.20f + 0.42f * wave), 1.5f * s, Offset(mx + 7f * s, my - 7f * s))
         }
     }
 }
