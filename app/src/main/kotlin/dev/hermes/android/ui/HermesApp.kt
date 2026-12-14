@@ -166,7 +166,11 @@ sealed interface ScreenRoute {
     data class RoutineDetail(val routineId: String) : ScreenRoute
     data class RoutineRunDetail(val routineId: String, val runId: String) : ScreenRoute
     data class KanbanTaskDetail(val projectId: String, val taskId: String) : ScreenRoute
-    data class Chat(val sessionKey: String) : ScreenRoute
+    data class Chat(
+        val sessionKey: String,
+        val focusMessageId: String? = null,
+        val highlightQuery: String = "",
+    ) : ScreenRoute
     data class Settings(val initialSection: SettingsSection = SettingsSection.ROOT) : ScreenRoute
     data object QrScanner : ScreenRoute
 }
@@ -179,7 +183,11 @@ private fun encodeScreenRoute(route: ScreenRoute): String = when (route) {
     is ScreenRoute.RoutineDetail -> "routine:${Uri.encode(route.routineId)}"
     is ScreenRoute.RoutineRunDetail -> "routine_run:${Uri.encode(route.routineId)}|${Uri.encode(route.runId)}"
     is ScreenRoute.KanbanTaskDetail -> "kanban:${Uri.encode(route.projectId)}|${Uri.encode(route.taskId)}"
-    is ScreenRoute.Chat -> "chat:${Uri.encode(route.sessionKey)}"
+    is ScreenRoute.Chat -> if (route.focusMessageId.isNullOrBlank() && route.highlightQuery.isBlank()) {
+        "chat:${Uri.encode(route.sessionKey)}"
+    } else {
+        "chat:${Uri.encode(route.sessionKey)}|${Uri.encode(route.focusMessageId.orEmpty())}|${Uri.encode(route.highlightQuery)}"
+    }
     is ScreenRoute.Settings -> "settings:${route.initialSection.name}"
 }
 
@@ -224,8 +232,17 @@ private fun decodeScreenRoute(encoded: String): ScreenRoute? = when {
         }
     }
     encoded.startsWith("chat:") -> {
-        val sessionKey = Uri.decode(encoded.removePrefix("chat:"))
-        sessionKey.takeIf { it.isNotEmpty() }?.let { ScreenRoute.Chat(it) }
+        val parts = encoded.removePrefix("chat:").split("|", limit = 3)
+        val sessionKey = Uri.decode(parts.getOrNull(0).orEmpty())
+        val focusId = Uri.decode(parts.getOrNull(1).orEmpty()).ifBlank { null }
+        val highlight = Uri.decode(parts.getOrNull(2).orEmpty())
+        sessionKey.takeIf { it.isNotEmpty() }?.let {
+            ScreenRoute.Chat(
+                sessionKey = it,
+                focusMessageId = focusId,
+                highlightQuery = highlight,
+            )
+        }
     }
     encoded.startsWith("settings:") -> {
         val sectionName = encoded.removePrefix("settings:")
@@ -411,7 +428,7 @@ fun HermesApp(
             }
         }
 
-        fun openMessageHit(hit: CachedMessageSearchHit) {
+        fun openMessageHit(hit: CachedMessageSearchHit, query: String = "") {
             val key = hit.sessionKey
             when {
                 key.startsWith("agent:") -> {
@@ -440,7 +457,13 @@ fun HermesApp(
                     }
                 }
             }
-            openFromHome(ScreenRoute.Chat(key))
+            openFromHome(
+                ScreenRoute.Chat(
+                    sessionKey = key,
+                    focusMessageId = hit.message.id,
+                    highlightQuery = query.trim(),
+                ),
+            )
         }
 
         val shareRecipients = remember(
@@ -470,7 +493,7 @@ fun HermesApp(
             )
             DoomieShortcuts.reportChatUsed(context, recipient.sessionKey)
             if (backStack.isEmpty()) backStack.add(ScreenRoute.Home)
-            if (backStack.lastOrNull() != ScreenRoute.Chat(recipient.sessionKey)) {
+            if ((backStack.lastOrNull() as? ScreenRoute.Chat)?.sessionKey != recipient.sessionKey) {
                 openFromHome(ScreenRoute.Chat(recipient.sessionKey))
             }
             pendingShare = null
@@ -818,7 +841,22 @@ fun HermesApp(
                             repository.refreshProjectIfStale(projectId)
                             openFromHome(ScreenRoute.KanbanTaskDetail(projectId, taskId))
                         },
-                        onOpenMessageHit = ::openMessageHit,
+                        onOpenMessageHit = { hit -> openMessageHit(hit, homeSearchQuery) },
+                        onOpenSearchMessageHit = { hit, query -> openMessageHit(hit, query) },
+                        onOpenSearchItem = { item, query ->
+                            if (item.kind == HomeItemKind.PROJECT) {
+                                repository.openProject(item.targetId)
+                                openFromHome(ScreenRoute.Project(item.targetId))
+                            } else {
+                                repository.getOrCreateSession(item)
+                                openFromHome(
+                                    ScreenRoute.Chat(
+                                        sessionKey = item.key,
+                                        highlightQuery = query.trim(),
+                                    ),
+                                )
+                            }
+                        },
                         onOpenConnect = { openFromHome(ScreenRoute.Connect) },
                         runningRoutineIds = state.runningRoutineIds,
                         onEnterRoutines = repository::refreshRoutines,
@@ -1125,6 +1163,8 @@ fun HermesApp(
                                         repository.sendQueuedFollowUpNow(route.sessionKey, followUpId)
                                     },
                                     showUsageMetrics = state.settings.showUsageMetrics,
+                                    initialFocusMessageId = route.focusMessageId,
+                                    initialHighlightQuery = route.highlightQuery,
                                     voiceState = state.voiceState,
                                     onStartDictation = {
                                         repository.startChatDictation(session.agentProfileId)

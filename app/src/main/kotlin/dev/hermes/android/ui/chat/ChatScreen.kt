@@ -119,6 +119,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -268,6 +269,7 @@ import dev.hermes.android.core.model.MessageAuthor
 import dev.hermes.android.core.model.MessageUsage
 import dev.hermes.android.core.model.OutboxStatus
 import dev.hermes.android.core.model.PinnedEntry
+import dev.hermes.android.core.model.PreviewTextFormatter
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.model.SensitivePromptRequest
 import dev.hermes.android.core.model.ToolStep
@@ -277,6 +279,7 @@ import dev.hermes.android.ui.components.AudioWaveformBar
 import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.LocalMentionAccents
+import dev.hermes.android.ui.components.LocalSearchHighlightQuery
 import dev.hermes.android.ui.components.LocalServerMediaBridge
 import dev.hermes.android.ui.components.MentionHighlightTransformation
 import dev.hermes.android.ui.components.MidnightMintBuddy
@@ -287,6 +290,7 @@ import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.RollingCounterText
 import dev.hermes.android.ui.components.ServerMediaFileCard
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
+import dev.hermes.android.ui.components.applySearchHighlight
 import dev.hermes.android.ui.components.buildMentionAnnotatedString
 import dev.hermes.android.ui.components.rememberCoilImageModel
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
@@ -354,6 +358,8 @@ fun ChatScreen(
     onRemoveQueuedFollowUp: (followUpId: String) -> Unit = {},
     onSendQueuedFollowUpNow: (followUpId: String) -> Unit = {},
     showUsageMetrics: Boolean = false,
+    initialFocusMessageId: String? = null,
+    initialHighlightQuery: String = "",
     voiceState: VoiceEngineState = VoiceEngineState(),
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
@@ -507,8 +513,36 @@ fun ChatScreen(
     var highlightPulseTick by remember(session.id) { mutableIntStateOf(0) }
     LaunchedEffect(highlightedMessageId, highlightPulseTick) {
         if (highlightedMessageId != null) {
-            delay(1500L)
+            delay(1900L)
             highlightedMessageId = null
+        }
+    }
+    var quoteReturnAnchorMessageId by remember(session.id) { mutableStateOf<String?>(null) }
+    var quoteFeedbackMessage by remember(session.id) { mutableStateOf<String?>(null) }
+    var quoteFeedbackTick by remember(session.id) { mutableIntStateOf(0) }
+    LaunchedEffect(quoteFeedbackTick) {
+        if (quoteFeedbackTick > 0) {
+            delay(1800L)
+            quoteFeedbackMessage = null
+        }
+    }
+    // Maps normalized quote snippet (and reply pair) -> exact original target message ID for instant jump
+    val quoteTargetByKey = remember(session.id) { mutableStateMapOf<String, String>() }
+
+    // Global Search → Clean Chat Focus state (no extra search bar chrome, only focused message + soft inline highlight)
+    var activeHighlightQuery by remember(session.id, initialHighlightQuery) {
+        mutableStateOf(initialHighlightQuery.trim())
+    }
+    var searchFocusedMessageId by remember(session.id, initialFocusMessageId, initialHighlightQuery) {
+        mutableStateOf<String?>(null)
+    }
+    var initialSearchFocusHandled by remember(session.id, initialFocusMessageId, initialHighlightQuery) {
+        mutableStateOf(initialFocusMessageId == null && initialHighlightQuery.isBlank())
+    }
+    LaunchedEffect(searchFocusedMessageId) {
+        if (searchFocusedMessageId != null) {
+            delay(4500L)
+            searchFocusedMessageId = null
         }
     }
     var showFloatingDatePill by remember(session.id) { mutableStateOf(false) }
@@ -556,16 +590,19 @@ fun ChatScreen(
     }
     var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
     var forceScrollNextUpdate by remember(session.id) { mutableStateOf(false) }
-    var stickToBottom by remember(session.id) { mutableStateOf(savedScrollPosition == null) }
+    val hasPendingInitialFocus = !initialSearchFocusHandled
+    var stickToBottom by remember(session.id) {
+        mutableStateOf(savedScrollPosition == null && !hasPendingInitialFocus)
+    }
     var initialPositioned by remember(session.id) { mutableStateOf(savedScrollPosition != null) }
 
     val isAtBottom by remember {
         derivedStateOf { !listState.canScrollForward }
     }
 
-    // Ensure first open without a saved position lands cleanly at the absolute bottom even for tall last messages
+    // Ensure first open without a saved position or search focus lands cleanly at the absolute bottom
     LaunchedEffect(session.id) {
-        if (savedScrollPosition == null && totalListItems > 0) {
+        if (savedScrollPosition == null && !hasPendingInitialFocus && totalListItems > 0) {
             val targetOffset = if (session.pendingClarify != null) 0 else 100_000
             listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
         }
@@ -595,6 +632,7 @@ fun ChatScreen(
     LaunchedEffect(isAtBottom) {
         if (isAtBottom) {
             unreadWhileScrolledUp = 0
+            quoteReturnAnchorMessageId = null
         }
     }
 
@@ -997,6 +1035,85 @@ fun ChatScreen(
         insertMentionHandle(canonicalTag, trackAgentId = member.agentId)
     }
 
+    // Smooth centered scroll helper used by Quote Jump, Composer Quote tap, and Global Search Focus
+    suspend fun smoothCenterScrollToMessage(
+        targetMessageId: String,
+        pulseAfterArrival: Boolean = true,
+    ): Boolean {
+        val exactLazyIndex = resolveLazyColumnIndexForMessage(
+            listState = listState,
+            timelineItems = timelineItems,
+            targetMessageId = targetMessageId,
+            hasEmptyHeaderItem = session.messages.isEmpty() &&
+                session.pendingApproval == null &&
+                session.pendingClarify == null,
+        )
+        if (exactLazyIndex < 0) return false
+        stickToBottom = false
+        activeActionMessageId = null
+
+        val viewportHeight = listState.layoutInfo.viewportSize.height
+        val centerOffset = if (viewportHeight > 0) -(viewportHeight * 0.28f).roundToInt() else 0
+
+        // When jumping far up/down, stage 6 items away so Compose glides smoothly instead of jumping abruptly
+        val currentFirst = listState.firstVisibleItemIndex
+        val distance = abs(exactLazyIndex - currentFirst)
+        if (distance > 10) {
+            val stageIdx = if (exactLazyIndex < currentFirst) {
+                (exactLazyIndex + 6).coerceAtMost(currentFirst)
+            } else {
+                (exactLazyIndex - 6).coerceAtLeast(currentFirst)
+            }
+            listState.scrollToItem(stageIdx, 0)
+            withFrameNanos { }
+        }
+        listState.animateScrollToItem(exactLazyIndex, centerOffset)
+        // Settle once if variable-height items above shifted the target out of comfortable view
+        withFrameNanos { }
+        val updatedViewportHeight = listState.layoutInfo.viewportSize.height
+        val landedItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == exactLazyIndex }
+        if (landedItem == null ||
+            (updatedViewportHeight > 0 && (landedItem.offset < 0 || landedItem.offset > updatedViewportHeight * 0.68f))
+        ) {
+            val settleOffset = if (updatedViewportHeight > 0) -(updatedViewportHeight * 0.28f).roundToInt() else centerOffset
+            listState.animateScrollToItem(exactLazyIndex, settleOffset)
+        }
+        if (pulseAfterArrival) {
+            highlightedMessageId = targetMessageId
+            highlightPulseTick++
+        }
+        return true
+    }
+
+    // Apply Global Search entry focus once messages are present — no extra search bar, only smooth focus + subtle highlight
+    LaunchedEffect(session.id, initialFocusMessageId, initialHighlightQuery, session.messages.size) {
+        if (initialSearchFocusHandled || session.messages.isEmpty()) return@LaunchedEffect
+        val targetMsg = resolveInitialSearchFocusMessage(
+            messages = session.messages,
+            focusMessageId = initialFocusMessageId,
+            highlightQuery = initialHighlightQuery,
+        )
+        initialSearchFocusHandled = true
+        if (targetMsg != null) {
+            withFrameNanos { }
+            val scrolled = smoothCenterScrollToMessage(
+                targetMessageId = targetMsg.id,
+                pulseAfterArrival = false,
+            )
+            if (scrolled) {
+                searchFocusedMessageId = targetMsg.id
+            }
+        } else {
+            // Matched conversation title rather than message text: clear highlight and land normally at bottom
+            activeHighlightQuery = ""
+            stickToBottom = true
+            if (totalListItems > 0) {
+                val targetOffset = if (session.pendingClarify != null) 0 else 100_000
+                listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
+            }
+        }
+    }
+
     val matchedSearchMessageIds = remember(session.messages, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) {
@@ -1098,16 +1215,30 @@ fun ChatScreen(
         } else if (currentDraft.isNotBlank() || session.stagedAttachments.isNotEmpty()) {
             MintHaptics.tap(view)
             val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
-            val quotePrefix = quotedMessage?.text
-                ?.let { parseLeadingQuote(it)?.second?.ifBlank { it } ?: it }
-                ?.replace(WHITESPACE_REGEX, " ")
-                ?.trim()
-                ?.take(160)
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { "> $it\n\n" }
-                .orEmpty()
-            val payload = if (quotePrefix.isNotEmpty() && currentDraft.isNotBlank()) {
-                "$quotePrefix${currentDraft.trim()}"
+            val sourceQuoteMsg = quotedMessage
+            val cleanQuoteText = sourceQuoteMsg?.let { qm ->
+                val rawBody = qm.text.ifBlank { qm.voiceNote?.transcript.orEmpty() }
+                val strippedReply = parseLeadingQuote(rawBody)?.second?.ifBlank { rawBody } ?: rawBody
+                PreviewTextFormatter.stripMarkdown(strippedReply)
+                    .replace(WHITESPACE_REGEX, " ")
+                    .trim()
+                    .take(160)
+                    .trim()
+            }.orEmpty()
+            val quotePrefix = cleanQuoteText.takeIf { it.isNotEmpty() }?.let { "> $it\n\n" }.orEmpty()
+            val trimmedReply = currentDraft.trim()
+            if (sourceQuoteMsg != null && cleanQuoteText.isNotEmpty()) {
+                val normQuote = normalizeForQuoteMatch(cleanQuoteText)
+                val normReply = normalizeForQuoteMatch(trimmedReply)
+                if (normQuote.isNotEmpty()) {
+                    quoteTargetByKey[normQuote] = sourceQuoteMsg.id
+                    if (normReply.isNotEmpty()) {
+                        quoteTargetByKey["$normQuote|$normReply"] = sourceQuoteMsg.id
+                    }
+                }
+            }
+            val payload = if (quotePrefix.isNotEmpty() && trimmedReply.isNotEmpty()) {
+                "$quotePrefix$trimmedReply"
             } else {
                 currentDraft
             }
@@ -1115,6 +1246,8 @@ fun ChatScreen(
             onDraftChanged("")
             quotedMessage = null
             activeActionMessageId = null
+            activeHighlightQuery = ""
+            searchFocusedMessageId = null
             trackedMentions.clear()
             stickToBottom = true
             forceScrollNextUpdate = true
@@ -1122,7 +1255,10 @@ fun ChatScreen(
         }
     }
 
-    CompositionLocalProvider(LocalMentionAccents provides mentionAccents) {
+    CompositionLocalProvider(
+        LocalMentionAccents provides mentionAccents,
+        LocalSearchHighlightQuery provides activeHighlightQuery,
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = colors.bg,
@@ -1730,12 +1866,23 @@ fun ChatScreen(
                 ) {
                     val quoted = renderedQuotedMessage
                     if (quoted != null) {
+                        val quotedPreview = remember(quoted.text, quoted.voiceNote?.transcript) {
+                            val raw = quoted.text.ifBlank { quoted.voiceNote?.transcript.orEmpty() }
+                            val body = parseLeadingQuote(raw)?.second?.ifBlank { raw } ?: raw
+                            PreviewTextFormatter.stripMarkdown(body)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
                                 .clip(RoundedCornerShape(MintShapes.md))
                                 .background(colors.surface)
+                                .clickable(onClickLabel = stringResource(R.string.chat_jump_to_quoted)) {
+                                    MintHaptics.tick(view)
+                                    scope.launch {
+                                        smoothCenterScrollToMessage(quoted.id, pulseAfterArrival = true)
+                                    }
+                                }
                                 .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
                                 .testTag("quote_reply_bar"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1746,7 +1893,7 @@ fun ChatScreen(
                                     .width(2.5.dp)
                                     .height(26.dp)
                                     .clip(CircleShape)
-                                    .background(colors.ink),
+                                    .background(colors.accent),
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -1761,7 +1908,7 @@ fun ChatScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = quoted.text.ifBlank { stringResource(R.string.chat_voice_note) },
+                                    text = quotedPreview.ifBlank { stringResource(R.string.chat_voice_note) },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkMuted,
                                     maxLines = 1,
@@ -2762,7 +2909,7 @@ fun ChatScreen(
                                     isOutboxMenuOpen = activeOutboxMenuMessageId == msg.id,
                                     isSpotlighted = isMsgSpotlighted,
                                     isDimmed = isMsgDimmed,
-                                    isJumpHighlighted = highlightedMessageId == msg.id,
+                                    isJumpHighlighted = highlightedMessageId == msg.id || searchFocusedMessageId == msg.id,
                                     onSpeakerHeaderClick = if (session.kind == HomeItemKind.GROUP) {
                                         {
                                             val matchedMember = session.groupMembers.firstOrNull {
@@ -2807,32 +2954,42 @@ fun ChatScreen(
                                     },
                                     showUsageMetrics = showUsageMetrics,
                                     onJumpToQuotedText = { quotedSnippet ->
-                                        val targetIdx = findQuotedMessageIndex(
-                                            messages = session.messages,
-                                            sourceIndex = index,
-                                            sourceMessageId = msg.id,
-                                            quotedSnippet = quotedSnippet,
+                                        val normQuote = normalizeForQuoteMatch(quotedSnippet)
+                                        val normReply = normalizeForQuoteMatch(
+                                            parseLeadingQuote(msg.text)?.second.orEmpty(),
                                         )
-                                        if (targetIdx >= 0) {
-                                            val targetMsg = session.messages[targetIdx]
-                                            val exactLazyIndex = resolveLazyColumnIndexForMessage(
-                                                listState = listState,
-                                                timelineItems = timelineItems,
-                                                targetMessageId = targetMsg.id,
-                                                hasEmptyHeaderItem = session.messages.isEmpty() &&
-                                                    session.pendingApproval == null &&
-                                                    session.pendingClarify == null,
+                                        val directTargetId = quoteTargetByKey["$normQuote|$normReply"]
+                                            ?: quoteTargetByKey[normQuote]
+                                        val directTargetMsg = directTargetId?.let { id ->
+                                            session.messages.firstOrNull { it.id == id }
+                                        }
+                                        val targetMsg = directTargetMsg ?: run {
+                                            val targetIdx = findQuotedMessageIndex(
+                                                messages = session.messages,
+                                                sourceIndex = index,
+                                                sourceMessageId = msg.id,
+                                                quotedSnippet = quotedSnippet,
                                             )
-                                            if (exactLazyIndex >= 0) {
-                                                MintHaptics.tick(view)
-                                                stickToBottom = false
-                                                activeActionMessageId = null
-                                                highlightedMessageId = targetMsg.id
-                                                highlightPulseTick++
-                                                scope.launch {
-                                                    listState.animateScrollToItem(exactLazyIndex)
+                                            if (targetIdx >= 0) session.messages[targetIdx] else null
+                                        }
+                                        if (targetMsg != null) {
+                                            MintHaptics.tick(view)
+                                            quoteReturnAnchorMessageId = msg.id
+                                            scope.launch {
+                                                val jumped = smoothCenterScrollToMessage(
+                                                    targetMessageId = targetMsg.id,
+                                                    pulseAfterArrival = true,
+                                                )
+                                                if (!jumped) {
+                                                    quoteReturnAnchorMessageId = null
+                                                    quoteFeedbackMessage = context.getString(R.string.chat_quoted_not_loaded)
+                                                    quoteFeedbackTick++
                                                 }
                                             }
+                                        } else {
+                                            MintHaptics.tap(view)
+                                            quoteFeedbackMessage = context.getString(R.string.chat_quoted_not_loaded)
+                                            quoteFeedbackTick++
                                         }
                                     },
                                     onOpenActionMenu = {
@@ -3054,13 +3211,85 @@ fun ChatScreen(
                 }
             }
 
-            // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom
+            // Subtle floating quote-jump feedback toast when original message is outside loaded history
+            AnimatedVisibility(
+                visible = quoteFeedbackMessage != null,
+                enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 3 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(160)) { it / 3 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 18.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(0.75.dp, colors.hairline),
+                    shadowElevation = 6.dp,
+                ) {
+                    Text(
+                        text = quoteFeedbackMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.inkSecondary,
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .testTag("chat_quote_feedback_pill"),
+                    )
+                }
+            }
+
             val clarifyVisible by remember(session.pendingClarify?.requestId) {
                 derivedStateOf {
                     val reqId = session.pendingClarify?.requestId ?: return@derivedStateOf false
                     listState.layoutInfo.visibleItemsInfo.any { it.key == "clarify-$reqId" }
                 }
             }
+
+            // Floating Return-to-Quote pill after jumping upward to read a quoted message
+            val activeReturnAnchorId = quoteReturnAnchorMessageId
+            AnimatedVisibility(
+                visible = activeReturnAnchorId != null && !isAtBottom && !clarifyVisible,
+                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 66.dp, bottom = 14.dp),
+            ) {
+                val returnInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = MintTouch.chip)
+                        .tactilePress(returnInteraction, 0.94f)
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated)
+                        .border(0.75.dp, colors.hairlineStrong, CircleShape)
+                        .clickable(interactionSource = returnInteraction, indication = null) {
+                            val targetBackId = activeReturnAnchorId ?: return@clickable
+                            MintHaptics.tap(view)
+                            quoteReturnAnchorMessageId = null
+                            scope.launch {
+                                smoothCenterScrollToMessage(targetBackId, pulseAfterArrival = true)
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("chat_return_to_quote_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.chat_return_to_quote),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom
             AnimatedVisibility(
                 visible = !isAtBottom && !clarifyVisible && listState.layoutInfo.totalItemsCount > 0,
                 enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.86f),
@@ -4486,7 +4715,18 @@ private fun ChatMessageRow(
                         .padding(horizontal = 6.dp, vertical = 6.dp)
                     jumpHighlightAlpha > 0.01f -> Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(colors.accentSoft.copy(alpha = colors.accentSoft.alpha * jumpHighlightAlpha))
+                        .background(
+                            colors.accent.copy(
+                                alpha = (if (colors.isDark) 0.14f else 0.10f) * jumpHighlightAlpha,
+                            ),
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = colors.accent.copy(
+                                alpha = (if (colors.isDark) 0.34f else 0.28f) * jumpHighlightAlpha,
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                        )
                     else -> Modifier
                 },
             )
@@ -4743,20 +4983,30 @@ private fun ChatMessageRow(
                             onLongPress = ::openBubbleActionMenuFromChild,
                         )
                     } else if (message.text.isNotBlank()) {
+                        val activeSearchHighlight = LocalSearchHighlightQuery.current
                         val parsedQuote = remember(message.text) { parseLeadingQuote(message.text) }
                         if (parsedQuote != null) {
+                            val displayQuoteText = remember(parsedQuote.first) {
+                                PreviewTextFormatter.stripMarkdown(parsedQuote.first)
+                                    .ifBlank { parsedQuote.first }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = MintTouch.chip)
                                     .height(IntrinsicSize.Min)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.onUserBubble.copy(alpha = 0.08f))
+                                    .background(colors.onUserBubble.copy(alpha = 0.07f))
+                                    .border(
+                                        width = 0.75.dp,
+                                        color = colors.accent.copy(alpha = 0.26f),
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
                                     .onGloballyPositioned { quotePillCoords = it }
                                     .clickable(onClickLabel = stringResource(R.string.chat_jump_to_quoted)) {
                                         onJumpToQuotedText(parsedQuote.first)
                                     }
-                                    .padding(start = 8.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
+                                    .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
                                     .testTag("quoted_message_pill"),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -4769,17 +5019,30 @@ private fun ChatMessageRow(
                                         .background(colors.accent),
                                 )
                                 Text(
-                                    text = parsedQuote.first,
+                                    text = displayQuoteText,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onUserBubble.copy(alpha = 0.78f),
+                                    color = colors.onUserBubble.copy(alpha = 0.80f),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.NorthEast,
+                                    contentDescription = null,
+                                    tint = colors.accent.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
                             if (parsedQuote.second.isNotBlank()) {
                                 val mentionAccents = LocalMentionAccents.current
-                                val styledReply = remember(parsedQuote.second, mentionAccents, colors.accent, colors.isDark, userBubbleLinkColor) {
+                                val styledReply = remember(
+                                    parsedQuote.second,
+                                    mentionAccents,
+                                    colors.accent,
+                                    colors.isDark,
+                                    userBubbleLinkColor,
+                                    activeSearchHighlight,
+                                ) {
                                     buildMentionAnnotatedString(
                                         text = parsedQuote.second,
                                         mentionAccents = mentionAccents,
@@ -4787,6 +5050,7 @@ private fun ChatMessageRow(
                                         isDark = colors.isDark,
                                         autoLinkUrls = true,
                                         linkColor = userBubbleLinkColor,
+                                        highlightQuery = activeSearchHighlight,
                                     )
                                 }
                                 Text(
@@ -4797,7 +5061,14 @@ private fun ChatMessageRow(
                             }
                         } else {
                             val mentionAccents = LocalMentionAccents.current
-                            val styledMsg = remember(message.text, mentionAccents, colors.accent, colors.isDark, userBubbleLinkColor) {
+                            val styledMsg = remember(
+                                message.text,
+                                mentionAccents,
+                                colors.accent,
+                                colors.isDark,
+                                userBubbleLinkColor,
+                                activeSearchHighlight,
+                            ) {
                                 buildMentionAnnotatedString(
                                     text = message.text,
                                     mentionAccents = mentionAccents,
@@ -4805,6 +5076,7 @@ private fun ChatMessageRow(
                                     isDark = colors.isDark,
                                     autoLinkUrls = true,
                                     linkColor = userBubbleLinkColor,
+                                    highlightQuery = activeSearchHighlight,
                                 )
                             }
                             Text(
@@ -5788,12 +6060,21 @@ private fun VoiceNoteBubbleContent(
                 modifier = Modifier.padding(bottom = 2.dp),
             )
         } else if (!resolvedTranscript.isNullOrBlank()) {
+            val activeSearchHighlight = LocalSearchHighlightQuery.current
+            val styledTranscript = remember(resolvedTranscript, activeSearchHighlight, colors.accent, colors.isDark) {
+                applySearchHighlight(
+                    base = AnnotatedString(resolvedTranscript),
+                    query = activeSearchHighlight,
+                    accent = colors.accent,
+                    isDark = colors.isDark,
+                )
+            }
             var transcriptCoords by remember(messageId) { mutableStateOf<LayoutCoordinates?>(null) }
             val toggleTranscriptLabel = stringResource(
                 if (showFullTranscript) R.string.chat_voice_collapse_transcript else R.string.chat_voice_expand_transcript,
             )
             Text(
-                text = resolvedTranscript,
+                text = styledTranscript,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontStyle = FontStyle.Italic,
                     lineHeight = 19.sp,
@@ -7810,6 +8091,7 @@ private fun formatTokenCount(context: Context, tokens: Int): String =
     if (tokens >= 1000) context.getString(R.string.chat_usage_thousands, tokens / 1000.0) else tokens.toString()
 
 private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]+)\]\([^)]+\)""")
+private val TRUNCATED_MARKDOWN_LINK_REGEX = Regex("""\[([^\]]+)\]\([^)]*$""")
 private val MARKDOWN_INLINE_REGEX = Regex("""(\*\*|__|~~|`|[*_])""")
 private val MARKDOWN_BLOCK_MARKER_REGEX = Regex("""(?:^|\s)[#>]+(?=\s)""")
 private val WHITESPACE_REGEX = Regex("""\s+""")
@@ -7849,6 +8131,7 @@ internal fun normalizeForQuoteMatch(text: String): String {
     return text
         .replace("\r\n", "\n")
         .replace(MARKDOWN_LINK_REGEX, "$1")
+        .replace(TRUNCATED_MARKDOWN_LINK_REGEX, "$1")
         .replace(MARKDOWN_BLOCK_MARKER_REGEX, " ")
         .replace(MARKDOWN_INLINE_REGEX, "")
         .replace(WHITESPACE_REGEX, " ")
@@ -7937,7 +8220,55 @@ internal fun findQuotedMessageIndex(
         }
     }
 
+    // Pass 4: resilient word-overlap match (handles quotes truncated mid-Markdown link/code or stripped differently)
+    val queryWords = fullNorm
+        .lowercase()
+        .split(Regex("""[^a-z0-9áéíóúüñ]+"""))
+        .filter { it.length >= 3 }
+        .distinct()
+    if (queryWords.size >= 2) {
+        val minRequired = if (queryWords.size == 2) 2 else kotlin.math.ceil(queryWords.size * 0.72).toInt().coerceAtLeast(3)
+        var bestIdx = -1
+        var bestScore = 0
+        for (idx in searchOrder) {
+            val haystack = buildString {
+                append(normalizeForQuoteMatch(messages[idx].text))
+                messages[idx].voiceNote?.transcript?.let {
+                    append(' ')
+                    append(normalizeForQuoteMatch(it))
+                }
+            }.lowercase()
+            if (haystack.isEmpty()) continue
+            val matchedCount = queryWords.count { word -> haystack.contains(word) }
+            if (matchedCount >= minRequired && matchedCount > bestScore) {
+                bestScore = matchedCount
+                bestIdx = idx
+                if (matchedCount == queryWords.size) break
+            }
+        }
+        if (bestIdx >= 0) return bestIdx
+    }
+
     return -1
+}
+
+internal fun resolveInitialSearchFocusMessage(
+    messages: List<ChatMessage>,
+    focusMessageId: String?,
+    highlightQuery: String,
+): ChatMessage? {
+    if (messages.isEmpty()) return null
+    if (!focusMessageId.isNullOrBlank()) {
+        messages.firstOrNull { it.id == focusMessageId }?.let { return it }
+    }
+    val q = highlightQuery.trim()
+    if (q.isEmpty()) return null
+    return messages.lastOrNull { msg ->
+        !isSilentReply(msg) && (
+            msg.text.contains(q, ignoreCase = true) ||
+                msg.voiceNote?.transcript?.contains(q, ignoreCase = true) == true
+            )
+    }
 }
 
 private fun resolveLazyColumnIndexForMessage(

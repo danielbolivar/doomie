@@ -1,56 +1,68 @@
 <p align="center">
-  <img src="assets/icon.svg" width="76" height="76" alt="Doomie">
+  <img src="assets/icon.svg" width="82" height="82" alt="Doomie">
 </p>
 
 <h1 align="center">Doomie</h1>
 
 <p align="center">
-  A calm, native Android companion for your <strong>Hermes</strong> agents.<br>
-  Talk by text or voice notes, approve tool runs in a tap, and stay in sync from your phone.
+  <strong>Your calm, native Android home for Hermes AI agents.</strong><br>
+  Chat with agents, run multi-agent groups, track projects and routines, steer live runs by voice or text, and stay completely in control from your phone.
 </p>
 
 <p align="center">
-  <a href="https://github.com/danielbolivar/doomie/releases/latest"><strong>Download APK</strong></a>
+  <a href="https://github.com/danielbolivar/doomie/releases/latest"><strong>Download Latest APK</strong></a>
   &nbsp;·&nbsp;
-  <a href="docs/">Documentation</a>
+  <a href="docs/03-design-system-ux.md">Design System</a>
+  &nbsp;·&nbsp;
+  <a href="docs/">Docs</a>
   &nbsp;·&nbsp;
   <a href="LICENSE">MIT License</a>
 </p>
 
-## What is Doomie?
+---
 
-Doomie connects directly to your own **Hermes** server over Wi-Fi or Tailscale so you can work with your AI agents from Android without relying on third-party messaging bridges or web wrappers.
+## Why Doomie?
 
-It is designed around **Tinta** — a quiet, monochrome dark & light interface where the chrome stays out of the way and your agents' animated buddies bring warmth and personality to each conversation.
+Doomie connects directly to your own **Hermes** server over Wi-Fi or Tailscale — no third-party messaging bridges, no browser tabs, no clutter.
 
-## What you can do
+Designed around **Tinta**, Doomie keeps the interface quiet and monochrome (Dark & Light) so your conversations stay effortless to read while animated **Doomie Buddies** give every agent warmth, mood, and personality.
 
-- **Chat with all your agents, groups, and projects** — switch smoothly across *All*, *Agents*, *Groups*, and *Projects*, jump into past Telegram, routine, or Desktop threads, or search everything instantly with highlighted matches.
-- **Send fast voice notes** — tap or hold the mic to record, slide to cancel or lock hands-free, and send immediately as a playable voice note with scrubbing and `1x / 1.5x / 2x` speed. Transcribe on your Hermes server or privately offline on your phone with **Parakeet v3** (Spanish & English).
-- **Approve actions effortlessly** — review commands right inside the conversation and approve or deny in one tap, with single-use guardrails for high-risk actions and secure prompts for sensitive inputs.
-- **Notifications without the noise** — choose whether alerts come from *All agents*, *Default only*, or a *Custom* list, with *Quiet* background sync by default so there is no annoying permanent notification in your shade.
-- **Optional phone superpowers** — let your agents set alarms, timers, reminders, or read your upcoming calendar events whenever you opt in.
-- **Direct in-app updates** — distributed via GitHub Releases with automatic SHA-256 verification and one-tap upgrades.
+## Features
 
-## Getting started
+### One calm place for your entire AI workspace
+- **Agents & Groups** — talk 1:1 with specialized agents or collaborate in multi-agent group chats with `@mentions`, live turn status, and clean quiet acknowledgements.
+- **Projects & Kanban** — organize workstreams with dedicated project threads and a touch-friendly Kanban board to follow tasks from *Todo* to *Done*.
+- **Routines** — monitor scheduled automations at a glance, trigger runs on demand, pause or resume schedules, and open full run outputs right inside the app.
 
-1. **Install Doomie** — grab the latest `doomie-*-release.apk` from [GitHub Releases](https://github.com/danielbolivar/doomie/releases/latest).
-2. **Pair your Hermes server** — open Doomie and either tap your auto-discovered server on Wi-Fi / Tailscale, scan the QR code (`Hermes Desktop → Mobile` or `hermes mobile pair`), or enter your server address.
-3. **Start chatting** — your agents, groups, projects, and active conversations sync right away.
+### Voice-first & live control
+- **Fast voice notes & transcription** — tap or hold to record, slide to cancel or lock hands-free, play back inline with scrubbing and `1x / 1.5x / 2x` speed, and transcribe on your server or privately on-device in English and Spanish.
+- **Live Steer & Queue** — redirect an agent mid-turn by text or voice, or hold Send to queue follow-up instructions for right after the current run finishes.
 
-## Documentation
+### Built for real mobile reading & context
+- **Global Search straight to the message** — pull down from Home to search conversations, messages, projects, routines, and settings; tapping any match opens the chat focused directly on that message with subtle inline highlighting.
+- **Smooth Quote Jump** — swipe right on any message to quote it, tap any quoted reply to glide smoothly to the original message with a soft focus pulse, and jump right back in one tap.
+- **Share into Doomie** — share links, text, images, or files from any Android app directly into a chat draft (never auto-sent, so you can always add your own context first).
+- **Rich reading** — clean Markdown, tables, syntax-highlighted code, inline image zoom, and resilient offline outbox recovery if your connection drops mid-send.
 
-Looking for architecture details, protocol notes, or design specs?
+### Human-in-the-loop without friction
+- **One-tap Approvals & Clarify** — review sensitive tool actions and answer structured questions directly inside the chat flow, with guardrails for high-risk commands.
+- **Quiet, tailored notifications** — pick exactly which agents can notify you, with unobtrusive background sync and optional private notification previews.
+- **Optional phone actions** — let your agents set alarms, timers, reminders, or check upcoming calendar events only when you explicitly opt in.
 
-- [Hermes Connectivity & Protocol](docs/01-hermes-connectivity.md)
-- [Tech Stack, Architecture & Releases](docs/02-tech-stack-architecture.md)
-- [Design System & UX Spec](docs/03-design-system-ux.md)
+### Make Doomie yours
 
-If you want to build Doomie from source:
+<p align="center">
+  <img src="assets/app-icons.svg" alt="Doomie selectable launcher icons: Paper, Obsidian, Cobalt, Mint, Amber, Violet">
+</p>
 
-```bash
-./gradlew test :app:assembleDebug
-```
+- **6 selectable Buddy app icons** — switch your home-screen icon anytime between **Paper**, **Obsidian**, **Cobalt**, **Mint**, **Amber**, and **Violet** (plus Android themed monochrome icon support).
+- **Expressive Buddies** — customize each agent's shape and accent colour, choose a global Buddy visor tone (**Cream** by default, plus *Paper*, *Obsidian*, *Slate*, *Midnight*, and *Espresso*), and switch smoothly between **Dark** and **Light** themes.
+
+## Getting Started
+
+1. **Install** — download the latest `doomie-*-release.apk` from [GitHub Releases](https://github.com/danielbolivar/doomie/releases/latest).
+2. **Connect** — scan your Hermes pairing QR code or enter your server address (Wi-Fi or Tailscale).
+3. **Stay updated** — Doomie checks for new releases right in the app with automatic SHA-256 verification and one-tap updates.
 
 ## License
 

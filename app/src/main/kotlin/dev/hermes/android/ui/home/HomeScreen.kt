@@ -261,6 +261,8 @@ fun HomeScreen(
     onOpenProjectSession: (String, ProjectSessionSummary) -> Unit = { _, _ -> },
     onOpenKanbanTask: (String, String) -> Unit = { _, _ -> },
     onOpenMessageHit: (CachedMessageSearchHit) -> Unit = {},
+    onOpenSearchMessageHit: ((CachedMessageSearchHit, String) -> Unit)? = null,
+    onOpenSearchItem: ((HomeListItem, String) -> Unit)? = null,
     onOpenConnect: () -> Unit = {},
     runningRoutineIds: Set<String> = emptySet(),
     onEnterRoutines: () -> Unit = {},
@@ -1113,18 +1115,28 @@ fun HomeScreen(
                     onOpenKanbanTask(projectId, taskId)
                 },
                 onOpenMessageHit = { hit ->
+                    val activeQuery = searchQuery.trim()
                     MintHaptics.tap(view)
                     searchOpen = false
                     searchQuery = ""
                     onSearchQueryChanged("")
-                    onOpenMessageHit(hit)
+                    if (onOpenSearchMessageHit != null) {
+                        onOpenSearchMessageHit(hit, activeQuery)
+                    } else {
+                        onOpenMessageHit(hit)
+                    }
                 },
                 onOpenItem = { item ->
+                    val activeQuery = searchQuery.trim()
                     MintHaptics.tap(view)
                     searchOpen = false
                     searchQuery = ""
                     onSearchQueryChanged("")
-                    onOpenItem(item)
+                    if (onOpenSearchItem != null && activeQuery.isNotEmpty()) {
+                        onOpenSearchItem(item, activeQuery)
+                    } else {
+                        onOpenItem(item)
+                    }
                 },
             )
         }

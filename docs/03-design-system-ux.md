@@ -9,7 +9,7 @@
 ## 0. In Thirty Seconds
 
 - **Doomie Tinta = Pure Monochrome Ink & Paper (Dark & Light).** Flat neutral canvases (`#09090B` dark / `#FFFFFF` light) with subtle tonal surface steps (`bg → surface → surfaceElevated → surface3`). **Zero borders on cards, blocks, dock, or stage selectors.** Zero glow, zero radial halos, zero heavy boxes.
-- **Colour comes from the Buddies and meaning, never decoration.** The animated agent buddies (always with their iconic **dark visor + bright eyes/smile**) carry warmth and personality. **Electric Sky Blue** (`#60A5FA` dark / `#2563EB` light) marks links, active brand emphasis, unread counts, and quote focus. **Matte status dots** (`7 dp`, no glow) communicate state only where needed (Routines, live connectivity). **Soft amber** is reserved strictly for human-in-the-loop warnings/risk.
+- **Colour comes from the Buddies and meaning, never decoration.** The animated agent buddies (defaulting to a warm **Cream visor `#F4EFE6`** with crisp ink eyes/smile and rosy cheeks, globally customizable in Settings) carry warmth and personality. **Electric Sky Blue** (`#60A5FA` dark / `#2563EB` light) marks links, active brand emphasis, unread counts, and quote/search focus. **Matte status dots** (`7 dp`, no glow) communicate state only where needed (Routines, live connectivity). **Soft amber** is reserved strictly for human-in-the-loop warnings/risk.
 - **Full-screen editorial views over modals.** Creating entities (`Agent`, `Group`, `Project`, `Routine`), `Manage group`, `Routine detail`, `Settings`, `Connect`, and text selection (`MessageSelectOverlay`) open as calm full-screen editorial pages — never cramped tall bottom sheets.
 - **One unified interaction language across Home & Chat.** Long-press anywhere activates a **borderless Spotlight** (siblings dim to `0.34`, target lifts subtly on `surface` with `scale 1.015`) + a **finger-anchored flat Popover** with spring physics.
 - **Offline-first & optimistic by default.** Messages appear immediately on tap, audio stays playable while `"Transcribing…"`, unread badges clear locally on exit, and Room-persisted outbox messages support tap-to-recover (`Retry / Edit / Cancel`).
@@ -37,7 +37,7 @@
 | Cluttered 3-dot message buttons & Material `DropdownMenu` floating out of context | Unified **Borderless Spotlight + Finger-Anchored `Popup`** across Home and Chat; snug `8 dp` attach `Popup` above `+`; custom Compose 1.13 `TextContextMenuProvider` (`Copy · Quote`). |
 | Heavy amber `ApprovalCard` & `ClarifyCard` boxes | `ApprovalCard` → **Soft Chat Ask (sin caja)**. `ClarifyCard` → **Opción 1 · Editorial Radio** in pure monochrome contrast (white in Dark, black in Light, `0.75 dp` hairlines, zero boxes). |
 | Routines & Project Kanban additions | **Routines** live in Dock tab 5 using **R1** flat list + `7 dp` matte left status dot → full-screen detail. **Kanban** lives inside `ProjectScreen` (`Chats \| Board` switcher) using **Column Pager + S3** flat borderless tonal stage selectors (`surface → surface3`). |
-| Buddy visor polarity experiment (white face vs dark face) | **Dark visor + bright eyes/smile** confirmed as canonical Doomie buddy identity. |
+| Buddy visor & selectable app icons (v0.6.x) | **Cream (`#F4EFE6`)** adopted as the default global Buddy visor (with 6 curated global presets: `Cream · Paper · Obsidian · Slate · Midnight · Espresso`) and mirrored 1:1 across 6 selectable plush `MidnightMintBuddy` adaptive launcher icons. |
 
 ---
 
@@ -112,9 +112,10 @@ All composables read from `Tinta.colors` (never hardcode hex values or dark-only
 
 ---
 
-## 4. The Buddy
+## 4. The Buddy & App Icons
 
-- **Canonical Anatomy:** Soft matte coloured body (classic, circle, cat, diamond, cloud, hex) with subtle darker bottom shade, ears/antenna, and the signature **dark visor (`#0B0D12`) with bright `#F8FAFC` eyes/smile** and subtle rosy cheeks.
+- **Canonical Anatomy:** Plush rounded matte coloured body (`classic`, `circle`, `cat`, `diamond`, `cloud`, `hex`, `cube`, `triangle`) with clipped lower chin depth (`lerp(body, Black, 0.22)`), oval ears/antenna (`lerp(body, Black, 0.40)` + bright antenna tip), capsule visor defaulting to warm **Cream (`#F4EFE6`)** with a crisp `1.1` hairline border (`#1F09090B`), subtle rosy cheek blush (`#E11D48` @ 24–29% on light visors, `#FF8FA3` @ 45% on dark visors), and high-contrast pill eyes + smile (`#09090B` ink on light visors, `#F8FAFC` on dark visors).
+- **Global Buddy Visor Presets:** Configured once for all buddies in **Settings → Appearance** across 6 curated swatches: `Cream` (`#F4EFE6`, default), `Paper` (`#FFFFFF`), `Obsidian` (`#09090B`), `Slate` (`#1E293B`), `Midnight` (`#172554`), and `Espresso` (`#271C19`).
 - **No heavy disc on canvases:** On Home, Chat, Approvals, and Onboarding, buddies float cleanly (`showDisc = false`).
 - **Hero Shared Element:** `sharedBuddyElement("buddy-<key>")` smoothly morphs the buddy from Home rows into both **ChatScreen** and **ProjectScreen** top bars.
 - **Moods (mapped to live Hermes events):** `IDLE`, `LISTENING`, `THINKING`, `USING_TOOL`, `WAITING_APPROVAL`, `SPEAKING`, `HAPPY`, `SLEEPING`.
@@ -123,6 +124,23 @@ All composables read from `Tinta.colors` (never hardcode hex values or dark-only
   - Body & gear `Path` objects are cached per `(shape, size)` rather than allocated per frame.
   - Light-mode accessory highlights adapt luminance so antenna tips and thinking dots remain crisp on `#FFFFFF`.
   - Uploaded photo avatars (`AgentAvatar`) decode off the main thread into a shared LRU `ImageBitmap` cache with `inSampleSize`, preserving subtle mood indicators (e.g. amber ring on `WAITING_APPROVAL`).
+
+### 4.1. Selectable Launcher App Icons (`DoomieAppIcon`)
+
+<p align="center">
+  <img src="../assets/app-icons.svg" alt="Doomie selectable launcher icons: Paper, Obsidian, Cobalt, Mint, Amber, Violet" />
+</p>
+
+All 6 selectable launcher icons (`<activity-alias>` entries in `AndroidManifest.xml`, selectable under **Settings → Appearance → App icon**) share the **exact `120 × 120` `MidnightMintBuddy` geometry** mapped into Android's `108 × 108 dp` adaptive safe zone (`scale = 0.62`, `translate = (16.8, 18.04)`), including `<clip-path>` chin depth, `#F4EFE6` Cream visor with subtle border, rosy cheek blush, and `#09090B` pill eyes + smile — keeping Settings previews and actual home-screen icons **1:1 identical** (plus a matching plush monochrome silhouette in `ic_launcher_monochrome.xml` for Android Themed Icons).
+
+| Variant | Background | Body | Chin Depth | Ears / Stem | Antenna Tip | Visor & Features |
+|---|---|---|---|---|---|---|
+| **Paper** *(default)* | `#F7F7F5` | `#09090B` | `#000000` | `#27272A` | `#09090B` | Cream `#F4EFE6` · `#09090B` ink |
+| **Obsidian** | `#0B0B0E` | `#F4F4F5` | `#BEBEBF` | `#929293` | `#FCFCFC` | Cream `#F4EFE6` · `#09090B` ink |
+| **Cobalt** | `#0B1324` | `#60A5FA` | `#4B81C3` | `#3A6396` | `#D2E6FE` | Cream `#F4EFE6` · `#09090B` ink |
+| **Mint** | `#0A1D17` | `#34D399` | `#29A577` | `#1F7F5C` | `#C6F3E2` | Cream `#F4EFE6` · `#09090B` ink |
+| **Amber** | `#1A140C` | `#F59E0B` | `#BF7B09` | `#935F07` | `#FCE4BB` | Cream `#F4EFE6` · `#09090B` ink |
+| **Violet** | `#141024` | `#A78BFA` | `#826CC3` | `#645396` | `#E6DFFE` | Cream `#F4EFE6` · `#09090B` ink |
 
 ---
 
@@ -169,7 +187,8 @@ flowchart TD
   - Inline links use **Electric Sky Blue** (`colors.accent`) + underline.
   - Inline Markdown images are **tappable** and open the animated fullscreen pinch-to-zoom viewer (animated double-tap zoom + rubber-band spring-back on swipe-down).
   - Code blocks and column-aligned tables display a subtle right-edge fade when horizontally scrollable, and never collide with swipe-right-to-quote.
-  - **Quoted replies** render with a sleek Electric Sky Blue left bar inside the bubble; tapping the quote smoothly scrolls to the original message and flashes a brief blue highlight.
+  - **Quoted replies & smooth jump:** Quoted replies render with a sleek Electric Sky Blue left bar and subtle `↗` cue inside the bubble (and are also tappable from the composer reply bar). Tapping jumps smoothly to the original message centered at ~28% from the top of the viewport, flashes a subtle flat editorial focus pulse **after** arrival, and offers a floating **`Return to quote ↓`** pill to glide right back.
+  - **Global Search → Clean Chat Focus:** Opening a message hit or matched conversation from Home's global search lands directly on the matched message (centered smoothly, zero extra search bar chrome) with soft row selection and subtle translucent inline text highlighting across user bubbles, agent Markdown, and voice transcripts.
   - **Sticky Date Pill:** Appears discreetly at top-center while scrolling long chats (`Today`, `Yesterday`, `Dec 11`) and fades out 800 ms after scroll settles.
   - **Jump-to-bottom (`↓`) & auto-scroll:** `LazyColumn` carries generous bottom padding (`28 dp`) above `EdgeFadeOverlay`; `stickToBottom` tracks streaming chunks, tool steps, keyboard viewport shrink, and final completion frame (`withFrameNanos`) without ever fighting manual upward scrolling.
 - **Human-in-the-Loop (Sin caja):**
@@ -228,5 +247,5 @@ Before shipping any new UI screen or component in Doomie, verify:
 - [ ] Every interactive control meets the **`44 dp` minimum touch target**?
 - [ ] No Material3 `DropdownMenu` used for contextual or bottom-anchored popovers (use `Popup` + `PopupPositionProvider`)?
 - [ ] Every state/overlay transition animates cleanly (cached state inside `AnimatedVisibility` so exit never flashes empty)?
-- [ ] Buddy uses the canonical **dark visor + bright features**, and no unused infinite animations run in `IDLE`?
+- [ ] Buddy respects `LocalGlobalBuddyVisorColor` (default **Cream `#F4EFE6`**), and no unused infinite animations run in `IDLE`?
 - [ ] All user-visible copy is plain **English**, **sentence case**, zero emoji, and `tnum` on dynamic numbers?

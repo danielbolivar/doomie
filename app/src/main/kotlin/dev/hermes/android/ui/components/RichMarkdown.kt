@@ -709,6 +709,35 @@ fun rememberCoilImageModel(source: String): Any {
 }
 
 val LocalMentionAccents = compositionLocalOf<Map<String, Color>> { emptyMap() }
+val LocalSearchHighlightQuery = compositionLocalOf { "" }
+
+internal fun applySearchHighlight(
+    base: AnnotatedString,
+    query: String,
+    accent: Color,
+    isDark: Boolean,
+): AnnotatedString {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty() || base.text.isEmpty()) return base
+    val lowerText = base.text.lowercase()
+    val lowerQuery = cleanQuery.lowercase()
+    var matchIdx = lowerText.indexOf(lowerQuery)
+    if (matchIdx < 0) return base
+    val highlightBg = accent.copy(alpha = if (isDark) 0.22f else 0.16f)
+    val highlightFg = if (isDark) androidx.compose.ui.graphics.lerp(accent, Color.White, 0.28f) else accent
+    val highlightStyle = SpanStyle(
+        color = highlightFg,
+        background = highlightBg,
+        fontWeight = FontWeight.SemiBold,
+    )
+    return buildAnnotatedString {
+        append(base)
+        while (matchIdx >= 0) {
+            addStyle(highlightStyle, matchIdx, matchIdx + cleanQuery.length)
+            matchIdx = lowerText.indexOf(lowerQuery, startIndex = matchIdx + cleanQuery.length)
+        }
+    }
+}
 
 private val MENTION_TOKEN_REGEX = Regex("@([A-Za-z0-9][A-Za-z0-9._:-]*)")
 
@@ -971,14 +1000,23 @@ fun buildMentionAnnotatedString(
     isDark: Boolean,
     autoLinkUrls: Boolean = true,
     linkColor: Color = defaultAccent,
-): AnnotatedString = buildAnnotatedString {
-    appendTextWithMentions(
-        text = text,
-        mentionAccents = mentionAccents,
-        defaultAccent = defaultAccent,
+    highlightQuery: String = "",
+): AnnotatedString {
+    val base = buildAnnotatedString {
+        appendTextWithMentions(
+            text = text,
+            mentionAccents = mentionAccents,
+            defaultAccent = defaultAccent,
+            isDark = isDark,
+            autoLinkUrls = autoLinkUrls,
+            linkColor = linkColor,
+        )
+    }
+    return applySearchHighlight(
+        base = base,
+        query = highlightQuery,
+        accent = defaultAccent,
         isDark = isDark,
-        autoLinkUrls = autoLinkUrls,
-        linkColor = linkColor,
     )
 }
 
@@ -1012,8 +1050,9 @@ fun buildInlineAnnotatedString(
 ): AnnotatedString {
     val colors = Tinta.colors
     val mentionAccents = LocalMentionAccents.current
-    return remember(spans, colors, codeBackground, mentionAccents) {
-        buildAnnotatedString {
+    val highlightQuery = LocalSearchHighlightQuery.current
+    return remember(spans, colors, codeBackground, mentionAccents, highlightQuery) {
+        val base = buildAnnotatedString {
             spans.forEach { span ->
                 when (span) {
                     is InlineSpan.Text -> appendTextWithMentions(
@@ -1083,5 +1122,11 @@ fun buildInlineAnnotatedString(
                 }
             }
         }
+        applySearchHighlight(
+            base = base,
+            query = highlightQuery,
+            accent = colors.accent,
+            isDark = colors.isDark,
+        )
     }
 }

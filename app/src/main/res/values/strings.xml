@@ -188,6 +188,8 @@
     <string name="chat_replying_to">Replying to %1$s</string>
     <string name="chat_clear_quote">Clear quote</string>
     <string name="chat_jump_to_quoted">Jump to quoted message</string>
+    <string name="chat_return_to_quote">Return to quote</string>
+    <string name="chat_quoted_not_loaded">Original message is outside loaded history</string>
     <string name="chat_voice_note">Voice note</string>
     <string name="chat_voice_play">Play voice note</string>
     <string name="chat_voice_pause">Pause voice note</string>
