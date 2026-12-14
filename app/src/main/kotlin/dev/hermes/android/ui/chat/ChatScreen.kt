@@ -2385,8 +2385,9 @@ fun ChatScreen(
                             verticalAlignment = if (isDictating) Alignment.CenterVertically else Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(if (isDictating) 10.dp else 6.dp),
                         ) {
-                        // Keep BasicTextField mounted (readOnly + alpha=0) while dictating so tapping/holding Mic
-                        // with the soft keyboard open NEVER dismisses the IME or shifts the button away from the finger.
+                        // Keep BasicTextField mounted (alpha=0, readOnly=false) while dictating so tapping/holding
+                        // Mic with the soft keyboard open NEVER tears down the IME TextInputSession or auto-hides
+                        // the keyboard (onValueChange ignores edits while isDictating == true).
                         Box(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.CenterStart,
@@ -2473,7 +2474,10 @@ fun ChatScreen(
                                                     lastSubmittedDraft = null
                                                 }
                                             },
-                                            readOnly = isDictating,
+                                            // Keep readOnly = false during dictation: switching readOnly to true causes
+                                            // Compose CoreTextField to stopInput() and auto-hide the soft keyboard.
+                                            // onValueChange already returns early while isDictating == true.
+                                            readOnly = false,
                                             onTextLayout = { layout -> composerTextLayout = layout },
                                             maxLines = Int.MAX_VALUE,
                                             keyboardOptions = KeyboardOptions(

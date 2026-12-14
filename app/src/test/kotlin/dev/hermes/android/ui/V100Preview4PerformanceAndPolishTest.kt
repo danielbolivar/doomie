@@ -1,20 +1,28 @@
 package dev.hermes.android.ui
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import dev.hermes.android.MainActivity
 import dev.hermes.android.R
 import dev.hermes.android.core.model.BuddyMood
 import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.ChatSession
+import dev.hermes.android.core.model.HomeItemKind
 import dev.hermes.android.core.model.ThemeMode
 import dev.hermes.android.core.updater.ReleaseChangelogEntry
 import dev.hermes.android.data.InlineSpan
+import dev.hermes.android.ui.chat.ChatScreen
 import dev.hermes.android.ui.chat.ViewportShrinkScrollAction
 import dev.hermes.android.ui.chat.shouldAutoScrollOnViewportShrink
 import dev.hermes.android.ui.components.AgentAvatar
@@ -30,6 +38,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -207,6 +216,56 @@ class V100Preview4PerformanceAndPolishTest {
                 shrinkPx = 540,
                 stickToBottom = false,
             ),
+        )
+    }
+
+    @Test
+    fun startingVoiceRecording_doesNotAutoHideSoftKeyboardAndPreservesImeSession() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        var hideCount = 0
+        var started = false
+        val fakeKeyboard = object : SoftwareKeyboardController {
+            override fun show() = Unit
+            override fun hide() {
+                hideCount += 1
+            }
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalSoftwareKeyboardController provides fakeKeyboard) {
+                MidnightMintTheme(themeMode = ThemeMode.DARK) {
+                    ChatScreen(
+                        session = ChatSession(
+                            id = "s-voice-ime",
+                            kind = HomeItemKind.AGENT,
+                            targetId = "chief",
+                            title = "Chief of Staff",
+                            subtitle = "Ready",
+                        ),
+                        onBack = {},
+                        onSendMessage = { _, _ -> },
+                        onSteer = {},
+                        onStop = {},
+                        onRespondApproval = {},
+                        onStartDictation = { started = true },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer_mic_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue("Voice recording should start on mic tap", started)
+        assertEquals(
+            "Soft keyboard must NOT auto-hide when starting voice recording",
+            0,
+            hideCount,
+        )
+        // Composer input must remain mounted and editable (readOnly=false) so Compose never stops IME input
+        val semanticsNode = composeRule.onNodeWithTag("chat_composer_input").fetchSemanticsNode()
+        assertTrue(
+            "Composer BasicTextField must stay editable (readOnly=false) so IME stays open while recording",
+            semanticsNode.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.IsEditable) { true } == true,
         )
     }
 }
