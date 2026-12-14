@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -173,6 +174,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -3124,13 +3127,23 @@ fun ChatScreen(
             }
             }
 
-            // Subtle bottom edge dissolve right above composer
-            EdgeFadeOverlay(
-                color = colors.bg,
-                fromBottom = true,
-                height = 52.dp,
-                modifier = Modifier.align(Alignment.BottomCenter),
+            // Subtle bottom edge dissolve right above composer — only visible when messages extend below
+            val bottomFadeAlpha by animateFloatAsState(
+                targetValue = if (session.messages.isNotEmpty() && listState.canScrollForward) 1f else 0f,
+                animationSpec = tween(durationMillis = 160),
+                label = "chat_bottom_fade_alpha",
             )
+            if (bottomFadeAlpha > 0.01f) {
+                EdgeFadeOverlay(
+                    color = colors.bg,
+                    fromBottom = true,
+                    height = 24.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = bottomFadeAlpha }
+                        .testTag("chat_bottom_edge_fade"),
+                )
+            }
 
             // Discreet sticky floating date pill while scrolling long conversations
             AnimatedVisibility(
@@ -5177,13 +5190,49 @@ private fun ChatMessageRow(
                 val hasTools = message.toolSteps.isNotEmpty()
                 val isActivelyWorking = message.isStreaming || message.toolSteps.any { it.isRunning }
                 val hideStreamingDraft = !streamRepliesLive && message.isStreaming
+                val reducedMotion = LocalReducedMotion.current
+                var wasHiddenStreaming by remember(message.id) { mutableStateOf(hideStreamingDraft) }
+                if (hideStreamingDraft) {
+                    wasHiddenStreaming = true
+                }
+                val showInlineThinking = message.isStreaming && (message.text.isBlank() || hideStreamingDraft) && !hasTools && !hasThinking
+                val shouldRevealReply = message.text.isNotBlank() && !hideStreamingDraft
 
-                if (message.isStreaming && (message.text.isBlank() || hideStreamingDraft) && !hasTools && !hasThinking) {
+                // Option 5 · Blur-to-Crisp Ink Settle when a completed reply transitions out of Thinking…
+                val inkReveal = remember(message.id) {
+                    Animatable(if (wasHiddenStreaming && !reducedMotion) 0f else 1f)
+                }
+                LaunchedEffect(message.id, shouldRevealReply, wasHiddenStreaming, reducedMotion) {
+                    if (shouldRevealReply && wasHiddenStreaming) {
+                        if (reducedMotion) {
+                            inkReveal.snapTo(1f)
+                        } else {
+                            inkReveal.snapTo(0f)
+                            inkReveal.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = 360,
+                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                                ),
+                            )
+                        }
+                        wasHiddenStreaming = false
+                    } else if (!wasHiddenStreaming && inkReveal.value < 1f) {
+                        inkReveal.snapTo(1f)
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showInlineThinking,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+                ) {
                     // C1 Before first token (or while waiting for complete reply in non-streaming mode)
                     val liveLabel = activeToolLabel?.let { stringResource(R.string.chat_status_using_tool, it) }
                         ?: stringResource(R.string.chat_status_thinking)
                     C1ThinkingInline(label = liveLabel)
-                } else if (hasThinking || hasTools) {
+                }
+                if (!showInlineThinking && (hasThinking || hasTools)) {
                     // C1 Quiet 1-line tool & reasoning summary expanding 1 single flat level (thin left rail)
                     C1QuietActivityRow(
                         messageId = message.id,
@@ -5202,10 +5251,34 @@ private fun ChatMessageRow(
                     )
                 }
 
-                if (message.text.isNotBlank() && !hideStreamingDraft) {
+                if (shouldRevealReply) {
+                    val progress = inkReveal.value
+                    val settleModifier = if (progress < 0.999f) {
+                        val blurDp = ((1f - progress) * 7f).dp
+                        val fadeAlpha = (progress / 0.82f).coerceIn(0f, 1f)
+                        val scale = 0.985f + 0.015f * progress
+                        Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (blurDp > 0.05.dp) {
+                                    Modifier.blur(blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .graphicsLayer {
+                                alpha = fadeAlpha
+                                scaleX = scale
+                                scaleY = scale
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                translationY = (1f - progress) * 4.dp.toPx()
+                            }
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
                     RichMarkdown(
                         markdown = message.text,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = settleModifier,
                         textColor = colors.ink,
                         onImageClick = onImageClick,
                     )
@@ -5220,8 +5293,18 @@ private fun ChatMessageRow(
                         }
                     }
                     if (exactTimeLabel.isNotBlank() || !usageText.isNullOrBlank()) {
+                        val metaAlpha = if (inkReveal.value < 0.999f) {
+                            ((inkReveal.value - 0.32f) / 0.68f).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (metaAlpha < 0.999f) Modifier.graphicsLayer { alpha = metaAlpha }
+                                    else Modifier,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {

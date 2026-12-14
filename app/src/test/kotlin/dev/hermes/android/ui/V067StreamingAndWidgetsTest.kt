@@ -422,5 +422,7 @@ class V067StreamingAndWidgetsTest {
 
         // Composer must stay clean — stale echo must NOT resurrect the sent message
         composeRule.onNodeWithText("Cual es mi nombre?").assertDoesNotExist()
+        // At the bottom of a short chat, the bottom edge fade stays hidden so timestamps are never dimmed
+        composeRule.onNodeWithTag("chat_bottom_edge_fade").assertDoesNotExist()
     }
 }
