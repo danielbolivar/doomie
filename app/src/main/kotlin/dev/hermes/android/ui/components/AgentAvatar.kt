@@ -75,6 +75,10 @@ fun AgentAvatar(
     micAmplitude: Float = 0f,
     contentDescription: String? = null,
     onClick: (() -> Unit)? = null,
+    interactiveBoop: Boolean = false,
+    boopTriggerTick: Int = 0,
+    forcedBoopReaction: BuddyBoopReaction? = null,
+    onBoop: ((BuddyBoopReaction) -> Unit)? = null,
 ) {
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
     val cacheKey = avatarDataUrl?.let { "${it.hashCode()}:${it.length}:$targetPx" }
@@ -151,6 +155,10 @@ fun AgentAvatar(
                 shape = buddyShape,
                 animationSeed = animationSeed,
                 contentDescription = contentDescription,
+                interactiveBoop = interactiveBoop && onClick == null,
+                boopTriggerTick = boopTriggerTick,
+                forcedBoopReaction = forcedBoopReaction,
+                onBoop = onBoop,
             )
         }
     }

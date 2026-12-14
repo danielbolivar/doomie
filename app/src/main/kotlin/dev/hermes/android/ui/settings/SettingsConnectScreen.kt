@@ -236,6 +236,7 @@ fun SettingsConnectScreen(
     onSetShowUsageMetrics: (Boolean) -> Unit = {},
     onSetStreamRepliesLive: (Boolean) -> Unit = {},
     onSetShowSilentAcknowledgements: (Boolean) -> Unit = {},
+    onSetHapticFeedbackEnabled: (Boolean) -> Unit = {},
     onSetTimeFormatMode: (TimeFormatMode) -> Unit = {},
     onOpenChangelog: () -> Unit = {},
     onSetBusySendBehavior: (BusySendBehavior) -> Unit = {},
@@ -740,6 +741,7 @@ fun SettingsConnectScreen(
                                 onSetShowUsageMetrics = onSetShowUsageMetrics,
                                 onSetStreamRepliesLive = onSetStreamRepliesLive,
                                 onSetShowSilentAcknowledgements = onSetShowSilentAcknowledgements,
+                                onSetHapticFeedbackEnabled = onSetHapticFeedbackEnabled,
                                 onSetTimeFormatMode = onSetTimeFormatMode,
                             )
                         }
@@ -1027,6 +1029,7 @@ private fun AppearanceSubpageContent(
     onSetShowUsageMetrics: (Boolean) -> Unit,
     onSetStreamRepliesLive: (Boolean) -> Unit,
     onSetShowSilentAcknowledgements: (Boolean) -> Unit,
+    onSetHapticFeedbackEnabled: (Boolean) -> Unit = {},
     onSetTimeFormatMode: (TimeFormatMode) -> Unit = {},
 ) {
     val view = LocalView.current
@@ -1268,6 +1271,9 @@ private fun AppearanceSubpageContent(
                     shape = previewShape,
                     animationSeed = "appearance-visor-preview",
                     showDisc = false,
+                    interactiveBoop = true,
+                    boopTriggerTick = visorBounceTick,
+                    modifier = Modifier.testTag("appearance_visor_preview_buddy"),
                 )
                 AnimatedVisibility(
                     visible = visorFeedbackLabel != null,
@@ -1472,6 +1478,18 @@ private fun AppearanceSubpageContent(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
+            CapabilitySwitchRow(
+                icon = Icons.Rounded.GraphicEq,
+                title = stringResource(R.string.settings_haptics_title),
+                subtitle = stringResource(R.string.settings_haptics_desc),
+                checked = settings.hapticFeedbackEnabled,
+                testTag = "settings_haptics_switch",
+                onCheckedChange = { enabled ->
+                    MintHaptics.isEnabled = enabled
+                    if (enabled) MintHaptics.toggle(view, true)
+                    onSetHapticFeedbackEnabled(enabled)
+                },
+            )
             CapabilitySwitchRow(
                 icon = Icons.Rounded.AutoAwesome,
                 title = stringResource(R.string.settings_stream_replies_title),

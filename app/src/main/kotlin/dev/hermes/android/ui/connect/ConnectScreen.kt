@@ -1,7 +1,15 @@
 package dev.hermes.android.ui.connect
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,6 +86,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,6 +97,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -119,6 +129,7 @@ import dev.hermes.android.data.ErrorCtaAction
 import dev.hermes.android.data.StoredSettings
 import dev.hermes.android.data.UserErrorMapper
 import dev.hermes.android.ui.components.AgentAvatar
+import dev.hermes.android.ui.components.BuddyBoopReaction
 import dev.hermes.android.ui.components.MidnightMintBuddy
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
@@ -157,6 +168,7 @@ fun ConnectScreen(
     onCancelConnect: () -> Unit,
     onTogglePrivateNotifications: (Boolean) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit = {},
+    onSetGlobalBuddyVisorHex: (Long) -> Unit = {},
     onSetNotificationScope: (NotificationScope) -> Unit = {},
     onDisconnect: () -> Unit = {},
     onSeeChats: () -> Unit,
@@ -398,6 +410,7 @@ fun ConnectScreen(
                     mood = if (isOnline) BuddyMood.HAPPY else BuddyMood.IDLE,
                     size = 72.dp,
                     showDisc = false,
+                    interactiveBoop = true,
                     contentDescription = stringResource(R.string.connect_hermes_status_cd),
                 )
 
@@ -597,41 +610,62 @@ fun ConnectScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 3-step onboarding progress pills
+            // Borderless 3-step onboarding pill indicator (active step expands smoothly)
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 36.dp, vertical = 4.dp)
+                    .padding(vertical = 8.dp)
                     .testTag("onboarding_step_bar"),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (stepIdx in 1..3) {
+                    val isCurrent = stepIdx == activeOnboardingStep
+                    val isDone = stepIdx < activeOnboardingStep
+                    val pillWidth by animateDpAsState(
+                        targetValue = if (isCurrent) 42.dp else 22.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "ob-step-pill-$stepIdx",
+                    )
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(3.dp)
+                            .width(pillWidth)
+                            .height(5.dp)
                             .clip(CircleShape)
                             .background(
-                                if (stepIdx <= activeOnboardingStep) colors.primary else colors.surfaceElevated,
+                                when {
+                                    isCurrent -> colors.primary
+                                    isDone -> colors.inkMuted
+                                    else -> colors.surfaceElevated
+                                },
                             ),
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
-
-            MidnightMintBuddy(
-                mood = heroMood,
-                size = 104.dp,
-                showDisc = false,
-                contentDescription = stringResource(R.string.connect_buddy_ready_cd),
-            )
-
             Spacer(modifier = Modifier.height(16.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(124.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                MidnightMintBuddy(
+                    mood = heroMood,
+                    size = 104.dp,
+                    showDisc = false,
+                    interactiveBoop = true,
+                    animationSeed = "onboarding-hero-buddy",
+                    contentDescription = stringResource(R.string.connect_buddy_ready_cd),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (!canNavigateBack) {
                 Text(
@@ -644,7 +678,7 @@ fun ConnectScreen(
 
             Text(
                 text = stringResource(R.string.connect_connect_title),
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = colors.ink,
                 textAlign = TextAlign.Center,
             )
@@ -660,18 +694,18 @@ fun ConnectScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkMuted,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 8.dp),
             )
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Button(
                 onClick = {
-                    MintHaptics.tap(view)
                     onOpenQrScanner()
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(MintTouch.std)
+                    .height(54.dp)
                     .testTag("scan_qr_button"),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
@@ -683,51 +717,33 @@ fun ConnectScreen(
                     imageVector = Icons.Rounded.QrCodeScanner,
                     contentDescription = null,
                     tint = colors.onPrimary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
                 Spacer(modifier = Modifier.size(10.dp))
                 Text(
                     text = stringResource(R.string.connect_scan_qr),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            Text(
-                text = stringResource(R.string.connect_scan_qr_hint),
-                style = HermesMonoStyle.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                color = colors.inkMuted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Button(
-                onClick = {
-                    MintHaptics.tap(view)
-                    showManualSheet = true
-                },
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(MintTouch.std)
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .clickable {
+                        showManualSheet = true
+                    }
                     .testTag("enter_address_button"),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.surface,
-                    contentColor = colors.ink,
-                ),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.size(10.dp))
                 Text(
                     text = stringResource(R.string.connect_enter_manually),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = colors.inkSecondary,
                 )
             }
 
@@ -1312,11 +1328,21 @@ fun ConnectScreen(
         }
     }
 
-    // 3. Connecting progress sheet
+    // 3. Connecting progress & Step 2/3 Celebration + Optional Visor Picker sheet
     if (showConnectingSheet && (isConnectingFlow || connectSteps.isNotEmpty())) {
         val hasError = connectSteps.any { !it.error.isNullOrBlank() }
         val allDone = connectSteps.isNotEmpty() && connectSteps.all { it.isDone }
         val connectingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var showVisorPickerStep by rememberSaveable(allDone) { mutableStateOf(false) }
+        var celebrationBoopTick by remember { mutableIntStateOf(0) }
+        var visorWinkTick by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(allDone) {
+            if (allDone) {
+                MintHaptics.confirm(view)
+                celebrationBoopTick++
+            }
+        }
 
         ModalBottomSheet(
             onDismissRequest = {
@@ -1325,7 +1351,7 @@ fun ConnectScreen(
                 }
             },
             sheetState = connectingSheetState,
-            containerColor = colors.surface,
+            containerColor = colors.bg,
             contentColor = colors.ink,
             shape = RoundedCornerShape(topStart = MintShapes.xl, topEnd = MintShapes.xl),
         ) {
@@ -1340,257 +1366,429 @@ fun ConnectScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                MidnightMintBuddy(
-                    mood = when {
-                        allDone -> BuddyMood.HAPPY
-                        hasError -> BuddyMood.WAITING_APPROVAL
-                        else -> BuddyMood.THINKING
-                    },
-                    size = 88.dp,
-                    showDisc = false,
-                )
+                if (!allDone) {
+                    MidnightMintBuddy(
+                        mood = if (hasError) BuddyMood.WAITING_APPROVAL else BuddyMood.THINKING,
+                        size = 92.dp,
+                        showDisc = false,
+                        interactiveBoop = true,
+                    )
 
-                Text(
-                    text = when {
-                        allDone -> stringResource(R.string.connect_result_connected)
-                        hasError -> stringResource(R.string.connect_result_failed)
-                        else -> stringResource(R.string.connect_result_connecting)
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.ink,
-                )
+                    Text(
+                        text = if (hasError) {
+                            stringResource(R.string.connect_result_failed)
+                        } else {
+                            stringResource(R.string.connect_result_connecting)
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink,
+                    )
 
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    connectSteps.forEach { step ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            step.isDone -> colors.primary
-                                            !step.error.isNullOrBlank() -> colors.danger.copy(alpha = 0.14f)
-                                            else -> colors.surfaceElevated
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        connectSteps.forEach { step ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                when {
-                                    step.isDone -> Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = colors.onPrimary,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    !step.error.isNullOrBlank() -> Icon(
-                                        imageVector = Icons.Rounded.ErrorOutline,
-                                        contentDescription = stringResource(R.string.connect_step_failed),
-                                        tint = colors.danger,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    step.isActive -> CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.ink,
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                step.isDone -> colors.primary
+                                                !step.error.isNullOrBlank() -> colors.danger.copy(alpha = 0.14f)
+                                                else -> colors.surfaceElevated
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        step.isDone -> Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = colors.onPrimary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        !step.error.isNullOrBlank() -> Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = stringResource(R.string.connect_step_failed),
+                                            tint = colors.danger,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        step.isActive -> CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.ink,
+                                        )
+                                    }
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = step.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (step.isDone || step.isActive || !step.error.isNullOrBlank()) colors.ink else colors.inkMuted,
-                                )
-                                if (!step.error.isNullOrBlank()) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = step.error,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.danger,
+                                        text = step.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (step.isDone || step.isActive || !step.error.isNullOrBlank()) colors.ink else colors.inkMuted,
                                     )
+                                    if (!step.error.isNullOrBlank()) {
+                                        Text(
+                                            text = step.error,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.danger,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if (hasError && resolvedFeedback != null) {
-                    ConnectFeedbackBanner(
-                        feedback = resolvedFeedback.copy(isError = true),
-                        onAction = { action ->
-                            showConnectingSheet = false
-                            val retryUrl = lastAttemptedUrl?.takeIf { it.isNotBlank() }
-                                ?: settings.serverUrl.takeIf { it.isNotBlank() }
-                            when (action) {
-                                ErrorCtaAction.RETRY -> {
-                                    if (retryUrl != null) {
-                                        onInspectServer(retryUrl)
-                                        authTargetUrl = retryUrl
-                                        authSheetMode = AuthSheetMode.CHOOSER
-                                    } else {
-                                        showManualSheet = true
+                    if (hasError && resolvedFeedback != null) {
+                        ConnectFeedbackBanner(
+                            feedback = resolvedFeedback.copy(isError = true),
+                            onAction = { action ->
+                                showConnectingSheet = false
+                                val retryUrl = lastAttemptedUrl?.takeIf { it.isNotBlank() }
+                                    ?: settings.serverUrl.takeIf { it.isNotBlank() }
+                                when (action) {
+                                    ErrorCtaAction.RETRY -> {
+                                        if (retryUrl != null) {
+                                            onInspectServer(retryUrl)
+                                            authTargetUrl = retryUrl
+                                            authSheetMode = AuthSheetMode.CHOOSER
+                                        } else {
+                                            showManualSheet = true
+                                        }
                                     }
-                                }
-                                ErrorCtaAction.REAUTHENTICATE -> {
-                                    if (retryUrl != null) {
-                                        isReauthFlow = true
-                                        authTargetUrl = retryUrl
-                                        authSheetMode = AuthSheetMode.TOKEN
-                                    } else {
-                                        showManualSheet = true
+                                    ErrorCtaAction.REAUTHENTICATE -> {
+                                        if (retryUrl != null) {
+                                            isReauthFlow = true
+                                            authTargetUrl = retryUrl
+                                            authSheetMode = AuthSheetMode.TOKEN
+                                        } else {
+                                            showManualSheet = true
+                                        }
                                     }
+                                    ErrorCtaAction.CHECK_SERVER -> showManualSheet = true
                                 }
-                                ErrorCtaAction.CHECK_SERVER -> showManualSheet = true
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
 
                 if (allDone) {
-                    // Step 3 Ready — celebrate synced buddies + instant Appearance & Notifications quick setup
-                    if (agents.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            agents.take(4).forEach { agent ->
-                                AgentAvatar(
-                                    mood = BuddyMood.HAPPY,
-                                    size = 42.dp,
-                                    accentColor = Color(agent.accentHex),
-                                    avatarDataUrl = agent.avatarDataUrl,
-                                    buddyShape = agent.buddyShape,
-                                    animationSeed = agent.id,
-                                    showDisc = false,
+                    AnimatedContent(
+                        targetState = showVisorPickerStep,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+                        label = "onboarding-complete-step",
+                    ) { pickingVisor ->
+                        if (!pickingVisor) {
+                            // Step 2: Instant Joyful Handshake
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                val connectedGreen = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(connectedGreen.copy(alpha = 0.14f))
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(connectedGreen),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.connect_all_connected_badge),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = connectedGreen,
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(132.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.surface.copy(alpha = 0.72f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    MidnightMintBuddy(
+                                        mood = BuddyMood.HAPPY,
+                                        size = 104.dp,
+                                        showDisc = false,
+                                        interactiveBoop = true,
+                                        boopTriggerTick = celebrationBoopTick,
+                                        forcedBoopReaction = BuddyBoopReaction.JOYFUL_HOP,
+                                        animationSeed = "onboarding-celebrate-buddy",
+                                    )
+                                }
+
+                                Text(
+                                    text = stringResource(R.string.connect_ready_title),
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.ink,
+                                    textAlign = TextAlign.Center,
                                 )
-                            }
-                        }
-                        Text(
-                            text = if (agents.size == 1) {
-                                stringResource(R.string.connect_agents_ready_one)
-                            } else {
-                                stringResource(R.string.connect_agents_ready_many, agents.size)
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.inkSecondary,
-                        )
-                    }
+                                Text(
+                                    text = stringResource(R.string.connect_ready_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkMuted,
+                                    textAlign = TextAlign.Center,
+                                )
 
-                    // Quick theme + notification preference pills right before entering
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(MintShapes.md))
-                            .background(colors.surfaceElevated)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.connect_theme_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.inkSecondary,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    ThemeMode.SYSTEM to stringResource(R.string.settings_theme_auto),
-                                    ThemeMode.DARK to stringResource(R.string.settings_theme_dark),
-                                    ThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
-                                ).forEach { (mode, label) ->
-                                    val selected = settings.themeMode == mode
-                                    Box(
+                                if (agents.isNotEmpty()) {
+                                    Column(
                                         modifier = Modifier
-                                            .tintaMinTouchTarget()
-                                            .clip(CircleShape)
-                                            .background(if (selected) colors.primary else colors.surface)
-                                            .clickable {
-                                                MintHaptics.segmentTick(view)
-                                                onSetThemeMode(mode)
-                                            }
-                                            .padding(horizontal = 10.dp),
-                                        contentAlignment = Alignment.Center,
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(MintShapes.lg))
+                                            .background(colors.surface)
+                                            .padding(14.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            ),
-                                            color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                            text = if (agents.size == 1) {
+                                                stringResource(R.string.connect_agents_ready_one)
+                                            } else {
+                                                stringResource(R.string.connect_agents_ready_many, agents.size)
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
                                         )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            agents.take(3).forEach { agent ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .background(colors.surfaceElevated)
+                                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(agent.accentHex)),
+                                                    )
+                                                    Text(
+                                                        text = agent.displayName,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = colors.ink,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Button(
+                                    onClick = {
+                                        MintHaptics.segmentTick(view)
+                                        showVisorPickerStep = true
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("onboarding_pick_visor_button"),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.primary,
+                                        contentColor = colors.onPrimary,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.connect_pick_visor_cta),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            MintHaptics.confirm(view)
+                                            showConnectingSheet = false
+                                            onSeeChats()
+                                        }
+                                        .testTag("see_my_chats_button"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.connect_meet_buddies_now),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                            }
+                        } else {
+                            // Step 3: Optional Playful Borderless Visor Picker
+                            val visorChoices = listOf(
+                                0xFFF4EFE6L to stringResource(R.string.visor_cream),
+                                0xFFFFFFFFL to stringResource(R.string.visor_paper),
+                                0xFF09090BL to stringResource(R.string.visor_obsidian),
+                                0xFF1E293BL to stringResource(R.string.visor_slate),
+                                0xFF172554L to stringResource(R.string.visor_midnight),
+                                0xFF271C19L to stringResource(R.string.visor_espresso),
+                            )
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(128.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.surface.copy(alpha = 0.72f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    MidnightMintBuddy(
+                                        mood = BuddyMood.IDLE,
+                                        size = 100.dp,
+                                        visorColor = Color(settings.globalBuddyVisorHex),
+                                        showDisc = false,
+                                        interactiveBoop = true,
+                                        boopTriggerTick = visorWinkTick,
+                                        forcedBoopReaction = BuddyBoopReaction.HAPPY_WINK,
+                                        animationSeed = "onboarding-visor-buddy",
+                                    )
+                                }
+
+                                Text(
+                                    text = stringResource(R.string.connect_pick_visor_cta),
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.ink,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = stringResource(R.string.connect_pick_visor_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkMuted,
+                                    textAlign = TextAlign.Center,
+                                )
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("onboarding_visor_grid"),
+                                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    visorChoices.chunked(2).forEach { pair ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                        ) {
+                                            pair.forEach { (hex, label) ->
+                                                val selected = (settings.globalBuddyVisorHex and 0xFFFFFFL) == (hex and 0xFFFFFFL)
+                                                val swatchColor = Color(hex)
+                                                val tickColor = if (swatchColor.luminance() > 0.45f) Color(0xFF09090B) else Color(0xFFFAFAFA)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(46.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (selected) colors.surfaceElevated else colors.surface)
+                                                        .clickable {
+                                                            MintHaptics.tick(view)
+                                                            onSetGlobalBuddyVisorHex(hex)
+                                                            visorWinkTick++
+                                                        }
+                                                        .padding(horizontal = 10.dp)
+                                                        .testTag("onboarding_visor_${label.lowercase()}"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(24.dp)
+                                                            .clip(CircleShape)
+                                                            .background(swatchColor),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        if (selected) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = null,
+                                                                tint = tickColor,
+                                                                modifier = Modifier.size(13.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelMedium.copy(
+                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        ),
+                                                        color = colors.ink,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Button(
+                                    onClick = {
+                                        MintHaptics.confirm(view)
+                                        showConnectingSheet = false
+                                        onSeeChats()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("see_my_chats_button"),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.primary,
+                                        contentColor = colors.onPrimary,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.connect_start_chatting),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            showVisorPickerStep = false
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_back),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.inkMuted,
+                                    )
                                 }
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.connect_alerts_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.inkSecondary,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    NotificationScope.DEFAULT_ONLY to stringResource(R.string.connect_alerts_default_only),
-                                    NotificationScope.ALL to stringResource(R.string.connect_alerts_all_agents),
-                                ).forEach { (scope, label) ->
-                                    val selected = settings.notificationScope == scope
-                                    Box(
-                                        modifier = Modifier
-                                            .tintaMinTouchTarget()
-                                            .clip(CircleShape)
-                                            .background(if (selected) colors.primary else colors.surface)
-                                            .clickable {
-                                                MintHaptics.segmentTick(view)
-                                                onSetNotificationScope(scope)
-                                            }
-                                            .padding(horizontal = 10.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            ),
-                                            color = if (selected) colors.onPrimary else colors.inkSecondary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            MintHaptics.confirm(view)
-                            showConnectingSheet = false
-                            onSeeChats()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(MintTouch.std)
-                            .testTag("see_my_chats_button"),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.connect_start_chatting), style = MaterialTheme.typography.labelLarge)
                     }
                 } else {
                     if (hasError && !isConnectingFlow) {

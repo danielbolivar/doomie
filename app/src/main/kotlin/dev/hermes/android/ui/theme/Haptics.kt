@@ -6,19 +6,53 @@ import android.view.View
 
 /**
  * Calibrated 120 Hz haptic choreography for Doomie Tinta.
- * Differentiates physical meaning across taps, swipe thresholds, voice notes, and approvals.
+ *
+ * Follows strict Android haptic UX best practices:
+ * - Respects BOTH Android's system haptic preference (never passes FLAG_IGNORE_GLOBAL_SETTING)
+ *   AND Doomie's global [isEnabled] preference toggle in Settings -> Appearance.
+ * - Reserves vibration strictly for high-value moments:
+ *   1. Key confirmations (Clarify/Approval 1-tap, voice send, onboarding connect)
+ *   2. Physical-feel controls (switches, visor/theme/time segmented controls, Kanban stage snap)
+ *   3. Critical / destructive states (errors, delete/cancel/stop, high-risk approval hold)
+ *   4. Concrete micro-interactions (swipe-to-quote, message long-press, voice-lock slide, Buddy Tap-to-Boop)
+ * - NEVER vibrates on generic taps, normal list scrolling, or continuous heavy buzzes.
  */
 object MintHaptics {
+    @Volatile
+    var isEnabled: Boolean = true
+
+    private fun perform(view: View, constant: Int) {
+        if (!isEnabled) return
+        view.performHapticFeedback(constant)
+    }
+
+    /**
+     * Generic navigation/button taps intentionally stay silent per Android haptic UX best practices.
+     * Kept as a no-op so call sites remain clean without buzzing on routine taps.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun tap(view: View) {
-        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        // Intentionally silent: reserve haptics for high-value moments & physical-feel controls.
     }
 
+    /** Concrete micro-interaction: message long-press, card long-press, inline drag start. */
     fun longPress(view: View) {
-        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        perform(view, HapticFeedbackConstants.LONG_PRESS)
     }
 
+    /** Light crisp detent: Kanban column snap, visor/theme swatch selection, drag slot snap. */
     fun tick(view: View) {
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        perform(view, HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    /** Playful, feather-light tactile pop when booping a Buddy (never a cheap buzz). */
+    fun boop(view: View) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+        } else {
+            HapticFeedbackConstants.CONTEXT_CLICK
+        }
+        perform(view, code)
     }
 
     /** Crisp mechanical detent for switches (Android 14+ TOGGLE_ON / TOGGLE_OFF). */
@@ -28,7 +62,7 @@ object MintHaptics {
         } else {
             HapticFeedbackConstants.CLOCK_TICK
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
     /** Subtle detent when stepping across dock tabs, segmented controls, or Kanban stages. */
@@ -38,10 +72,10 @@ object MintHaptics {
         } else {
             HapticFeedbackConstants.CLOCK_TICK
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
-    /** Crisp magnetic snap when crossing a swipe threshold (Pin / Mute / Lock). */
+    /** Crisp magnetic snap when crossing a swipe threshold (Swipe-to-Quote / Voice-Lock slide). */
     fun thresholdPop(view: View) {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
@@ -50,7 +84,7 @@ object MintHaptics {
         } else {
             HapticFeedbackConstants.CLOCK_TICK
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
     /** Soft physical thud when starting a voice note recording. */
@@ -58,58 +92,63 @@ object MintHaptics {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.GESTURE_START
         } else {
-            HapticFeedbackConstants.KEYBOARD_TAP
+            HapticFeedbackConstants.CLOCK_TICK
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
-    /** Heavy deliberate pulse while holding a high-risk approval action. */
+    /** Deliberate tactile pulse when holding a high-risk approval action. */
     fun heavyHold(view: View) {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
         } else {
             HapticFeedbackConstants.LONG_PRESS
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
+    /** Subtle alert cue when a blocking approval arrives in the active chat. */
     fun approvalArrived(view: View) {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.GESTURE_START
         } else {
-            HapticFeedbackConstants.KEYBOARD_TAP
+            HapticFeedbackConstants.CLOCK_TICK
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
+    /** Key confirmation: Clarify/Approval 1-tap, onboarding connect, save/apply. */
     fun confirm(view: View) {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.CONFIRM
         } else {
-            HapticFeedbackConstants.KEYBOARD_TAP
+            HapticFeedbackConstants.CONTEXT_CLICK
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
+    /** Critical / destructive state: errors, cancel, stop, delete. */
     fun reject(view: View) {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.REJECT
         } else {
             HapticFeedbackConstants.LONG_PRESS
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 
+    /** Tactile acknowledgment when steering / barging into an active turn. */
     fun bargeIn(view: View) {
-        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        perform(view, HapticFeedbackConstants.CONTEXT_CLICK)
     }
 
+    /** Clean release cue when sending a voice note. */
     fun voiceSend(view: View) {
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.GESTURE_END
         } else {
-            HapticFeedbackConstants.KEYBOARD_TAP
+            HapticFeedbackConstants.CONTEXT_CLICK
         }
-        view.performHapticFeedback(code)
+        perform(view, code)
     }
 }

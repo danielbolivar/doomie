@@ -318,18 +318,18 @@ fun AgentProfileSheet(
                     modifier = Modifier
                         .size(92.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            MintHaptics.tap(view)
+                        .then(
                             if (avatarMode == AvatarPickerMode.PHOTO) {
-                                avatarPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                )
+                                Modifier.clickable {
+                                    avatarPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                }
                             } else {
-                                val entries = BuddyShape.entries
-                                val nextIdx = (entries.indexOf(selectedShape) + 1) % entries.size
-                                selectedShape = entries[nextIdx]
-                            }
-                        },
+                                Modifier
+                            },
+                        )
+                        .testTag("agent_profile_hero_buddy"),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (avatarMode == AvatarPickerMode.PHOTO && !localPhotoDataUrl.isNullOrBlank()) {
@@ -366,8 +366,9 @@ fun AgentProfileSheet(
                             accentColor = Color(selectedAccent),
                             visorColor = Color(selectedVisor),
                             shape = selectedShape,
-                            animationSeed = "preview:${agent.id}:${selectedShape.wireValue}",
+                            animationSeed = "preview:${agent.id}",
                             showDisc = false,
+                            interactiveBoop = true,
                             contentDescription = "${agent.displayName} (${selectedShape.label})",
                         )
                     }

@@ -70,7 +70,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -680,9 +682,10 @@ fun ChatScreen(
         }
     }
 
-    // Keep chat content visible right above the composer whenever the keyboard opens or composer grows
+    // Keep chat content (including side-by-side attached image grids) cleanly above the composer + keyboard
     val hasPendingClarify by rememberUpdatedState(session.pendingClarify != null)
     val latestStickToBottom by rememberUpdatedState(stickToBottom)
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     LaunchedEffect(session.id) {
         var prevViewportHeight = 0
         snapshotFlow {
@@ -695,13 +698,22 @@ fun ChatScreen(
             if (prevViewportHeight > 0 && viewportHeight < prevViewportHeight && itemCount > 0) {
                 val shrinkPx = prevViewportHeight - viewportHeight
                 if (latestStickToBottom) {
-                    // Always scroll to bottom on IME open so ClarifyCard's custom input stays above keyboard too
+                    // Always scroll to bottom on IME open or composer growth so 2+ images stay above keyboard
                     listState.scrollToItem((itemCount - 1).coerceAtLeast(0), 100_000)
                 } else {
                     listState.scrollBy(shrinkPx.toFloat())
                 }
             }
             prevViewportHeight = viewportHeight
+        }
+    }
+    LaunchedEffect(imeBottomPx, session.stagedAttachments.size) {
+        if ((imeBottomPx > 0 || session.stagedAttachments.isNotEmpty()) && latestStickToBottom) {
+            val itemCount = listState.layoutInfo.totalItemsCount
+            if (itemCount > 0) {
+                withFrameNanos { }
+                listState.scrollToItem((itemCount - 1).coerceAtLeast(0), 100_000)
+            }
         }
     }
 
@@ -1513,6 +1525,8 @@ fun ChatScreen(
                                     animationSeed = activeAgent?.id ?: session.agentProfileId,
                                     showDisc = false,
                                     micAmplitude = if (isDictating) voiceState.micRms else 0f,
+                                    interactiveBoop = true,
+                                    modifier = Modifier.testTag("chat_header_buddy"),
                                 )
                                 HomeItemKind.GROUP -> {
                                     val firstMember = session.groupMembers.getOrNull(0)
@@ -1767,8 +1781,11 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.bg)
-                    .navigationBarsPadding()
-                    .imePadding(),
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars
+                            .union(WindowInsets.ime)
+                            .only(WindowInsetsSides.Bottom),
+                    ),
             ) {
                 // Minimal flat Queue button right above composer when queued follow-ups or unread steers exist
                 AnimatedVisibility(
@@ -2866,7 +2883,6 @@ fun ChatScreen(
             ) {
                 if (session.messages.isEmpty() && session.pendingApproval == null && session.pendingClarify == null) {
                     item(key = "empty-chat") {
-                        val hopOffset = remember { Animatable(0f) }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2875,22 +2891,7 @@ fun ChatScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(0, hopOffset.value.roundToInt()) }
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) {
-                                        MintHaptics.tap(view)
-                                        scope.launch {
-                                            hopOffset.animateTo(-44f, tween(110))
-                                            hopOffset.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMediumLow),
-                                            )
-                                        }
-                                    }
-                                    .testTag("empty_chat_buddy"),
+                                modifier = Modifier.testTag("empty_chat_buddy"),
                             ) {
                                 when (session.kind) {
                                     HomeItemKind.AGENT -> AgentAvatar(
@@ -2902,6 +2903,7 @@ fun ChatScreen(
                                         buddyShape = activeAgentShape,
                                         animationSeed = activeAgent?.id ?: session.agentProfileId,
                                         showDisc = false,
+                                        interactiveBoop = true,
                                     )
                                     HomeItemKind.GROUP -> {
                                         val firstMember = session.groupMembers.getOrNull(0)
@@ -6448,7 +6450,10 @@ private fun MessageAttachmentsView(
         } else if (imageAttachments.size > 1) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.testTag("attachments_photo_grid"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(min = 216.dp)
+                    .testTag("attachments_photo_grid"),
             ) {
                 imageAttachments.chunked(2).forEach { rowItems ->
                     Row(
@@ -6460,6 +6465,7 @@ private fun MessageAttachmentsView(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 108.dp, max = 128.dp)
                                     .height(126.dp)
                                     .clip(RoundedCornerShape(MintShapes.sm))
                                     .clickable { onImageClick(modelSource) },

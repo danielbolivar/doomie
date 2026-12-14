@@ -17,6 +17,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -28,7 +30,10 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +42,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -44,12 +50,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -59,9 +67,12 @@ import dev.hermes.android.core.model.BuddyShape
 import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.ui.theme.DoomieBlue
 import dev.hermes.android.ui.theme.LocalReducedMotion
+import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.Tinta
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
@@ -145,7 +156,12 @@ fun MidnightMintBuddy(
     shape: BuddyShape = BuddyShape.CLASSIC,
     animationSeed: String = "",
     contentDescription: String? = null,
+    interactiveBoop: Boolean = false,
+    boopTriggerTick: Int = 0,
+    forcedBoopReaction: BuddyBoopReaction? = null,
+    onBoop: ((BuddyBoopReaction) -> Unit)? = null,
 ) {
+    val view = LocalView.current
     val reducedMotion = LocalReducedMotion.current
     val targetVisorColor = LocalGlobalBuddyVisorColor.current ?: visorColor
     val effectiveVisorColor by animateColorAsState(
@@ -157,6 +173,38 @@ fun MidnightMintBuddy(
     val effectiveSeed = remember(animationSeed, shape, accentColor) {
         animationSeed.ifBlank { "${shape.wireValue}:${accentColor.value}" }
     }
+
+    // Tap-to-Boop state (non-repeating random pool across all 15 reactions)
+    var localBoopTick by remember(effectiveSeed) { mutableIntStateOf(0) }
+    var lastBoopReaction by remember(effectiveSeed) { mutableStateOf<BuddyBoopReaction?>(null) }
+    var activeBoopReaction by remember(effectiveSeed) { mutableStateOf<BuddyBoopReaction?>(null) }
+    var queuedTapReaction by remember(effectiveSeed) { mutableStateOf<BuddyBoopReaction?>(null) }
+    val boopProgressAnim = remember(effectiveSeed) { Animatable(0f) }
+
+    val combinedBoopTick = localBoopTick + boopTriggerTick
+    LaunchedEffect(combinedBoopTick) {
+        if (combinedBoopTick <= 0) return@LaunchedEffect
+        val picked = queuedTapReaction?.also { queuedTapReaction = null }
+            ?: forcedBoopReaction
+            ?: BuddyDelightRandomizer.nextBoopReaction(lastBoopReaction)
+        lastBoopReaction = picked
+        activeBoopReaction = picked
+        if (reducedMotion) {
+            boopProgressAnim.snapTo(0.5f)
+            delay(360L)
+            activeBoopReaction = null
+            boopProgressAnim.snapTo(0f)
+        } else {
+            boopProgressAnim.snapTo(0f)
+            boopProgressAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = picked.durationMs.toInt(), easing = LinearEasing),
+            )
+            activeBoopReaction = null
+            boopProgressAnim.snapTo(0f)
+        }
+    }
+
     val anim = rememberBuddyAnimationState(
         mood = mood,
         micAmplitude = micAmplitude,
@@ -181,14 +229,27 @@ fun MidnightMintBuddy(
     val antennaTipColor = if (mood == BuddyMood.WAITING_APPROVAL) tinta.amber else highlightColor
     val isLightVisor = remember(effectiveVisorColor) { effectiveVisorColor.luminance() > 0.45f }
     val ledColor = if (isLightVisor) Color(0xFF09090B) else Color(0xFFF8FAFC)
-    val blushColor = if (!isLightVisor) {
-        Color(0xFFFF8FA3).copy(alpha = 0.45f)
-    } else {
-        Color(0xFFE11D48).copy(alpha = 0.24f)
-    }
+    val baseBlushAlpha = if (!isLightVisor) 0.45f else 0.24f
+    val baseBlushRgb = if (!isLightVisor) Color(0xFFFF8FA3) else Color(0xFFE11D48)
 
     val canvasModifier = modifier
         .size(size)
+        .let { base ->
+            if (interactiveBoop) {
+                base.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    MintHaptics.boop(view)
+                    val next = forcedBoopReaction ?: BuddyDelightRandomizer.nextBoopReaction(lastBoopReaction)
+                    queuedTapReaction = next
+                    localBoopTick++
+                    onBoop?.invoke(next)
+                }
+            } else {
+                base
+            }
+        }
         .let { base ->
             if (contentDescription != null) {
                 base.semantics { this.contentDescription = contentDescription }
@@ -204,19 +265,126 @@ fun MidnightMintBuddy(
         val ox = (w - 120f * s) / 2f
         val oy = (h - 120f * s) / 2f
 
-        val gazeX = anim.gazeX.value
-        val gazeY = anim.gazeY.value
-        val blinkScaleY = anim.blinkScaleY.value
-        val leftEarDeg = anim.leftEarDeg.value + anim.idleEarTwitch.value
-        val rightEarDeg = anim.rightEarDeg.value - anim.idleEarTwitch.value * 0.7f
-        val bodyTiltDeg = anim.swayDeg() + gazeX * 0.85f
-        val bobY = anim.bobY() + anim.hopY.value
-        val scaleX = anim.scaleX()
-        val scaleY = anim.scaleY()
-        val antennaDeg = anim.antennaDeg() + gazeX * 1.1f
+        val boopReaction = activeBoopReaction
+        val boopPose = if (boopReaction != null) {
+            evaluateBoopPose(boopReaction, boopProgressAnim.value)
+        } else {
+            null
+        }
+
+        val workProgress = anim.workEnterProgress.value
+        val workStyle = anim.workingStyle
+        val workTimeSec = anim.workClockSec()
+        val idleMicroMode = anim.idleMicroMode
+        val idlePhaseRad = anim.idleLoopRad()
+
+        val workBodyBobY = if (workProgress > 0.01f) {
+            when (workStyle) {
+                BuddyWorkingStyle.CLASSIC_GEAR -> 0f
+                BuddyWorkingStyle.LAPTOP_TYPING -> (-4.6f - abs(sin(workTimeSec * 7.25)).toFloat() * 1.4f) * workProgress
+                BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> (-1.8f + cos(workTimeSec * 4.6).toFloat() * 0.9f) * workProgress
+                BuddyWorkingStyle.WRENCH_AND_GEAR -> (-2.2f * abs(sin(workTimeSec * 5.2)).toFloat()) * workProgress
+                BuddyWorkingStyle.READING_NOTEBOOK -> (-3.4f - abs(sin(workTimeSec * 2.6)).toFloat() * 1.1f) * workProgress
+                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> (-2.4f - sin(workTimeSec * 2.4).toFloat() * 1.6f) * workProgress
+            }
+        } else {
+            0f
+        }
+        val workTiltDeg = if (workProgress > 0.01f) {
+            when (workStyle) {
+                BuddyWorkingStyle.CLASSIC_GEAR -> 0f
+                BuddyWorkingStyle.LAPTOP_TYPING -> sin(workTimeSec * 2.1).toFloat() * 1.8f * workProgress
+                BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> sin(workTimeSec * 2.3).toFloat() * 4.2f * workProgress
+                BuddyWorkingStyle.WRENCH_AND_GEAR -> sin(workTimeSec * 5.2).toFloat() * 2.4f * workProgress
+                BuddyWorkingStyle.READING_NOTEBOOK -> sin(workTimeSec * 1.8).toFloat() * 1.6f * workProgress
+                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> sin(workTimeSec * 1.5).toFloat() * 2.5f * workProgress
+            }
+        } else {
+            0f
+        }
+        val workEyeScanX = if (workProgress > 0.01f) {
+            when (workStyle) {
+                BuddyWorkingStyle.CLASSIC_GEAR -> 0f
+                BuddyWorkingStyle.LAPTOP_TYPING, BuddyWorkingStyle.READING_NOTEBOOK -> {
+                    val scanCycle = ((workTimeSec * 0.55f) % 1f + 1f) % 1f
+                    val scan = if (scanCycle < 0.82f) {
+                        -2.8f + (scanCycle / 0.82f) * 5.6f
+                    } else {
+                        2.8f - ((scanCycle - 0.82f) / 0.18f) * 5.6f
+                    }
+                    scan * workProgress
+                }
+                BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> sin(workTimeSec * 2.3).toFloat() * 3.1f * workProgress
+                BuddyWorkingStyle.WRENCH_AND_GEAR -> -1.4f * workProgress
+                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> cos(workTimeSec * 2.4).toFloat() * 1.8f * workProgress
+            }
+        } else {
+            0f
+        }
+        val workEyeScanY = if (workProgress > 0.01f) {
+            when (workStyle) {
+                BuddyWorkingStyle.CLASSIC_GEAR -> 0f
+                BuddyWorkingStyle.LAPTOP_TYPING, BuddyWorkingStyle.READING_NOTEBOOK -> 2.4f * workProgress
+                BuddyWorkingStyle.MAGNIFYING_DETECTIVE -> 1.8f * workProgress
+                BuddyWorkingStyle.ORBITING_IDEA_ORBS -> -1.8f * workProgress
+                BuddyWorkingStyle.WRENCH_AND_GEAR -> 0.8f * workProgress
+            }
+        } else {
+            0f
+        }
+
+        // Subtle IDLE micro-behavior overlays (only when mood == IDLE and not booping)
+        val idleHumBeat = if (mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB && boopPose == null) {
+            abs(sin(idlePhaseRad * 3.6)).toFloat()
+        } else {
+            0f
+        }
+        val idleDrowsyWave = if (mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK && boopPose == null) {
+            sin(idlePhaseRad * 1.15).toFloat()
+        } else {
+            -1f
+        }
+        val idleMicroOffsetY = when {
+            boopPose != null || mood != BuddyMood.IDLE -> 0f
+            idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB -> -idleHumBeat * 2.2f
+            idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK -> 1.8f - sin(idlePhaseRad * 1.05).toFloat() * 0.9f
+            else -> 0f
+        }
+        val idleMicroRotDeg = when {
+            boopPose != null || mood != BuddyMood.IDLE -> 0f
+            idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB -> sin(idlePhaseRad * 1.8).toFloat() * 2.8f
+            idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK -> -2.8f + sin(idlePhaseRad * 0.7).toFloat() * 1.4f
+            else -> 0f
+        }
+
+        val gazeX = anim.gazeX.value + workEyeScanX + (boopPose?.eyeOffsetX ?: 0f)
+        val gazeY = anim.gazeY.value + workEyeScanY + (boopPose?.eyeOffsetY ?: 0f)
+        val blinkScaleY = if (boopPose?.overrideBlink == true) 1f else anim.blinkScaleY.value
+        val leftEarDeg = anim.leftEarDeg.value + anim.idleEarTwitch.value + (boopPose?.earLDeg ?: 0f)
+        val rightEarDeg = anim.rightEarDeg.value - anim.idleEarTwitch.value * 0.7f + (boopPose?.earRDeg ?: 0f)
+        val bodyTiltDeg = anim.swayDeg() + gazeX * 0.85f + workTiltDeg + idleMicroRotDeg + (boopPose?.rotDeg ?: 0f)
+        val totalOffsetX = boopPose?.offsetX ?: 0f
+        val bobY = anim.bobY() + anim.hopY.value + workBodyBobY + idleMicroOffsetY + (boopPose?.offsetY ?: 0f)
+        val scaleX = anim.scaleX() * (boopPose?.scaleX ?: 1f)
+        val scaleY = anim.scaleY() * (boopPose?.scaleY ?: 1f)
+        val rawSpinX = boopPose?.spinX ?: 1f
+        val clampedSpinX = if (abs(rawSpinX) < 0.06f) (if (rawSpinX >= 0f) 0.06f else -0.06f) else rawSpinX
+        val showFrontFace = rawSpinX > 0.08f
+        val antennaDeg = anim.antennaDeg() + gazeX * 1.1f + (boopPose?.antennaDeg ?: 0f)
+        val antennaGlow = (boopPose?.antennaGlow ?: 0f).coerceAtLeast(
+            if (workProgress > 0.01f && (workStyle == BuddyWorkingStyle.LAPTOP_TYPING || workStyle == BuddyWorkingStyle.ORBITING_IDEA_ORBS)) {
+                (0.42f + 0.25f * sin(workTimeSec * 4.2).toFloat()) * workProgress
+            } else {
+                0f
+            },
+        )
         val gearDeg = anim.gearDeg()
         val speakAmp = anim.speakingAmplitude()
         val sleepZBob = anim.sleepZBob()
+        val effectiveBlushAlpha = (baseBlushAlpha + (boopPose?.blushAlphaBoost ?: 0f) + idleHumBeat * 0.08f)
+            .coerceIn(0f, 0.82f)
+        val effectiveBlushScale = (boopPose?.blushScale ?: 1f) + idleHumBeat * 0.08f
+        val blushColor = baseBlushRgb.copy(alpha = effectiveBlushAlpha)
 
         translate(left = ox, top = oy) {
             if (showDisc) {
@@ -226,120 +394,252 @@ fun MidnightMintBuddy(
                     center = Offset(60f * s, 60f * s),
                 )
             } else {
-                drawOval(
-                    color = Color.Black.copy(alpha = groundShadowAlpha),
-                    topLeft = Offset(34f * s, 105f * s),
-                    size = Size(52f * s, 8f * s),
-                )
+                val liftFactor = (-bobY / 22f).coerceIn(-0.2f, 1f)
+                val shScale = (1f - liftFactor * 0.34f).coerceIn(0.55f, 1.15f)
+                val shAlpha = (groundShadowAlpha * (1f - liftFactor * 0.45f)).coerceIn(0.05f, 0.30f)
+                scale(scaleX = shScale, scaleY = 1f, pivot = Offset(60f * s, 109f * s)) {
+                    drawOval(
+                        color = Color.Black.copy(alpha = shAlpha),
+                        topLeft = Offset(34f * s, 105f * s),
+                        size = Size(52f * s, 8f * s),
+                    )
+                }
             }
 
             val pivot = Offset(60f * s, 104f * s)
-            translate(left = 0f, top = bobY * s) {
-                rotate(degrees = bodyTiltDeg, pivot = pivot) {
-                    scale(scaleX = scaleX, scaleY = scaleY, pivot = pivot) {
-                        // 1. Shape-specific ears & antenna behind body
-                        drawBuddyAppendages(
-                            shape = shape,
-                            s = s,
-                            earAndStemColor = earAndStemColor,
-                            accentColor = accentColor,
-                            antennaTipColor = antennaTipColor,
-                            amberColor = tinta.amber,
-                            leftEarDeg = leftEarDeg,
-                            rightEarDeg = rightEarDeg,
-                            antennaDeg = antennaDeg,
-                            isWaitingApproval = mood == BuddyMood.WAITING_APPROVAL,
-                        )
-
-                        // 2. Shape-specific flat matte body + clipped bottom shade
-                        val bodyPath = buildBuddyBodyPath(shape = shape, s = s)
-                        drawPath(path = bodyPath, color = accentColor)
-                        clipPath(path = bodyPath) {
-                            drawOval(
-                                color = bottomShade,
-                                topLeft = Offset((60f - 48f) * s, (112f - 22f) * s),
-                                size = Size(96f * s, 44f * s),
+            translate(left = totalOffsetX * s, top = bobY * s) {
+                scale(scaleX = clampedSpinX, scaleY = 1f, pivot = Offset(60f * s, 67f * s)) {
+                    rotate(degrees = bodyTiltDeg, pivot = pivot) {
+                        scale(scaleX = scaleX, scaleY = scaleY, pivot = pivot) {
+                            // 1. Shape-specific ears & antenna behind body (plus soft antenna halo on delight/working)
+                            if (antennaGlow > 0.02f) {
+                                rotate(degrees = antennaDeg, pivot = Offset(60f * s, 33f * s)) {
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            0.0f to highlightColor.copy(alpha = 0.85f * antennaGlow),
+                                            0.55f to accentColor.copy(alpha = 0.36f * antennaGlow),
+                                            1.0f to Color.Transparent,
+                                            center = Offset(60f * s, 16.5f * s),
+                                            radius = 13.5f * s,
+                                        ),
+                                        radius = 13.5f * s,
+                                        center = Offset(60f * s, 16.5f * s),
+                                    )
+                                }
+                            }
+                            drawBuddyAppendages(
+                                shape = shape,
+                                s = s,
+                                earAndStemColor = earAndStemColor,
+                                accentColor = accentColor,
+                                antennaTipColor = antennaTipColor,
+                                amberColor = tinta.amber,
+                                leftEarDeg = leftEarDeg,
+                                rightEarDeg = rightEarDeg,
+                                antennaDeg = antennaDeg,
+                                isWaitingApproval = mood == BuddyMood.WAITING_APPROVAL,
                             )
-                        }
 
-                        // 3. Shape-specific faceplate layout
-                        val faceSpec = buddyFaceplateSpec(shape)
-                        val fpLeft = (faceSpec.centerX - faceSpec.width / 2f) * s
-                        val fpTop = (faceSpec.centerY - faceSpec.height / 2f) * s
-                        drawRoundRect(
-                            color = effectiveVisorColor,
-                            topLeft = Offset(fpLeft, fpTop),
-                            size = Size(faceSpec.width * s, faceSpec.height * s),
-                            cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
-                        )
-                        if (isLightVisor) {
-                            drawRoundRect(
-                                color = Color(0x1F09090B),
-                                topLeft = Offset(fpLeft, fpTop),
-                                size = Size(faceSpec.width * s, faceSpec.height * s),
-                                cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
-                                style = Stroke(width = 1.1f * s),
-                            )
-                        }
-
-                        // 4. Expressive face features mapped cleanly into the faceplate center
-                        val faceShiftX = (if (mood == BuddyMood.THINKING) -2.2f else 0f) + gazeX
-                        val faceShiftY = (if (mood == BuddyMood.THINKING) -2.6f else 0f) + gazeY
-
-                        translate(
-                            left = (faceSpec.centerX - 60f + faceShiftX * faceSpec.scale) * s,
-                            top = (faceSpec.centerY - 67.5f + faceShiftY * faceSpec.scale) * s,
-                        ) {
-                            scale(
-                                scaleX = faceSpec.scale,
-                                scaleY = faceSpec.scale,
-                                pivot = Offset(60f * s, 67.5f * s),
-                            ) {
-                                // Subtle flat cheek blush
+                            // 2. Shape-specific flat matte body + clipped bottom shade
+                            val bodyPath = buildBuddyBodyPath(shape = shape, s = s)
+                            drawPath(path = bodyPath, color = accentColor)
+                            clipPath(path = bodyPath) {
                                 drawOval(
-                                    color = blushColor,
-                                    topLeft = Offset((38.5f - 3.4f) * s, (75f - 2f) * s),
-                                    size = Size(6.8f * s, 4f * s),
+                                    color = bottomShade,
+                                    topLeft = Offset((60f - 48f) * s, (112f - 22f) * s),
+                                    size = Size(96f * s, 44f * s),
                                 )
-                                drawOval(
-                                    color = blushColor,
-                                    topLeft = Offset((81.5f - 3.4f) * s, (75f - 2f) * s),
-                                    size = Size(6.8f * s, 4f * s),
-                                )
+                            }
 
-                                // Eyes lead the gaze slightly for charming depth
-                                val eyeExtraX = gazeX * 0.25f * s
-                                val eyeExtraY = gazeY * 0.2f * s
-                                translate(left = eyeExtraX, top = eyeExtraY) {
-                                    drawBuddyEyes(
-                                        mood = mood,
-                                        s = s,
-                                        ledColor = ledColor,
-                                        blinkScaleY = blinkScaleY,
+                            if (showFrontFace) {
+                                // 3. Shape-specific faceplate layout
+                                val faceSpec = buddyFaceplateSpec(shape)
+                                val fpLeft = (faceSpec.centerX - faceSpec.width / 2f) * s
+                                val fpTop = (faceSpec.centerY - faceSpec.height / 2f) * s
+                                drawRoundRect(
+                                    color = effectiveVisorColor,
+                                    topLeft = Offset(fpLeft, fpTop),
+                                    size = Size(faceSpec.width * s, faceSpec.height * s),
+                                    cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
+                                )
+                                // Soft screen glow reflected on Buddy's visor during Laptop Working
+                                if (workProgress > 0.02f && workStyle == BuddyWorkingStyle.LAPTOP_TYPING) {
+                                    val shimmer = 0.78f + 0.22f * sin(workTimeSec * 9.5).toFloat() * sin(workTimeSec * 3.7).toFloat()
+                                    val glowAlpha = (workProgress * shimmer * (if (isLightVisor) 0.56f else 0.44f)).coerceIn(0f, 0.65f)
+                                    val visorClipPath = Path().apply {
+                                        addRoundRect(
+                                            RoundRect(
+                                                left = fpLeft,
+                                                top = fpTop,
+                                                right = fpLeft + faceSpec.width * s,
+                                                bottom = fpTop + faceSpec.height * s,
+                                                cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
+                                            ),
+                                        )
+                                    }
+                                    clipPath(visorClipPath) {
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.0f to Color.Transparent,
+                                                0.55f to Color(0xFFBAE6FD).copy(alpha = glowAlpha * 0.45f),
+                                                1.0f to Color(0xFF93C5FD).copy(alpha = glowAlpha),
+                                                startY = fpTop,
+                                                endY = fpTop + faceSpec.height * s,
+                                            ),
+                                            topLeft = Offset(fpLeft, fpTop),
+                                            size = Size(faceSpec.width * s, faceSpec.height * s),
+                                        )
+                                    }
+                                }
+                                if (isLightVisor) {
+                                    drawRoundRect(
+                                        color = Color(0x1F09090B),
+                                        topLeft = Offset(fpLeft, fpTop),
+                                        size = Size(faceSpec.width * s, faceSpec.height * s),
+                                        cornerRadius = CornerRadius(faceSpec.cornerRadius * s, faceSpec.cornerRadius * s),
+                                        style = Stroke(width = 1.1f * s),
                                     )
                                 }
 
-                                // Mouth
-                                drawBuddyMouth(
+                                // 4. Expressive face features mapped cleanly into the faceplate center
+                                val faceShiftX = (if (mood == BuddyMood.THINKING) -2.2f else 0f) + gazeX
+                                val faceShiftY = (if (mood == BuddyMood.THINKING) -2.6f else 0f) + gazeY
+
+                                translate(
+                                    left = (faceSpec.centerX - 60f + faceShiftX * faceSpec.scale) * s,
+                                    top = (faceSpec.centerY - 67.5f + faceShiftY * faceSpec.scale) * s,
+                                ) {
+                                    scale(
+                                        scaleX = faceSpec.scale,
+                                        scaleY = faceSpec.scale,
+                                        pivot = Offset(60f * s, 67.5f * s),
+                                    ) {
+                                        // Soft rosy cheeks (scale & bloom on boop / hum)
+                                        scale(scaleX = effectiveBlushScale, scaleY = effectiveBlushScale, pivot = Offset(38.5f * s, 75f * s)) {
+                                            drawOval(
+                                                color = blushColor,
+                                                topLeft = Offset((38.5f - 3.4f) * s, (75f - 2f) * s),
+                                                size = Size(6.8f * s, 4f * s),
+                                            )
+                                        }
+                                        scale(scaleX = effectiveBlushScale, scaleY = effectiveBlushScale, pivot = Offset(81.5f * s, 75f * s)) {
+                                            drawOval(
+                                                color = blushColor,
+                                                topLeft = Offset((81.5f - 3.4f) * s, (75f - 2f) * s),
+                                                size = Size(6.8f * s, 4f * s),
+                                            )
+                                        }
+
+                                        val overrideEyeStyle = when {
+                                            boopPose != null && boopPose.eyeStyle != BuddyEyeStyle.DEFAULT -> boopPose.eyeStyle
+                                            workProgress > 0.35f && workStyle != BuddyWorkingStyle.CLASSIC_GEAR -> BuddyEyeStyle.FOCUSED
+                                            mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB && sin(idlePhaseRad * 0.9) > 0.40 -> BuddyEyeStyle.HAPPY_ARC
+                                            mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK && idleDrowsyWave > 0.22f -> BuddyEyeStyle.COZY_CLOSED
+                                            else -> BuddyEyeStyle.DEFAULT
+                                        }
+                                        val overrideMouthStyle = when {
+                                            boopPose != null && boopPose.mouthStyle != BuddyMouthStyle.DEFAULT -> boopPose.mouthStyle
+                                            workProgress > 0.35f && workStyle != BuddyWorkingStyle.CLASSIC_GEAR -> BuddyMouthStyle.FOCUSED
+                                            mood == BuddyMood.IDLE && (idleMicroMode == BuddyIdleMicroMode.HAPPY_HUM_BOB || idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK) -> BuddyMouthStyle.COZY
+                                            else -> BuddyMouthStyle.DEFAULT
+                                        }
+
+                                        // Eyes lead the gaze slightly for charming depth
+                                        val eyeExtraX = gazeX * 0.25f * s
+                                        val eyeExtraY = gazeY * 0.2f * s
+                                        translate(left = eyeExtraX, top = eyeExtraY) {
+                                            if (overrideEyeStyle != BuddyEyeStyle.DEFAULT) {
+                                                drawDelightEyes(
+                                                    style = overrideEyeStyle,
+                                                    s = s,
+                                                    ledColor = ledColor,
+                                                    isLightVisor = isLightVisor,
+                                                    blinkScaleY = blinkScaleY,
+                                                )
+                                            } else {
+                                                drawBuddyEyes(
+                                                    mood = mood,
+                                                    s = s,
+                                                    ledColor = ledColor,
+                                                    blinkScaleY = blinkScaleY,
+                                                )
+                                            }
+                                        }
+
+                                        // Mouth
+                                        if (overrideMouthStyle != BuddyMouthStyle.DEFAULT) {
+                                            drawDelightMouth(
+                                                style = overrideMouthStyle,
+                                                s = s,
+                                                ledColor = ledColor,
+                                            )
+                                        } else {
+                                            drawBuddyMouth(
+                                                mood = mood,
+                                                s = s,
+                                                ledColor = ledColor,
+                                                speakingAmplitude = speakAmp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 4b. Proud Salute paw (N2)
+                            if ((boopPose?.saluteProgress ?: 0f) > 0.02f) {
+                                drawSalutePaw(
+                                    progress = boopPose!!.saluteProgress,
+                                    s = s,
+                                    accentColor = accentColor,
+                                )
+                            }
+
+                            // 5. Mood accessories (THINKING dots, SLEEPING z; USING_TOOL uses the 5 rotating working props below)
+                            if (mood != BuddyMood.USING_TOOL) {
+                                drawMoodAccessories(
                                     mood = mood,
                                     s = s,
-                                    ledColor = ledColor,
-                                    speakingAmplitude = speakAmp,
+                                    highlightColor = highlightColor,
+                                    holeColor = if (showDisc) discColor else tinta.bg,
+                                    gearDeg = gearDeg,
+                                    sleepZBob = sleepZBob,
                                 )
                             }
                         }
-
-                        // 5. Mood accessories
-                        drawMoodAccessories(
-                            mood = mood,
-                            s = s,
-                            highlightColor = highlightColor,
-                            holeColor = if (showDisc) discColor else tinta.bg,
-                            gearDeg = gearDeg,
-                            sleepZBob = sleepZBob,
-                        )
                     }
                 }
+            }
+
+            // 6. Rotating 5-style WORKING overlay (smooth spring enter/exit)
+            if (workProgress > 0.01f) {
+                drawWorkingOverlay(
+                    style = workStyle,
+                    enterProgress = workProgress,
+                    tSec = workTimeSec,
+                    gearDeg = gearDeg,
+                    s = s,
+                    accentColor = accentColor,
+                    highlightColor = highlightColor,
+                    holeColor = if (showDisc) discColor else tinta.bg,
+                    isDark = tinta.isDark,
+                )
+            }
+
+            // 7. Floating Boop / Idle FX particles
+            val activeFxStyle = when {
+                boopPose != null && boopPose.fxStyle != BuddyFxStyle.NONE -> boopPose.fxStyle
+                mood == BuddyMood.IDLE && idleMicroMode == BuddyIdleMicroMode.COZY_DROWSY_BLINK -> BuddyFxStyle.DROWSY_MOTE
+                else -> BuddyFxStyle.NONE
+            }
+            if (activeFxStyle != BuddyFxStyle.NONE) {
+                drawDelightFx(
+                    style = activeFxStyle,
+                    p = boopPose?.fxProgress ?: 0f,
+                    loopPhaseRad = idlePhaseRad,
+                    s = s,
+                    accentColor = accentColor,
+                    highlightColor = highlightColor,
+                )
             }
         }
     }
@@ -1111,6 +1411,11 @@ private class BuddyAnimationState(
     val gearDeg: () -> Float,
     val speakingAmplitude: () -> Float,
     val sleepZBob: () -> Float,
+    val workEnterProgress: State<Float>,
+    val workingStyle: BuddyWorkingStyle,
+    val workClockSec: () -> Float,
+    val idleMicroMode: BuddyIdleMicroMode,
+    val idleLoopRad: () -> Float,
 )
 
 @Composable
@@ -1122,6 +1427,54 @@ private fun rememberBuddyAnimationState(
 ): BuddyAnimationState {
     val clampedAmp = micAmplitude.coerceIn(0f, 1f)
     val timing = remember(seedKey) { computeBuddyTimingProfile(seedKey) }
+
+    // Rotate cleanly across all 5 WORKING styles per working session (never repeating back-to-back)
+    var lastWorkingStyle by remember(seedKey) { mutableStateOf<BuddyWorkingStyle?>(null) }
+    var activeWorkingStyle by remember(seedKey) {
+        val initialIdx = abs(timing.seedInt) % BuddyWorkingStyle.entries.size
+        mutableStateOf(BuddyWorkingStyle.entries[initialIdx])
+    }
+    val workEnterAnim = remember(seedKey) { Animatable(if (mood == BuddyMood.USING_TOOL) 1f else 0f) }
+    LaunchedEffect(mood, reducedMotion) {
+        if (mood == BuddyMood.USING_TOOL) {
+            val next = BuddyDelightRandomizer.nextWorkingStyle(lastWorkingStyle)
+            lastWorkingStyle = next
+            activeWorkingStyle = next
+            if (reducedMotion) {
+                workEnterAnim.snapTo(1f)
+            } else {
+                workEnterAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 220f),
+                )
+            }
+        } else {
+            if (reducedMotion) {
+                workEnterAnim.snapTo(0f)
+            } else {
+                workEnterAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                )
+            }
+        }
+    }
+
+    // Rotate organically across classic IDLE + all 5 additive calm IDLE micro-behaviors
+    var activeIdleMicroMode by remember(seedKey) { mutableStateOf(BuddyIdleMicroMode.CLASSIC_LIVING_IDLE) }
+    LaunchedEffect(mood, reducedMotion, seedKey) {
+        if (mood != BuddyMood.IDLE || reducedMotion) {
+            activeIdleMicroMode = BuddyIdleMicroMode.CLASSIC_LIVING_IDLE
+            return@LaunchedEffect
+        }
+        val rng = Random(timing.seedInt xor 0x2B71)
+        delay(2600L + rng.nextLong(2400L))
+        while (true) {
+            val next = BuddyDelightRandomizer.nextIdleMicroMode(activeIdleMicroMode, rng)
+            activeIdleMicroMode = next
+            delay(5500L + rng.nextLong(4000L))
+        }
+    }
 
     val targetLeftEar = when (mood) {
         BuddyMood.LISTENING -> 14f
@@ -1185,6 +1538,11 @@ private fun rememberBuddyAnimationState(
             gearDeg = { 0f },
             speakingAmplitude = { if (mood == BuddyMood.SPEAKING) maxOf(clampedAmp, 0.55f) else 0f },
             sleepZBob = { 0f },
+            workEnterProgress = workEnterAnim.asState(),
+            workingStyle = activeWorkingStyle,
+            workClockSec = { 0f },
+            idleMicroMode = BuddyIdleMicroMode.BREATHE_DOUBLE_BLINK,
+            idleLoopRad = { 0f },
         )
     }
 
@@ -1521,6 +1879,38 @@ private fun rememberBuddyAnimationState(
         null
     }
 
+    val workClockState = if (mood == BuddyMood.USING_TOOL || workEnterAnim.value > 0.01f) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 12f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 12000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "workClockSec",
+        )
+    } else {
+        null
+    }
+
+    val idleLoopState = if (mood == BuddyMood.IDLE) {
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (PI * 20.0).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 20000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+                initialStartOffset = StartOffset(
+                    offsetMillis = timing.breatheStartOffsetMs % 20000,
+                    offsetType = StartOffsetType.FastForward,
+                ),
+            ),
+            label = "idleLoopRad",
+        )
+    } else {
+        null
+    }
+
     return BuddyAnimationState(
         scaleX = {
             when {
@@ -1568,6 +1958,7 @@ private fun rememberBuddyAnimationState(
                 BuddyMood.WAITING_APPROVAL -> sway * 1.6f
                 BuddyMood.HAPPY -> sway * 1.75f
                 BuddyMood.SLEEPING -> sway * 0.35f
+                BuddyMood.IDLE -> if (activeIdleMicroMode == BuddyIdleMicroMode.EAR_PERK_ANTENNA_SWAY) sway * 1.85f else sway
                 else -> sway
             }
         },
@@ -1580,6 +1971,11 @@ private fun rememberBuddyAnimationState(
             }
         },
         sleepZBob = { if (mood == BuddyMood.SLEEPING) sleepZState?.value ?: 0f else 0f },
+        workEnterProgress = workEnterAnim.asState(),
+        workingStyle = activeWorkingStyle,
+        workClockSec = { workClockState?.value ?: 0f },
+        idleMicroMode = activeIdleMicroMode,
+        idleLoopRad = { idleLoopState?.value ?: 0f },
     )
 }
 

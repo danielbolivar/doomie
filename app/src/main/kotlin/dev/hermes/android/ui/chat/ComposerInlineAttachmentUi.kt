@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -66,6 +67,7 @@ import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import dev.hermes.android.R
 import dev.hermes.android.core.model.ChatAttachment
+import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.LocalMentionAccents
 import dev.hermes.android.ui.components.LocalMentionAgentIds
 import dev.hermes.android.ui.components.LocalOnMentionAgentClick
@@ -145,15 +147,24 @@ internal fun ComposerAttachmentShelf(
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
-    Row(
+    val shelfScroll = rememberScrollState()
+    HorizontalEdgeFadeBox(
+        showStartFade = shelfScroll.canScrollBackward,
+        showEndFade = shelfScroll.canScrollForward,
+        color = colors.surface,
         modifier = modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp)
-            .testTag("composer_attachment_shelf"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .heightIn(min = 58.dp),
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(shelfScroll)
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp)
+                .testTag("composer_attachment_shelf"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         attachments.forEachIndexed { idx, att ->
             val oneBased = idx + 1
             val interaction = remember(att.id) { MutableInteractionSource() }
@@ -352,7 +363,31 @@ internal fun ComposerAttachmentShelf(
                 }
             }
         }
+        }
     }
+}
+
+/**
+ * Ensures adjacent inline attachment micro-pills on the same line never overlap horizontally
+ * when two or more images are staged side by side in the composer.
+ */
+internal fun computeNonOverlappingPillX(
+    rawXs: List<Float>,
+    pillWidthPx: Float,
+    minGapPx: Float = 4f,
+): List<Float> {
+    if (rawXs.size <= 1) return rawXs
+    val step = pillWidthPx + minGapPx
+    val out = ArrayList<Float>(rawXs.size)
+    rawXs.forEachIndexed { idx, x ->
+        val adjusted = if (idx == 0) {
+            x.coerceAtLeast(0f)
+        } else {
+            maxOf(x, out[idx - 1] + step)
+        }
+        out.add(adjusted)
+    }
+    return out
 }
 
 /**
@@ -405,14 +440,37 @@ internal fun DraggableInlineAttachmentOverlay(
             }
         }
 
-        tokens.forEach { token ->
-            val att = attachments.getOrNull(token.oneBasedIndex - 1) ?: return@forEach
-            if (layout.layoutInput.text.length != text.length || token.end > text.length) return@forEach
-            val startBox = runCatching { layout.getBoundingBox(token.start) }.getOrNull() ?: return@forEach
+        val validTokens = tokens.mapNotNull { token ->
+            val att = attachments.getOrNull(token.oneBasedIndex - 1) ?: return@mapNotNull null
+            if (layout.layoutInput.text.length != text.length || token.end > text.length) return@mapNotNull null
+            val startBox = runCatching { layout.getBoundingBox(token.start) }.getOrNull() ?: return@mapNotNull null
             val endBox = runCatching { layout.getBoundingBox((token.end - 1).coerceAtLeast(token.start)) }
                 .getOrNull() ?: startBox
-            val baseX = ((startBox.left + endBox.right) * 0.5f - pillWPx * 0.5f).coerceAtLeast(0f)
-            val baseY = ((startBox.top + startBox.bottom) * 0.5f - pillHPx * 0.5f).coerceAtLeast(0f)
+            val rawX = ((startBox.left + endBox.right) * 0.5f - pillWPx * 0.5f).coerceAtLeast(0f)
+            val rawY = ((startBox.top + startBox.bottom) * 0.5f - pillHPx * 0.5f).coerceAtLeast(0f)
+            Triple(token, att, Offset(rawX, rawY))
+        }
+        // Prevent horizontal collision when 2+ image pills sit side-by-side on the same line
+        val minGapPx = with(density) { 4.dp.toPx() }
+        val resolvedXsByTokenIndex = HashMap<Int, Float>(validTokens.size)
+        validTokens
+            .groupBy { (_, _, pos) -> (pos.y / pillHPx).roundToInt() }
+            .values
+            .forEach { lineItems ->
+                val sorted = lineItems.sortedBy { it.third.x }
+                val adjusted = computeNonOverlappingPillX(
+                    rawXs = sorted.map { it.third.x },
+                    pillWidthPx = pillWPx,
+                    minGapPx = minGapPx,
+                )
+                sorted.forEachIndexed { idx, entry ->
+                    resolvedXsByTokenIndex[entry.first.oneBasedIndex] = adjusted[idx]
+                }
+            }
+
+        validTokens.forEach { (token, att, rawPos) ->
+            val baseX = resolvedXsByTokenIndex[token.oneBasedIndex] ?: rawPos.x
+            val baseY = rawPos.y
 
             var isDragging by remember(token.oneBasedIndex, text) { mutableStateOf(false) }
             var dragDelta by remember(token.oneBasedIndex, text) { mutableStateOf(Offset.Zero) }

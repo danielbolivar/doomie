@@ -349,9 +349,9 @@
     <!-- Connection, Saved Servers, QR Scanner & Human Error Mapper -->
     <string name="connect_title">Server</string>
     <string name="connect_welcome_title">Welcome to Doomie</string>
-    <string name="connect_connect_title">Connect your Hermes server</string>
-    <string name="connect_switch_subtitle">Switch servers or pair a new Hermes gateway.</string>
-    <string name="connect_pair_subtitle">Pair with your Hermes server in one tap. You only do this once.</string>
+    <string name="connect_connect_title">A calm home for your agents &amp; buddies.</string>
+    <string name="connect_switch_subtitle">Switch workspaces or pair a new connection.</string>
+    <string name="connect_pair_subtitle">The best way to work, chat, and collaborate with them from your pocket.</string>
     <string name="connect_status_connected">Connected</string>
     <string name="connect_status_connected_version">Connected · Hermes %1$s</string>
     <string name="connect_status_connecting">Connecting…</string>
@@ -377,13 +377,13 @@
     <string name="connect_disconnect_confirm_title">Disconnect from server?</string>
     <string name="connect_disconnect_confirm_body">You will be signed out of %1$s and need to pair again to chat.</string>
     <string name="connect_scan_qr">Scan QR code</string>
-    <string name="connect_scan_qr_hint">Open Hermes Desktop → Mobile, or run hermes mobile pair</string>
-    <string name="connect_enter_manually">Enter address manually</string>
+    <string name="connect_scan_qr_hint">Point at your pairing QR code to connect in seconds</string>
+    <string name="connect_enter_manually">Connect manually</string>
     <string name="connect_private_notifications">Private notifications</string>
     <string name="connect_private_notifications_desc">Alerts with the app closed. End-to-end encrypted.</string>
-    <string name="connect_server_address">Server address</string>
+    <string name="connect_server_address">Workspace address</string>
     <string name="connect_server_address_subtitle">Host, IP, or Tailscale name</string>
-    <string name="connect_server_address_hint">my-hermes.ts.net or 192.168.1.42</string>
+    <string name="connect_server_address_hint">workspace.doomie.local or 192.168.1.42</string>
     <string name="connect_server_address_helper">We automatically try https:// and port 9120 if you omit them.</string>
     <string name="connect_cta">Connect</string>
     <string name="connect_auth_choose">Choose how to sign in</string>
@@ -411,7 +411,13 @@
     <string name="connect_result_connecting">Connecting</string>
     <string name="connect_agents_ready_one">1 agent ready</string>
     <string name="connect_agents_ready_many">%1$d agents ready</string>
-    <string name="connect_start_chatting">Start chatting</string>
+    <string name="connect_start_chatting">Meet your buddies</string>
+    <string name="connect_all_connected_badge">All connected · Your buddies are ready</string>
+    <string name="connect_ready_title">Ready to collaborate.</string>
+    <string name="connect_ready_subtitle">Your workspace paired smoothly and your buddies just checked in.</string>
+    <string name="connect_pick_visor_cta">Pick your visor</string>
+    <string name="connect_pick_visor_subtitle">One quick tap to dress your buddies. You can always change it later.</string>
+    <string name="connect_meet_buddies_now">Meet your buddies now</string>
     <string name="connect_alerts_label">Alerts</string>
     <string name="connect_alerts_default_only">Default only</string>
     <string name="connect_alerts_all_agents">All agents</string>
@@ -465,6 +471,8 @@
     <string name="settings_time_format_24h">24-hour</string>
     <string name="settings_time_format_12h_desc">Standard clock · e.g. 2:35 PM</string>
     <string name="settings_time_format_24h_desc">24-hour clock · e.g. 14:35</string>
+    <string name="settings_haptics_title">Haptic feedback</string>
+    <string name="settings_haptics_desc">Subtle tactile feel for key actions, controls &amp; Buddy boops</string>
     <string name="settings_notifications_sync">Notifications &amp; sync</string>
     <string name="settings_voice_transcription">Voice &amp; transcription</string>
     <string name="settings_workspace">Workspace</string>

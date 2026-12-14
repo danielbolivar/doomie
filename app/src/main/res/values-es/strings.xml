@@ -349,9 +349,9 @@
     <!-- Conexión, Servidores guardados, Escáner QR y Errores humanos -->
     <string name="connect_title">Servidor</string>
     <string name="connect_welcome_title">Bienvenido a Doomie</string>
-    <string name="connect_connect_title">Conecta tu servidor Hermes</string>
-    <string name="connect_switch_subtitle">Cambia de servidor o vincula una nueva pasarela Hermes.</string>
-    <string name="connect_pair_subtitle">Vincula tu servidor Hermes en un toque. Solo tienes que hacerlo una vez.</string>
+    <string name="connect_connect_title">Un hogar tranquilo para tus agentes y buddies.</string>
+    <string name="connect_switch_subtitle">Cambia de espacio o vincula una nueva conexión.</string>
+    <string name="connect_pair_subtitle">La mejor forma de trabajar, chatear y colaborar con ellos desde tu bolsillo.</string>
     <string name="connect_status_connected">Conectado</string>
     <string name="connect_status_connected_version">Conectado · Hermes %1$s</string>
     <string name="connect_status_connecting">Conectando…</string>
@@ -377,13 +377,13 @@
     <string name="connect_disconnect_confirm_title">¿Desconectar del servidor?</string>
     <string name="connect_disconnect_confirm_body">Se cerrará la sesión de %1$s y tendrás que volver a vincular para chatear.</string>
     <string name="connect_scan_qr">Escanear código QR</string>
-    <string name="connect_scan_qr_hint">Abre Hermes Desktop → Mobile o ejecuta hermes mobile pair</string>
-    <string name="connect_enter_manually">Introducir dirección manualmente</string>
+    <string name="connect_scan_qr_hint">Apunta a tu código QR de vinculación para conectar en segundos</string>
+    <string name="connect_enter_manually">Conectar manualmente</string>
     <string name="connect_private_notifications">Notificaciones privadas</string>
     <string name="connect_private_notifications_desc">Alertas con la app cerrada. Cifradas de extremo a extremo.</string>
-    <string name="connect_server_address">Dirección del servidor</string>
+    <string name="connect_server_address">Dirección del espacio</string>
     <string name="connect_server_address_subtitle">Host, IP o nombre de Tailscale</string>
-    <string name="connect_server_address_hint">my-hermes.ts.net o 192.168.1.42</string>
+    <string name="connect_server_address_hint">workspace.doomie.local o 192.168.1.42</string>
     <string name="connect_server_address_helper">Probamos automáticamente https:// y el puerto 9120 si los omites.</string>
     <string name="connect_cta">Conectar</string>
     <string name="connect_auth_choose">Elige cómo iniciar sesión</string>
@@ -411,7 +411,13 @@
     <string name="connect_result_connecting">Conectando</string>
     <string name="connect_agents_ready_one">1 agente listo</string>
     <string name="connect_agents_ready_many">%1$d agentes listos</string>
-    <string name="connect_start_chatting">Empezar a chatear</string>
+    <string name="connect_start_chatting">Conoce a tus buddies</string>
+    <string name="connect_all_connected_badge">Conectado · Tus buddies están listos</string>
+    <string name="connect_ready_title">Listos para colaborar.</string>
+    <string name="connect_ready_subtitle">Tu espacio se vinculó sin problemas y tus buddies ya están aquí.</string>
+    <string name="connect_pick_visor_cta">Elige tu visor</string>
+    <string name="connect_pick_visor_subtitle">Un toque para darle estilo a tus buddies. Siempre puedes cambiarlo después.</string>
+    <string name="connect_meet_buddies_now">Ir con tus buddies ahora</string>
     <string name="connect_alerts_label">Alertas</string>
     <string name="connect_alerts_default_only">Solo predeterminado</string>
     <string name="connect_alerts_all_agents">Todos los agentes</string>
@@ -465,6 +471,8 @@
     <string name="settings_time_format_24h">24 horas</string>
     <string name="settings_time_format_12h_desc">Reloj estándar · ej. 2:35 PM</string>
     <string name="settings_time_format_24h_desc">Reloj de 24 horas · ej. 14:35</string>
+    <string name="settings_haptics_title">Respuesta háptica</string>
+    <string name="settings_haptics_desc">Toque sutil en acciones clave, controles y al tocar a tu Buddy</string>
     <string name="settings_notifications_sync">Notificaciones y sincronización</string>
     <string name="settings_voice_transcription">Voz y transcripción</string>
     <string name="settings_workspace">Espacio de trabajo</string>

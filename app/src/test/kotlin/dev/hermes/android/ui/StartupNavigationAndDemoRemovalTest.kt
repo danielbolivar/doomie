@@ -133,11 +133,11 @@ class StartupNavigationAndDemoRemovalTest {
 
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             repo.state.value.isHydrated &&
-                composeRule.onAllNodesWithText("Connect your Hermes server").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithText("A calm home for your agents & buddies.").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Connect your Hermes server").assertExists()
+        composeRule.onNodeWithText("A calm home for your agents & buddies.").assertExists()
         composeRule.onNodeWithTag("scan_qr_button").assertExists()
         composeRule.onNodeWithText("Chispa").assertDoesNotExist()
         composeRule.onNodeWithText("Design Squad").assertDoesNotExist()

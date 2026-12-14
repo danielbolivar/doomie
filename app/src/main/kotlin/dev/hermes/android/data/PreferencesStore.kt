@@ -61,6 +61,7 @@ data class StoredSettings(
     val showUsageMetrics: Boolean = false,
     val streamRepliesLive: Boolean = false,
     val showSilentAcknowledgements: Boolean = false,
+    val hapticFeedbackEnabled: Boolean = true,
     val timeFormatMode: TimeFormatMode = TimeFormatMode.TWENTY_FOUR_HOUR,
     val globalBuddyVisorHex: Long = DEFAULT_BUDDY_VISOR_HEX,
     val busySendBehavior: BusySendBehavior = BusySendBehavior.STEER,
@@ -122,6 +123,7 @@ class PreferencesStore(
         val SHOW_USAGE_METRICS = booleanPreferencesKey("show_usage_metrics")
         val STREAM_REPLIES_LIVE = booleanPreferencesKey("stream_replies_live")
         val SHOW_SILENT_ACKNOWLEDGEMENTS = booleanPreferencesKey("show_silent_acknowledgements")
+        val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
         val GLOBAL_BUDDY_VISOR_HEX = longPreferencesKey("global_buddy_visor_hex")
         val BUSY_SEND_BEHAVIOR = stringPreferencesKey("busy_send_behavior")
         val UNIVERSAL_SEARCH_ENABLED = booleanPreferencesKey("universal_search_enabled")
@@ -240,6 +242,7 @@ class PreferencesStore(
             showUsageMetrics = prefs[Keys.SHOW_USAGE_METRICS] ?: false,
             streamRepliesLive = prefs[Keys.STREAM_REPLIES_LIVE] ?: false,
             showSilentAcknowledgements = prefs[Keys.SHOW_SILENT_ACKNOWLEDGEMENTS] ?: false,
+            hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK_ENABLED] ?: true,
             timeFormatMode = prefs[Keys.TIME_FORMAT_MODE]
                 ?.let { raw -> TimeFormatMode.entries.firstOrNull { it.name == raw } }
                 ?: TimeFormatMode.TWENTY_FOUR_HOUR,
@@ -468,6 +471,13 @@ class PreferencesStore(
         dataStore.edit { prefs ->
             prefs.stripLegacy()
             prefs[Keys.THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun setHapticFeedbackEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs.stripLegacy()
+            prefs[Keys.HAPTIC_FEEDBACK_ENABLED] = enabled
         }
     }
 

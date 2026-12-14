@@ -754,6 +754,7 @@ fun HermesApp(
                             repository.togglePrivateNotifications(enabled)
                         },
                         onSetThemeMode = repository::setThemeMode,
+                        onSetGlobalBuddyVisorHex = repository::setGlobalBuddyVisorHex,
                         onSetNotificationScope = repository::setNotificationScope,
                         onDisconnect = {
                             repository.disconnectServer()
@@ -1377,6 +1378,7 @@ fun HermesApp(
                         onSetShowUsageMetrics = repository::setShowUsageMetrics,
                         onSetStreamRepliesLive = repository::setStreamRepliesLive,
                         onSetShowSilentAcknowledgements = repository::setShowSilentAcknowledgements,
+                        onSetHapticFeedbackEnabled = repository::setHapticFeedbackEnabled,
                         onSetTimeFormatMode = repository::setTimeFormatMode,
                         onOpenChangelog = {
                             repository.loadChangelog(force = false)

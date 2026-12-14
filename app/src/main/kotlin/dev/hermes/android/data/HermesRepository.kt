@@ -551,6 +551,7 @@ class HermesRepository(
             prefs.settingsFlow.collect { stored ->
                 dev.hermes.android.core.model.TimestampFormat.use24HourClock =
                     stored.timeFormatMode == dev.hermes.android.core.model.TimeFormatMode.TWENTY_FOUR_HOUR
+                dev.hermes.android.ui.theme.MintHaptics.isEnabled = stored.hapticFeedbackEnabled
                 stored.lastNotifiedSignatures.forEach { (k, v) ->
                     lastNotifiedSignatures.putIfAbsent(k, v)
                 }
@@ -630,6 +631,7 @@ class HermesRepository(
             val initialPrefs = runCatching { prefs.settingsFlow.first() }.getOrDefault(StoredSettings())
             dev.hermes.android.core.model.TimestampFormat.use24HourClock =
                 initialPrefs.timeFormatMode == dev.hermes.android.core.model.TimeFormatMode.TWENTY_FOUR_HOUR
+            dev.hermes.android.ui.theme.MintHaptics.isEnabled = initialPrefs.hapticFeedbackEnabled
             val authSession = runCatching { tokenVault.getAuthSession() }.getOrNull()
             val snapshot = runCatching { localCache.loadSnapshot() }.getOrNull()
             val shouldAutoConnect = initialPrefs.serverUrl.isNotBlank() &&
@@ -5493,6 +5495,12 @@ class HermesRepository(
     fun setShowSilentAcknowledgements(enabled: Boolean) {
         _state.update { st -> st.copy(settings = st.settings.copy(showSilentAcknowledgements = enabled)) }
         scope.launch(ioDispatcher) { prefs.setShowSilentAcknowledgements(enabled) }
+    }
+
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        dev.hermes.android.ui.theme.MintHaptics.isEnabled = enabled
+        _state.update { st -> st.copy(settings = st.settings.copy(hapticFeedbackEnabled = enabled)) }
+        scope.launch(ioDispatcher) { prefs.setHapticFeedbackEnabled(enabled) }
     }
 
     fun setTimeFormatMode(mode: dev.hermes.android.core.model.TimeFormatMode) {

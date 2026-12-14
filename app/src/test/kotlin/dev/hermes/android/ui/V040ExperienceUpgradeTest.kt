@@ -240,9 +240,10 @@ class V040ExperienceUpgradeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("onboarding_step_bar").assertIsDisplayed()
         composeRule.onNodeWithText("Welcome to Doomie").assertIsDisplayed()
-        composeRule.onNodeWithText("Connect your Hermes server").assertIsDisplayed()
+        composeRule.onNodeWithText("A calm home for your agents & buddies.").assertIsDisplayed()
         composeRule.onNodeWithTag("scan_qr_button").assertIsDisplayed()
         composeRule.onNodeWithTag("enter_address_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Hermes", substring = true, ignoreCase = true).assertDoesNotExist()
         composeRule.onNodeWithText("Looking for Hermes on Wi-Fi & Tailscale…").assertDoesNotExist()
     }
 
