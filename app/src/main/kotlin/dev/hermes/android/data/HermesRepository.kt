@@ -5964,8 +5964,23 @@ class HermesRepository(
             return
         }
 
+        val lookupId = parsed.memberId?.takeIf { it.isNotBlank() }
+            ?: parsed.agentId?.takeIf { it.isNotBlank() }
+        val matchedAgent = current.agents.firstOrNull { ag ->
+            (!lookupId.isNullOrBlank() && ag.id.equals(lookupId, ignoreCase = true)) ||
+                ag.displayName.equals(parsed.title.trim(), ignoreCase = true)
+        }
+        val enriched = parsed.copy(
+            avatarDataUrl = parsed.avatarDataUrl ?: matchedAgent?.avatarDataUrl,
+            accentHex = parsed.accentHex ?: matchedAgent?.accentHex,
+            visorHex = parsed.visorHex ?: current.settings.globalBuddyVisorHex,
+            buddyShape = parsed.buddyShape
+                ?: matchedAgent?.let { current.settings.agentBuddyShapes[it.id] ?: it.buddyShape }
+                ?: lookupId?.let { BuddyShape.defaultFor(it) },
+        )
+
         runCatching {
-            directNotificationHandler.postDirectNotification(parsed)
+            directNotificationHandler.postDirectNotification(enriched)
         }
     }
 

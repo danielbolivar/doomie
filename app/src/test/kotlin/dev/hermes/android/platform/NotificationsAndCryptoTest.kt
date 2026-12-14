@@ -398,6 +398,8 @@ class NotificationsAndCryptoTest {
         assertEquals(2, style!!.messages.size)
         assertEquals("Build finished", style.messages[0].text.toString())
         assertEquals("All tests green", style.messages[1].text.toString())
+        assertNotNull("Expected Buddy avatar icon on MessagingStyle sender", style.messages[0].person?.icon)
+        assertNotNull("Expected Buddy largeIcon on notification", latestNotif.getLargeIcon())
 
         // Verify Direct Reply (RemoteInput) and Mark as read actions
         val replyAction = NotificationCompat.getAction(latestNotif, 0)

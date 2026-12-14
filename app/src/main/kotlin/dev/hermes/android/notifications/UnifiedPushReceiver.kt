@@ -6,14 +6,28 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
+import android.os.Looper
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.drawable.IconCompat
 import dev.hermes.android.R
 import dev.hermes.android.capabilities.PhoneCapabilitiesBridge
+import dev.hermes.android.core.database.HermesLocalCache
 import dev.hermes.android.core.model.ApprovalChoice
+import dev.hermes.android.core.model.BuddyShape
+import dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX
 import dev.hermes.android.core.model.RiskLevel
 import dev.hermes.android.core.protocol.HermesJson
 import dev.hermes.android.data.PreferencesStore
@@ -23,11 +37,14 @@ import dev.hermes.android.security.ConnectorKeyBundle
 import dev.hermes.android.security.TinkTokenVault
 import dev.hermes.android.security.TokenVault
 import dev.hermes.android.widget.DoomieDeepLinks
+import dev.hermes.android.widget.DoomieWidgetBuddyRenderer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -59,6 +76,10 @@ data class ParsedPushNotification(
     val isDataWake: Boolean = false,
     val silent: Boolean = false,
     val timestampMillis: Long = System.currentTimeMillis(),
+    val avatarDataUrl: String? = null,
+    val accentHex: Long? = null,
+    val visorHex: Long? = null,
+    val buddyShape: BuddyShape? = null,
 )
 
 /**
@@ -432,6 +453,8 @@ class NotificationHandler(
 
         val formattedTitle = NotificationTextFormatter.formatTitle(parsed.title)
         val formattedBody = NotificationTextFormatter.formatBody(parsed.body)
+        val senderAvatarBitmap = resolveSenderAvatarBitmap(parsed)
+        val senderAvatarIcon = senderAvatarBitmap?.let { IconCompat.createWithBitmap(it) }
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_tile_talk)
@@ -439,6 +462,11 @@ class NotificationHandler(
             .setContentText(formattedBody)
             .setAutoCancel(true)
             .setContentIntent(contentPending)
+            .apply {
+                if (senderAvatarBitmap != null) {
+                    setLargeIcon(senderAvatarBitmap)
+                }
+            }
 
         if (parsed.type == "reply") {
             val convKey = conversationKeyFor(parsed)
@@ -465,11 +493,25 @@ class NotificationHandler(
                 messagingStyle.setConversationTitle(formattedTitle)
             }
             history.forEach { msg ->
-                val sender = Person.Builder()
+                val senderBuilder = Person.Builder()
                     .setName(msg.senderName)
                     .setKey(msg.senderKey)
-                    .build()
-                messagingStyle.addMessage(msg.text, msg.timestampMillis, sender)
+                val msgIcon = if (msg.senderKey == (parsed.agentId ?: parsed.roomId ?: convKey)) {
+                    senderAvatarIcon
+                } else {
+                    resolveSenderAvatarBitmap(
+                        parsed.copy(
+                            agentId = msg.senderKey,
+                            avatarDataUrl = null,
+                            accentHex = null,
+                            buddyShape = null,
+                        ),
+                    )?.let { IconCompat.createWithBitmap(it) } ?: senderAvatarIcon
+                }
+                if (msgIcon != null) {
+                    senderBuilder.setIcon(msgIcon)
+                }
+                messagingStyle.addMessage(msg.text, msg.timestampMillis, senderBuilder.build())
             }
             builder.setStyle(messagingStyle)
             builder.setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -613,8 +655,110 @@ class NotificationHandler(
             .build()
     }
 
+    private fun resolveSenderAvatarBitmap(parsed: ParsedPushNotification): Bitmap? = runCatching {
+        val lookupId = parsed.memberId?.takeIf { it.isNotBlank() }
+            ?: parsed.agentId?.takeIf { it.isNotBlank() }
+        var avatarDataUrl = parsed.avatarDataUrl
+        var accentHex = parsed.accentHex
+        var visorHex = parsed.visorHex
+        var buddyShape = parsed.buddyShape
+
+        // On background UnifiedPush wakeups, resolve cached Buddy shape/color/photo from Room & DataStore
+        if ((avatarDataUrl.isNullOrBlank() && (accentHex == null || buddyShape == null || visorHex == null)) &&
+            Looper.myLooper() != Looper.getMainLooper()
+        ) {
+            runCatching {
+                runBlocking {
+                    val settings = PreferencesStore(context).settingsFlow.first()
+                    if (visorHex == null) {
+                        visorHex = settings.globalBuddyVisorHex
+                    }
+                    val cached = HermesLocalCache(context).loadSnapshot()
+                    val matchedAgent = cached.agents.firstOrNull { ag ->
+                        (!lookupId.isNullOrBlank() && ag.id.equals(lookupId, ignoreCase = true)) ||
+                            ag.displayName.equals(parsed.title.trim(), ignoreCase = true)
+                    }
+                    if (matchedAgent != null) {
+                        if (avatarDataUrl.isNullOrBlank()) avatarDataUrl = matchedAgent.avatarDataUrl
+                        if (accentHex == null) accentHex = matchedAgent.accentHex
+                        if (buddyShape == null) {
+                            buddyShape = settings.agentBuddyShapes[matchedAgent.id] ?: matchedAgent.buddyShape
+                        }
+                    } else if (!lookupId.isNullOrBlank() && buddyShape == null) {
+                        buddyShape = settings.agentBuddyShapes[lookupId] ?: BuddyShape.defaultFor(lookupId)
+                    }
+                }
+            }
+        }
+
+        val customPhoto = avatarDataUrl?.takeIf { it.isNotBlank() }?.let { decodeCircularAvatarDataUrl(it, 192) }
+        if (customPhoto != null) return@runCatching customPhoto
+
+        val resolvedAccent = (accentHex ?: 0xFF60A5FAL).toInt()
+        val resolvedVisor = (visorHex ?: DEFAULT_BUDDY_VISOR_HEX).toInt()
+        val resolvedShape = buddyShape
+            ?: lookupId?.let { BuddyShape.defaultFor(it) }
+            ?: BuddyShape.CLASSIC
+        renderNotificationBuddyBitmap(
+            accentColor = resolvedAccent,
+            visorColor = resolvedVisor,
+            shape = resolvedShape,
+            sizePx = 192,
+        )
+    }.getOrNull()
+
     companion object {
         const val GROUP_KEY_REPLIES = "doomie_replies"
+
+        internal fun renderNotificationBuddyBitmap(
+            accentColor: Int,
+            visorColor: Int = DEFAULT_BUDDY_VISOR_HEX.toInt(),
+            shape: BuddyShape = BuddyShape.CLASSIC,
+            sizePx: Int = 192,
+        ): Bitmap {
+            val px = sizePx.coerceIn(64, 256)
+            val out = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val discColor = ColorUtils.blendARGB(0xFF16161B.toInt(), accentColor, 0.16f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = discColor
+            }
+            val r = px / 2f
+            canvas.drawCircle(r, r, r, paint)
+
+            val buddySize = (px * 0.80f).toInt().coerceAtLeast(48)
+            val buddyBmp = DoomieWidgetBuddyRenderer.renderBuddyBitmap(
+                accentColor = accentColor,
+                visorColor = visorColor,
+                shape = shape,
+                sizePx = buddySize,
+            )
+            val left = (px - buddySize) / 2f
+            val top = (px - buddySize) / 2f + px * 0.01f
+            canvas.drawBitmap(buddyBmp, left, top, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            return out
+        }
+
+        internal fun decodeCircularAvatarDataUrl(dataUrl: String, sizePx: Int = 192): Bitmap? = runCatching {
+            val commaIdx = dataUrl.indexOf(',')
+            val rawBase64 = if (commaIdx >= 0) dataUrl.substring(commaIdx + 1) else dataUrl
+            val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
+            if (bytes.isEmpty()) return@runCatching null
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+            val px = sizePx.coerceIn(64, 256)
+            val out = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val clipPath = Path().apply { addOval(RectF(0f, 0f, px.toFloat(), px.toFloat()), Path.Direction.CW) }
+            canvas.clipPath(clipPath)
+            val minSide = minOf(decoded.width, decoded.height)
+            val srcLeft = (decoded.width - minSide) / 2
+            val srcTop = (decoded.height - minSide) / 2
+            val srcRect = Rect(srcLeft, srcTop, srcLeft + minSide, srcTop + minSide)
+            val dstRect = RectF(0f, 0f, px.toFloat(), px.toFloat())
+            canvas.drawBitmap(decoded, srcRect, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            out
+        }.getOrNull()
         val SUMMARY_NOTIFICATION_ID: Int = "doomie_replies_summary".hashCode()
         private val INTERACTIVE_TYPES = setOf("approval", "clarify", "sudo", "secret")
         private val sharedConversationStore = NotificationConversationStore()
