@@ -417,10 +417,10 @@ fun ChangelogScreen(
                             val dateLabel = remember(entry.publishedAtIso, use24HourClock) {
                                 TimestampFormat.formatDateAndTime(entry.publishedAtIso, use24Hour = use24HourClock)
                             }
-                            val renderedBody = remember(entry.bodyMarkdown, entry.tagName) {
-                                protectSlashTokensForWrap(
-                                    stripRedundantChangelogLead(entry.bodyMarkdown, entry.tagName),
-                                )
+                            val fallbackChangelogNotes = stringResource(R.string.changelog_fallback_notes)
+                            val renderedBody = remember(entry.bodyMarkdown, entry.tagName, fallbackChangelogNotes) {
+                                val cleaned = stripRedundantChangelogLead(entry.bodyMarkdown, entry.tagName)
+                                protectSlashTokensForWrap(cleaned.ifBlank { fallbackChangelogNotes })
                             }
                             val statusText = when {
                                 isInstalled -> stringResource(R.string.changelog_installed_badge)
@@ -577,15 +577,21 @@ private val REDUNDANT_WHATS_NEW_HEADING_REGEX = Regex(
     option = RegexOption.IGNORE_CASE,
 )
 
+private val FULL_CHANGELOG_LINK_LINE_REGEX = Regex(
+    pattern = """(?im)^\s*\*\*Full\s+Changelog\*\*\s*:.*$""",
+)
+
 /**
  * Strips redundant leading release heading/lead lines (e.g. `## What's new in v1.0.0-preview.1`
- * or `Doomie v1.0.0-preview.1 — ...`) when the entry row header already displays the version tag,
- * keeping the Changelog scannable and calm without repeating version/Preview 3–4× at the top.
+ * or `Doomie v1.0.0`) and trailing `**Full Changelog**` compare links when the entry row header
+ * already displays the version tag + GitHub link. Returns blank if no substantive notes remain so
+ * the caller can render a clean localized fallback.
  */
 internal fun stripRedundantChangelogLead(markdown: String, tagName: String): String {
     var cleaned = REDUNDANT_WHATS_NEW_HEADING_REGEX.replaceFirst(markdown.trimStart(), "").trimStart()
+    cleaned = FULL_CHANGELOG_LINK_LINE_REGEX.replace(cleaned, "").trim()
     val normalizedTag = tagName.trim().removePrefix("v")
-    if (normalizedTag.isNotEmpty()) {
+    if (normalizedTag.isNotEmpty() && cleaned.isNotEmpty()) {
         val firstLineEnd = cleaned.indexOf('\n')
         val firstLine = if (firstLineEnd >= 0) cleaned.substring(0, firstLineEnd) else cleaned
         val strippedFirst = firstLine.trim()
@@ -593,12 +599,20 @@ internal fun stripRedundantChangelogLead(markdown: String, tagName: String): Str
         val looksLikeBanner = !strippedFirst.startsWith("-") &&
             !strippedFirst.startsWith("*") &&
             !strippedFirst.startsWith("•") &&
-            strippedFirst.startsWith("Doomie", ignoreCase = true)
-        if (mentionsTag && looksLikeBanner && firstLineEnd >= 0) {
-            cleaned = cleaned.substring(firstLineEnd + 1).trimStart()
+            (
+                strippedFirst.startsWith("Doomie", ignoreCase = true) ||
+                    strippedFirst.equals(tagName.trim(), ignoreCase = true) ||
+                    strippedFirst.equals(normalizedTag, ignoreCase = true)
+                )
+        if (mentionsTag && looksLikeBanner) {
+            cleaned = if (firstLineEnd >= 0) {
+                cleaned.substring(firstLineEnd + 1).trimStart()
+            } else {
+                ""
+            }
         }
     }
-    return cleaned.ifBlank { markdown }
+    return cleaned.trim()
 }
 
 /**

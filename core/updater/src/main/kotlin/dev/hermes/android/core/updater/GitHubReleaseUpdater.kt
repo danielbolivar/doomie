@@ -258,10 +258,11 @@ class GitHubReleaseUpdater(
     }
 
     private fun sanitizeReleaseBodyForChangelog(rawBody: String, tagName: String): String {
+        val normalizedTag = tagName.trim().removePrefix("v")
         val versionCodePattern = Regex("""(?i)\s*\((?:version\s*code|code\s*version)\s*\d+\)""")
         val fullChangelogLine = Regex("""(?i)^\s*\*\*Full Changelog\*\*:.*$""")
-        val headingPattern = Regex("""(?i)^##\s*What's new in\s+${Regex.escape(tagName)}\s*$""")
-        val duplicateTitleLine = Regex("""(?i)^Doomie\s+${Regex.escape(tagName)}\s*$""")
+        val headingPattern = Regex("""(?i)^#{1,3}\s*What'?s new in\s+v?${Regex.escape(normalizedTag)}\s*$""")
+        val duplicateTitleLine = Regex("""(?i)^(?:Doomie(?:\s+Preview)?\s+)?v?${Regex.escape(normalizedTag)}\s*$""")
         return rawBody
             .replace("\r\n", "\n")
             .lines()

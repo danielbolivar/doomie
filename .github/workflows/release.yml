@@ -150,22 +150,52 @@ jobs:
       - name: Generate release notes
         env:
           TAG: ${{ github.ref_name }}
+          IS_PREVIEW: ${{ needs.channel.outputs.is_preview }}
         run: |
-          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+          git fetch --force --tags origin 2>/dev/null || true
           TAG_TYPE="$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || true)"
           TAG_MSG=""
           if [ "$TAG_TYPE" = "tag" ]; then
             TAG_MSG="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents)')"
           fi
-          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          # Strip boilerplate title-only tag messages (e.g. "Doomie v1.0.1" or "v1.0.1")
+          # so annotated tags without custom bullet notes automatically generate git log notes.
+          TAG_BODY="$(printf '%s\n' "$TAG_MSG" | awk -v tag="$TAG" '
+            {
+              line=$0
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+              lower=tolower(line)
+              tag_l=tolower(tag)
+              tag_nv=tag_l
+              sub(/^v/, "", tag_nv)
+              if (line == "") next
+              if (lower == tag_l || lower == tag_nv) next
+              if (lower == "doomie " tag_l || lower == "doomie " tag_nv) next
+              if (lower == "doomie preview " tag_l || lower == "doomie preview " tag_nv) next
+              print $0
+            }
+          ')"
+          if [ "$IS_PREVIEW" = "true" ]; then
+            PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          else
+            # Stable releases always diff against the previous stable tag, skipping *-preview* tags.
+            PREV_TAG="$(git describe --tags --abbrev=0 --exclude='*-preview*' "${TAG}^" 2>/dev/null || true)"
+          fi
           {
             echo "## What's new in ${TAG}"
             echo ""
-            if [ -n "$(echo "$TAG_MSG" | tr -d '[:space:]')" ] && [ "$TAG_MSG" != "$TAG" ]; then
-              echo "$TAG_MSG"
+            if [ -n "$(printf '%s' "$TAG_BODY" | tr -d '[:space:]')" ]; then
+              printf '%s\n' "$TAG_BODY"
             elif [ -n "$PREV_TAG" ]; then
-              git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s"
-              echo ""
+              LOG_NOTES="$(git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:"- %s")"
+              if [ -z "$(printf '%s' "$LOG_NOTES" | tr -d '[:space:]')" ]; then
+                LOG_NOTES="$(git log "${PREV_TAG}..${TAG}" -n 15 --pretty=format:"- %s")"
+              fi
+              if [ -n "$(printf '%s' "$LOG_NOTES" | tr -d '[:space:]')" ]; then
+                printf '%s\n' "$LOG_NOTES"
+              else
+                echo "- Stability improvements and bug fixes."
+              fi
             else
               git log -n 10 --no-merges --pretty=format:"- %s"
               echo ""

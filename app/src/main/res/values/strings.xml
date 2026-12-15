@@ -955,6 +955,7 @@
     <string name="changelog_title">Changelog</string>
     <string name="changelog_loading">Loading release history…</string>
     <string name="changelog_empty">No releases published yet</string>
+    <string name="changelog_fallback_notes">Stability improvements and bug fixes.</string>
     <string name="changelog_installed_badge">Installed</string>
     <string name="changelog_new_badge">New</string>
     <string name="changelog_view_on_github">View on GitHub</string>
