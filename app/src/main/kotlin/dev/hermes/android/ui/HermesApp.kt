@@ -1328,6 +1328,7 @@ fun HermesApp(
                                     initialHighlightQuery = route.highlightQuery,
                                     voiceState = state.voiceState,
                                     voiceMeterState = repository.voiceMeterState,
+                                    liveStreams = repository.liveStreams,
                                     onStartDictation = {
                                         repository.startChatDictation(session.agentProfileId)
                                     },

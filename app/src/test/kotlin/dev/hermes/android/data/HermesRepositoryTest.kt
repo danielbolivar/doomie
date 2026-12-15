@@ -2305,6 +2305,132 @@ class HermesRepositoryTest {
     private fun startFakeGatewayServer(): FakeGatewayServer =
         FakeGatewayServer().also { serversToClose += it }
 
+    @Test
+    fun `streaming delta burst coalesces into isolated liveStreams without per-token AppUiState copies and settles losslessly`() = runBlocking {
+        val server = startFakeGatewayServer()
+        val repo = createRepository()
+
+        repo.connectWithToken(server.baseUrl, "tok-coalesce")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.agents.isNotEmpty()
+        }
+        repo.setStreamRepliesLive(true)
+        repo.openAgentSession("doomie")
+        val doomieKey = TestFixtures.agentSessionKey("doomie")
+        awaitUntil { repo.state.value.sessions[doomieKey] != null }
+
+        // Start turn -> Thinking
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-doomie","seq":10,"type":"message.start","payload":{}}}""",
+        )
+        awaitUntil {
+            repo.state.value.sessions[doomieKey]?.isStreaming == true &&
+                repo.liveStreams.value["sess-doomie"]?.isThinking == true
+        }
+
+        // Count root AppUiState emissions while firing a rapid burst of 40 single-token deltas
+        var stateEmissionsDuringBurst = 0
+        val countJob = launch(Dispatchers.Unconfined) {
+            repo.state.collect { stateEmissionsDuringBurst++ }
+        }
+        stateEmissionsDuringBurst = 0
+
+        val expectedBuilder = StringBuilder()
+        for (i in 1..40) {
+            val tok = "tok$i "
+            expectedBuilder.append(tok)
+            server.sendWsText(
+                """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-doomie","seq":${10 + i},"type":"message.delta","payload":{"delta":"$tok"}}}""",
+            )
+        }
+        val expectedFull = expectedBuilder.toString()
+
+        // Wait for coalesced liveStreams flow to deliver the complete burst
+        awaitUntil {
+            repo.liveStreams.value["sess-doomie"]?.text == expectedFull
+        }
+        val liveSnap = repo.liveStreams.value["sess-doomie"]!!
+        assertFalse("First visible delta must immediately exit Thinking state", liveSnap.isThinking)
+        assertEquals(BuddyMood.SPEAKING, liveSnap.mood)
+
+        // Root AppUiState must NOT have copied 40 times during the rapid 40-token burst!
+        assertTrue(
+            "Expected isolated streaming to emit far fewer than 40 AppUiState copies, got $stateEmissionsDuringBurst",
+            stateEmissionsDuringBurst <= 10,
+        )
+        countJob.cancel()
+
+        // Complete with blank event.text to prove buffered deltas are drained losslessly into final settled message
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-doomie","seq":51,"type":"message.complete","payload":{"text":""}}}""",
+        )
+        awaitUntil { repo.state.value.sessions[doomieKey]?.isStreaming == false }
+
+        assertNull("liveStreams entry must clear on MessageComplete", repo.liveStreams.value["sess-doomie"])
+        val settled = repo.state.value.sessions[doomieKey]!!
+        assertEquals(BuddyMood.HAPPY, settled.activeMood)
+        assertEquals(expectedFull, settled.messages.last().text)
+        assertFalse(settled.messages.last().isStreaming)
+    }
+
+    @Test
+    fun `tool-call to text and non-live streaming turns transition Thinking cleanly without stalling`() = runBlocking {
+        val server = startFakeGatewayServer()
+        val repo = createRepository()
+
+        repo.connectWithToken(server.baseUrl, "tok-handoff")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.agents.isNotEmpty()
+        }
+        repo.setStreamRepliesLive(false)
+        repo.openAgentSession("doomie")
+        val doomieKey = TestFixtures.agentSessionKey("doomie")
+        awaitUntil { repo.state.value.sessions[doomieKey] != null }
+
+        // Turn 1 (non-live mode): MessageStart -> ToolStart -> ToolComplete -> MessageDelta -> MessageComplete
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-doomie","seq":1,"type":"message.start","payload":{}}}""",
+        )
+        awaitUntil { repo.state.value.sessions[doomieKey]?.activeMood == BuddyMood.THINKING }
+
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"tool.start","params":{"session_id":"sess-doomie","seq":2,"tool_id":"t-h1","name":"read_file","preview":"ChatScreen.kt"}}""",
+        )
+        awaitUntil { repo.state.value.sessions[doomieKey]?.activeMood == BuddyMood.USING_TOOL }
+
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"tool.complete","params":{"session_id":"sess-doomie","seq":3,"tool_id":"t-h1","summary":"Read 120 lines","duration_s":0.2}}""",
+        )
+        awaitUntil {
+            val s = repo.state.value.sessions[doomieKey]
+            s != null && s.activeToolLabel == null && s.activeMood == BuddyMood.THINKING
+        }
+
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-doomie","seq":4,"type":"message.delta","payload":{"delta":"Fixed "}}}""",
+        )
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-doomie","seq":5,"type":"message.delta","payload":{"delta":"both bugs."}}}""",
+        )
+        awaitUntil { repo.state.value.sessions[doomieKey]?.activeMood == BuddyMood.SPEAKING }
+
+        server.sendWsText(
+            """{"jsonrpc":"2.0","method":"session.event","params":{"session_id":"sess-doomie","seq":6,"type":"message.complete","payload":{"text":"Fixed both bugs."}}}""",
+        )
+        awaitUntil { repo.state.value.sessions[doomieKey]?.isStreaming == false }
+
+        val finalSession = repo.state.value.sessions[doomieKey]!!
+        assertEquals(BuddyMood.HAPPY, finalSession.activeMood)
+        assertNull(finalSession.activeToolLabel)
+        assertNull(repo.liveStreams.value["sess-doomie"])
+        val finalMsg = finalSession.messages.last()
+        assertFalse(finalMsg.isStreaming)
+        assertEquals("Fixed both bugs.", finalMsg.text)
+        assertTrue(finalMsg.toolSteps.single().let { !it.isRunning && it.name == "read_file" })
+    }
+
     private suspend fun awaitUntil(
         timeoutMs: Long = 5_000L,
         condition: suspend () -> Boolean,

@@ -133,6 +133,22 @@ data class InAppAlertBanner(
     val isApproval: Boolean = false,
 )
 
+/**
+ * Isolated high-frequency live-streaming overlay for a single active agent turn.
+ * Emitted on a coalesced ~40ms cadence via [HermesRepository.liveStreams] so only the active
+ * streaming message leaf composable recomposes while unrelated [AppUiState] consumers stay idle.
+ */
+@androidx.compose.runtime.Immutable
+data class LiveStreamSnapshot(
+    val sessionId: String,
+    val messageId: String,
+    val text: String = "",
+    val thinkingText: String = "",
+    val isThinking: Boolean = true,
+    val mood: BuddyMood = BuddyMood.THINKING,
+    val activeToolLabel: String? = null,
+)
+
 typealias HermesUiState = AppUiState
 
 data class AppUiState(
@@ -496,6 +512,44 @@ class HermesRepository(
      */
     val voiceMeterState: StateFlow<VoiceEngineState> get() = voiceEngine.state
 
+    /**
+     * Isolated coalesced live-streaming flow keyed by server `sessionId`.
+     * Consumed strictly by the active streaming agent message row (and auto-scroll collector)
+     * so rapid 1-token WebSocket deltas never copy [AppUiState] or recompose settled history.
+     */
+    private val _liveStreams = MutableStateFlow<Map<String, LiveStreamSnapshot>>(emptyMap())
+    val liveStreams: StateFlow<Map<String, LiveStreamSnapshot>> = _liveStreams.asStateFlow()
+
+    private class ActiveStreamBuffer(
+        val sessionId: String,
+        var messageId: String,
+        val textBuilder: StringBuilder = StringBuilder(256),
+        val thinkingBuilder: StringBuilder = StringBuilder(128),
+        var hasVisibleText: Boolean = false,
+        var hasHandedOffTextToUi: Boolean = false,
+        var hasDirtyUi: Boolean = false,
+        var hasDirtyState: Boolean = false,
+        var lastUiEmitMonoMs: Long = 0L,
+        var lastStateSyncMonoMs: Long = 0L,
+        var lastSeq: Long? = null,
+        var mood: BuddyMood = BuddyMood.THINKING,
+        var activeToolLabel: String? = null,
+        var uiFlushJob: Job? = null,
+        var stateSyncJob: Job? = null,
+    )
+
+    private data class DrainedStreamBuffer(
+        val messageId: String,
+        val text: String,
+        val thinkingText: String,
+        val lastSeq: Long?,
+    )
+
+    private val streamLock = Any()
+    private val activeStreamBuffers = HashMap<String, ActiveStreamBuffer>()
+
+    private fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
+
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
     private val outboxFlushMutex = Mutex()
     private val chatScrollPositionsMap = ConcurrentHashMap<String, Pair<Int, Int>>()
@@ -585,10 +639,14 @@ class HermesRepository(
                     stored.copy(sessionDrafts = mergedDrafts)
                 }
                 _state.update {
-                    it.copy(
-                        settings = effectiveStored,
-                        savedServers = effectiveStored.savedServers,
-                    )
+                    if (it.settings == effectiveStored && it.savedServers == effectiveStored.savedServers) {
+                        it
+                    } else {
+                        it.copy(
+                            settings = effectiveStored,
+                            savedServers = effectiveStored.savedServers,
+                        )
+                    }
                 }
                 syncBackgroundServiceState()
                 if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(effectiveStored.pushRelayUrl)) {
@@ -1190,6 +1248,7 @@ class HermesRepository(
             lastNotifiedSignatures.clear()
             pendingGroupApprovalsByRoom.clear()
             stagedAttachmentBytes.clear()
+            clearAllStreamBuffers()
             _state.update { st ->
                 st.copy(
                     connectionState = ConnectionState.Disconnected,
@@ -1988,6 +2047,7 @@ class HermesRepository(
     fun createNewSession(sessionKey: String) {
         scope.launch(ioDispatcher) {
             val existing = _state.value.sessions[sessionKey]
+            existing?.id?.takeIf { it.isNotBlank() }?.let { clearStreamBuffer(it) }
             existing?.stagedAttachments?.forEach { stagedAttachmentBytes.remove(it.id) }
             val targetId = existing?.targetId ?: sessionKey.substringAfter(':', "default")
             val profile = existing?.agentProfileId ?: targetId
@@ -2146,11 +2206,20 @@ class HermesRepository(
         var newlyArrivedSignature: String? = null
 
         var reconciledOutboxIds: List<String> = emptyList()
+        if (!resumed.running && effectiveId.isNotBlank()) {
+            clearStreamBuffer(effectiveId)
+        }
+        val activeBufferedText = if (resumed.running && effectiveId.isNotBlank()) {
+            synchronized(streamLock) { activeStreamBuffers[effectiveId]?.textBuilder?.toString() }.orEmpty()
+        } else {
+            ""
+        }
         _state.update { st ->
             val current = st.sessions[sessionKey] ?: return@update st
             val mergedMessages = mergeServerMessagesWithLocal(
                 local = current.messages,
                 server = mappedMessages,
+                serverIsRunning = resumed.running,
             )
             val keptIds = mergedMessages.mapTo(HashSet()) { it.id }
             reconciledOutboxIds = current.messages
@@ -2161,7 +2230,9 @@ class HermesRepository(
                 .map { it.id }
             val nextId = effectiveId.ifBlank { current.id }
             val hasLiveAgentStream = mergedMessages.any { it.author == MessageAuthor.AGENT && it.isStreaming }
-            val effectiveStreaming = resumed.running || (current.isStreaming && hasLiveAgentStream)
+            val effectiveStreaming = resumed.running
+            val hasStreamedVisibleText = activeBufferedText.isNotBlank() ||
+                mergedMessages.any { it.author == MessageAuthor.AGENT && it.isStreaming && it.text.isNotBlank() }
             val next = current.copy(
                 id = nextId,
                 messages = mergedMessages,
@@ -2169,12 +2240,19 @@ class HermesRepository(
                 pendingApproval = openApproval,
                 pendingClarify = openClarify,
                 pendingSensitivePrompt = openSensitive,
+                activeThinkingText = if (effectiveStreaming) current.activeThinkingText else "",
+                activeToolLabel = if (effectiveStreaming) current.activeToolLabel else null,
                 activeMood = when {
                     hasOpenRequest -> BuddyMood.WAITING_APPROVAL
-                    effectiveStreaming -> if (current.activeMood == BuddyMood.SPEAKING) BuddyMood.SPEAKING else BuddyMood.THINKING
+                    effectiveStreaming -> when {
+                        hasStreamedVisibleText || current.activeMood == BuddyMood.SPEAKING -> BuddyMood.SPEAKING
+                        current.activeMood == BuddyMood.USING_TOOL && hasLiveAgentStream -> BuddyMood.USING_TOOL
+                        else -> BuddyMood.THINKING
+                    }
                     else -> if (current.activeMood == BuddyMood.WAITING_APPROVAL ||
                         current.activeMood == BuddyMood.THINKING ||
                         current.activeMood == BuddyMood.SPEAKING ||
+                        current.activeMood == BuddyMood.USING_TOOL ||
                         current.activeMood == BuddyMood.HAPPY
                     ) {
                         BuddyMood.IDLE
@@ -3517,6 +3595,7 @@ class HermesRepository(
     fun stopStreaming(sessionKey: String) {
         val session = _state.value.sessions[sessionKey] ?: return
         val streamLive = _state.value.settings.streamRepliesLive
+        val drained = clearStreamBuffer(session.id)
         scope.launch(ioDispatcher) {
             runCatching { gateway.interruptSession(session.id) }
         }
@@ -3528,7 +3607,12 @@ class HermesRepository(
                 msg.toolSteps
             }
             if (msg.isStreaming) {
-                val visibleText = if (streamLive) msg.text else ""
+                val mergedText = if (drained != null && drained.text.length > msg.text.length) {
+                    drained.text
+                } else {
+                    msg.text
+                }
+                val visibleText = if (streamLive) mergedText else ""
                 if (visibleText.isBlank() && msg.attachments.isEmpty() && settledTools.isEmpty()) {
                     null
                 } else {
@@ -5755,6 +5839,9 @@ class HermesRepository(
 
     fun setStreamRepliesLive(enabled: Boolean) {
         _state.update { st -> st.copy(settings = st.settings.copy(streamRepliesLive = enabled)) }
+        if (enabled) {
+            flushAllActiveStreamsToLiveFlow()
+        }
         scope.launch(ioDispatcher) { prefs.setStreamRepliesLive(enabled) }
     }
 
@@ -6943,15 +7030,19 @@ class HermesRepository(
             is HermesGatewayEvent.GatewayReady -> Unit
 
             is HermesGatewayEvent.MessageStart -> {
+                var resolvedMsgId: String? = null
                 updateSessionById(event.sessionId, persist = false) { session ->
-                    val hasStreaming = session.messages.any {
+                    val existingStreaming = session.messages.lastOrNull {
                         it.author == MessageAuthor.AGENT && it.isStreaming
                     }
-                    val nextMsgs = if (hasStreaming) {
+                    val nextMsgs = if (existingStreaming != null) {
+                        resolvedMsgId = existingStreaming.id
                         session.messages
                     } else {
+                        val newId = "live-${nowMillis()}"
+                        resolvedMsgId = newId
                         session.messages + ChatMessage(
-                            id = "live-${nowMillis()}",
+                            id = newId,
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = "",
@@ -6963,19 +7054,89 @@ class HermesRepository(
                         messages = nextMsgs,
                         isStreaming = true,
                         activeMood = BuddyMood.THINKING,
+                        activeToolLabel = null,
                         lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
+                }
+                resolvedMsgId?.let { msgId ->
+                    synchronized(streamLock) {
+                        val existing = activeStreamBuffers[event.sessionId]
+                        if (existing == null || existing.messageId != msgId) {
+                            existing?.uiFlushJob?.cancel()
+                            existing?.stateSyncJob?.cancel()
+                            val buf = ActiveStreamBuffer(
+                                sessionId = event.sessionId,
+                                messageId = msgId,
+                                lastSeq = event.seq,
+                                mood = BuddyMood.THINKING,
+                            )
+                            activeStreamBuffers[event.sessionId] = buf
+                            emitLiveStreamSnapshotLocked(buf)
+                        } else {
+                            val evtSeq = event.seq
+                            if (evtSeq != null && (existing.lastSeq == null || evtSeq > existing.lastSeq!!)) {
+                                existing.lastSeq = evtSeq
+                            }
+                            emitLiveStreamSnapshotLocked(existing)
+                        }
+                    }
                 }
             }
 
             is HermesGatewayEvent.ReasoningDelta -> {
-                updateSessionById(event.sessionId, persist = false) { session ->
-                    session.copy(
-                        activeThinkingText = session.activeThinkingText + event.delta,
-                        activeMood = BuddyMood.THINKING,
-                        isStreaming = true,
-                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                if (event.delta.isEmpty()) return
+                val sessionSnapshot = _state.value.sessions.values.firstOrNull { it.id == event.sessionId } ?: return
+                val existingStreaming = sessionSnapshot.messages.lastOrNull {
+                    it.author == MessageAuthor.AGENT && it.isStreaming
+                }
+                val msgId = existingStreaming?.id ?: run {
+                    var createdId = "live-${nowMillis()}"
+                    updateSessionById(event.sessionId, persist = false) { session ->
+                        val curStreaming = session.messages.lastOrNull {
+                            it.author == MessageAuthor.AGENT && it.isStreaming
+                        }
+                        val nextMsgs = if (curStreaming != null) {
+                            createdId = curStreaming.id
+                            session.messages
+                        } else {
+                            session.messages + ChatMessage(
+                                id = createdId,
+                                author = MessageAuthor.AGENT,
+                                senderName = session.title,
+                                text = "",
+                                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+                                isStreaming = true,
+                            )
+                        }
+                        session.copy(
+                            messages = nextMsgs,
+                            activeMood = if (session.activeMood == BuddyMood.SPEAKING) BuddyMood.SPEAKING else BuddyMood.THINKING,
+                            isStreaming = true,
+                            lastSeq = maxSeq(session.lastSeq, event.seq),
+                        )
+                    }
+                    createdId
+                }
+                synchronized(streamLock) {
+                    val buf = getOrCreateStreamBufferLocked(
+                        sessionId = event.sessionId,
+                        messageId = msgId,
+                        seedText = existingStreaming?.text.orEmpty(),
+                        seedThinking = sessionSnapshot.activeThinkingText,
+                        seedToolLabel = sessionSnapshot.activeToolLabel,
                     )
+                    buf.thinkingBuilder.append(event.delta)
+                    val evtSeq = event.seq
+                    if (evtSeq != null && (buf.lastSeq == null || evtSeq > buf.lastSeq!!)) {
+                        buf.lastSeq = evtSeq
+                    }
+                    if (!buf.hasVisibleText) {
+                        buf.mood = BuddyMood.THINKING
+                    }
+                    buf.hasDirtyUi = true
+                    buf.hasDirtyState = true
+                    scheduleCoalescedUiFlushLocked(buf)
+                    scheduleDebouncedStateSyncLocked(buf)
                 }
             }
 
@@ -6985,45 +7146,160 @@ class HermesRepository(
                         runCatching { voiceEngine.streamTtsText(event.delta) }
                     }
                 }
-                updateSessionById(event.sessionId, persist = false) { session ->
-                    val baseMsgs = session.messages.map { m ->
-                        if (m.isSteer && m.isPendingSend) m.copy(isPendingSend = false) else m
+                if (event.delta.isEmpty()) return
+                val sessionSnapshot = _state.value.sessions.values.firstOrNull { it.id == event.sessionId } ?: return
+                val existingStreaming = sessionSnapshot.messages.lastOrNull {
+                    it.author == MessageAuthor.AGENT && it.isStreaming
+                }
+                val hasRunningTool = existingStreaming?.toolSteps?.any { it.isRunning } == true
+                val streamLive = _state.value.settings.streamRepliesLive
+                val monoNow = monotonicNowMs()
+
+                var needsFirstHandoffStateSync = false
+                var needsPlaceholderCreation = existingStreaming == null
+                var handoffMsgId = existingStreaming?.id ?: "live-${nowMillis()}"
+                var handoffText = ""
+                var handoffThinking = ""
+                var handoffSeq = event.seq
+
+                synchronized(streamLock) {
+                    val buf = getOrCreateStreamBufferLocked(
+                        sessionId = event.sessionId,
+                        messageId = handoffMsgId,
+                        seedText = existingStreaming?.text.orEmpty(),
+                        seedThinking = sessionSnapshot.activeThinkingText,
+                        seedToolLabel = sessionSnapshot.activeToolLabel,
+                    )
+                    handoffMsgId = buf.messageId
+                    buf.textBuilder.append(event.delta)
+                    val evtSeq = event.seq
+                    if (evtSeq != null && (buf.lastSeq == null || evtSeq > buf.lastSeq!!)) {
+                        buf.lastSeq = evtSeq
                     }
-                    val streamingIdx = baseMsgs.indexOfLast {
-                        it.author == MessageAuthor.AGENT && it.isStreaming
+                    if (!buf.hasVisibleText && event.delta.any { !it.isWhitespace() }) {
+                        buf.hasVisibleText = true
                     }
-                    val updatedMsgs = if (streamingIdx >= 0) {
-                        baseMsgs.mapIndexed { idx, m ->
-                            if (idx == streamingIdx) m.copy(text = m.text + event.delta) else m
+                    if (buf.hasVisibleText) {
+                        buf.mood = BuddyMood.SPEAKING
+                        if (!hasRunningTool) {
+                            buf.activeToolLabel = null
                         }
+                    }
+
+                    if (buf.hasVisibleText && !buf.hasHandedOffTextToUi) {
+                        // First visible text delta: hand off from 3-dot Thinking… to response text IMMEDIATELY (0ms)!
+                        buf.hasHandedOffTextToUi = true
+                        buf.hasDirtyUi = false
+                        buf.hasDirtyState = false
+                        buf.lastUiEmitMonoMs = monoNow
+                        buf.lastStateSyncMonoMs = monoNow
+                        buf.uiFlushJob?.cancel()
+                        buf.uiFlushJob = null
+                        buf.stateSyncJob?.cancel()
+                        buf.stateSyncJob = null
+                        handoffText = buf.textBuilder.toString()
+                        handoffThinking = buf.thinkingBuilder.toString()
+                        handoffSeq = buf.lastSeq
+                        needsFirstHandoffStateSync = true
+                        needsPlaceholderCreation = false
+                        emitLiveStreamSnapshotLocked(buf)
                     } else {
-                        baseMsgs + ChatMessage(
-                            id = "live-${nowMillis()}",
-                            author = MessageAuthor.AGENT,
-                            senderName = session.title,
-                            text = event.delta,
-                            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+                        buf.hasDirtyState = true
+                        if (streamLive) {
+                            buf.hasDirtyUi = true
+                            scheduleCoalescedUiFlushLocked(buf)
+                        }
+                        scheduleDebouncedStateSyncLocked(buf)
+                    }
+                }
+
+                if (needsFirstHandoffStateSync) {
+                    updateSessionById(event.sessionId, persist = false) { session ->
+                        val hasPendingSteer = session.messages.any { it.isSteer && it.isPendingSend }
+                        val baseMsgs = if (hasPendingSteer) {
+                            session.messages.map { m ->
+                                if (m.isSteer && m.isPendingSend) m.copy(isPendingSend = false) else m
+                            }
+                        } else {
+                            session.messages
+                        }
+                        val streamingIdx = baseMsgs.indexOfLast {
+                            it.author == MessageAuthor.AGENT && it.isStreaming
+                        }
+                        val updatedMsgs = if (streamingIdx >= 0) {
+                            baseMsgs.mapIndexed { idx, m ->
+                                if (idx == streamingIdx) {
+                                    val resolvedText = if (handoffText.length >= m.text.length) handoffText else m.text
+                                    m.copy(text = resolvedText)
+                                } else {
+                                    m
+                                }
+                            }
+                        } else {
+                            baseMsgs + ChatMessage(
+                                id = handoffMsgId,
+                                author = MessageAuthor.AGENT,
+                                senderName = session.title,
+                                text = handoffText,
+                                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+                                isStreaming = true,
+                            )
+                        }
+                        val stillRunningTool = updatedMsgs.lastOrNull { it.author == MessageAuthor.AGENT && it.isStreaming }
+                            ?.toolSteps?.any { it.isRunning } == true
+                        session.copy(
+                            messages = updatedMsgs,
                             isStreaming = true,
+                            activeMood = BuddyMood.SPEAKING,
+                            activeThinkingText = handoffThinking.ifEmpty { session.activeThinkingText },
+                            activeToolLabel = if (stillRunningTool) session.activeToolLabel else null,
+                            lastSeq = maxSeq(session.lastSeq, handoffSeq),
                         )
                     }
-                    session.copy(
-                        messages = updatedMsgs,
-                        isStreaming = true,
-                        activeMood = BuddyMood.SPEAKING,
-                        lastSeq = maxSeq(session.lastSeq, event.seq),
-                    )
+                } else if (needsPlaceholderCreation) {
+                    updateSessionById(event.sessionId, persist = false) { session ->
+                        val hasStreaming = session.messages.any { it.author == MessageAuthor.AGENT && it.isStreaming }
+                        if (hasStreaming) {
+                            session
+                        } else {
+                            session.copy(
+                                messages = session.messages + ChatMessage(
+                                    id = handoffMsgId,
+                                    author = MessageAuthor.AGENT,
+                                    senderName = session.title,
+                                    text = "",
+                                    timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+                                    isStreaming = true,
+                                ),
+                                isStreaming = true,
+                                activeMood = BuddyMood.THINKING,
+                                lastSeq = maxSeq(session.lastSeq, event.seq),
+                            )
+                        }
+                    }
                 }
             }
 
             is HermesGatewayEvent.MessageInterim -> {
+                var interimMsgId: String? = null
+                var interimCombinedText = event.text
                 updateSessionById(event.sessionId, persist = false) { session ->
+                    val bufferedText = synchronized(streamLock) {
+                        activeStreamBuffers[event.sessionId]?.textBuilder?.toString()
+                    }.orEmpty()
                     val last = session.messages.lastOrNull()
                     val updatedMsgs = if (last != null && last.author == MessageAuthor.AGENT && last.isStreaming) {
-                        val combined = if (last.text.isBlank()) event.text else "${last.text}\n${event.text}"
+                        interimMsgId = last.id
+                        val existingText = if (bufferedText.length >= last.text.length) bufferedText else last.text
+                        val combined = if (existingText.isBlank()) event.text else "$existingText\n${event.text}"
+                        interimCombinedText = combined
                         session.messages.dropLast(1) + last.copy(text = combined)
                     } else {
+                        val newId = "interim-${nowMillis()}"
+                        interimMsgId = newId
+                        interimCombinedText = event.text
                         session.messages + ChatMessage(
-                            id = "interim-${nowMillis()}",
+                            id = newId,
                             author = MessageAuthor.AGENT,
                             senderName = session.title,
                             text = event.text,
@@ -7038,6 +7314,25 @@ class HermesRepository(
                         lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
+                interimMsgId?.let { msgId ->
+                    synchronized(streamLock) {
+                        val buf = getOrCreateStreamBufferLocked(
+                            sessionId = event.sessionId,
+                            messageId = msgId,
+                            seedText = interimCombinedText,
+                            seedThinking = "",
+                            seedToolLabel = null,
+                        )
+                        buf.textBuilder.setLength(0)
+                        buf.textBuilder.append(interimCombinedText)
+                        buf.hasVisibleText = interimCombinedText.isNotBlank()
+                        buf.hasHandedOffTextToUi = buf.hasVisibleText
+                        buf.mood = BuddyMood.SPEAKING
+                        buf.hasDirtyUi = false
+                        buf.hasDirtyState = false
+                        emitLiveStreamSnapshotLocked(buf)
+                    }
+                }
             }
 
             is HermesGatewayEvent.MessageComplete -> {
@@ -7047,6 +7342,7 @@ class HermesRepository(
                         runCatching { voiceEngine.finishTtsText() }
                     }
                 }
+                val drained = clearStreamBuffer(event.sessionId)
                 var finalPreviewText = event.text
                 var completedTargetId: String? = null
                 var completedSessionKey: String? = null
@@ -7057,6 +7353,8 @@ class HermesRepository(
                     val lastStreamingIdx = session.messages.indexOfLast {
                         it.author == MessageAuthor.AGENT && it.isStreaming
                     }
+                    val bufferedText = drained?.text.orEmpty()
+                    val bufferedThinking = drained?.thinkingText.orEmpty()
                     val finalized = if (lastStreamingIdx >= 0) {
                         session.messages.mapIndexedNotNull { idx, msg ->
                             if (!msg.isStreaming) {
@@ -7065,48 +7363,69 @@ class HermesRepository(
                                 // Drop any stray duplicate streaming placeholder
                                 null
                             } else {
-                                val resolvedText = event.text.ifBlank { msg.text }.let { base ->
+                                val accumulatedText = if (bufferedText.length >= msg.text.length) bufferedText else msg.text
+                                val resolvedText = event.text.ifBlank { accumulatedText }.let { base ->
                                     if (errorSuffix != null && base.isBlank()) "Error: $errorSuffix" else base
                                 }
                                 finalPreviewText = resolvedText
-                                val resolvedThinking = session.activeThinkingText.takeIf { it.isNotBlank() }
+                                val resolvedThinking = bufferedThinking.takeIf { it.isNotBlank() }
+                                    ?: session.activeThinkingText.takeIf { it.isNotBlank() }
                                     ?: event.reasoning?.takeIf { it.isNotBlank() }
                                     ?: msg.thinkingText
-                                val doneMsg = msg.copy(
-                                    text = resolvedText,
-                                    thinkingText = resolvedThinking,
-                                    toolSteps = msg.toolSteps.map { it.copy(isRunning = false) },
-                                    isStreaming = false,
-                                    seq = event.seq ?: msg.seq,
-                                    usage = event.usage ?: msg.usage,
-                                )
-                                completedFinalMessage = doneMsg
-                                doneMsg
+                                val settledTools = msg.toolSteps.map { it.copy(isRunning = false) }
+                                if (resolvedText.isBlank() &&
+                                    settledTools.isEmpty() &&
+                                    msg.attachments.isEmpty() &&
+                                    resolvedThinking.isNullOrBlank()
+                                ) {
+                                    // Never leave a blank zombie placeholder message on an empty complete event
+                                    null
+                                } else {
+                                    val doneMsg = msg.copy(
+                                        text = resolvedText,
+                                        thinkingText = resolvedThinking,
+                                        toolSteps = settledTools,
+                                        isStreaming = false,
+                                        seq = event.seq ?: drained?.lastSeq ?: msg.seq,
+                                        usage = event.usage ?: msg.usage,
+                                    )
+                                    completedFinalMessage = doneMsg
+                                    doneMsg
+                                }
                             }
                         }
-                    } else if (event.text.isNotBlank() || errorSuffix != null) {
-                        val resolvedText = event.text.ifBlank { "Error: $errorSuffix" }
-                        finalPreviewText = resolvedText
-                        val resolvedThinking = session.activeThinkingText.takeIf { it.isNotBlank() }
-                            ?: event.reasoning?.takeIf { it.isNotBlank() }
-                        val doneMsg = ChatMessage(
-                            id = "done-${nowMillis()}",
-                            author = MessageAuthor.AGENT,
-                            senderName = session.title,
-                            text = resolvedText,
-                            timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
-                            thinkingText = resolvedThinking,
-                            isStreaming = false,
-                            seq = event.seq ?: 0L,
-                            usage = event.usage,
-                        )
-                        completedFinalMessage = doneMsg
-                        session.messages + doneMsg
                     } else {
-                        session.messages
+                        val fallbackText = event.text.ifBlank { bufferedText }
+                        if (fallbackText.isNotBlank() || errorSuffix != null) {
+                            val resolvedText = fallbackText.ifBlank { "Error: $errorSuffix" }
+                            finalPreviewText = resolvedText
+                            val resolvedThinking = bufferedThinking.takeIf { it.isNotBlank() }
+                                ?: session.activeThinkingText.takeIf { it.isNotBlank() }
+                                ?: event.reasoning?.takeIf { it.isNotBlank() }
+                            val doneMsg = ChatMessage(
+                                id = drained?.messageId ?: "done-${nowMillis()}",
+                                author = MessageAuthor.AGENT,
+                                senderName = session.title,
+                                text = resolvedText,
+                                timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+                                thinkingText = resolvedThinking,
+                                isStreaming = false,
+                                seq = event.seq ?: drained?.lastSeq ?: 0L,
+                                usage = event.usage,
+                            )
+                            completedFinalMessage = doneMsg
+                            session.messages + doneMsg
+                        } else {
+                            session.messages
+                        }
                     }
-                    val settledFinalized = finalized.map { m ->
-                        if (m.isSteer && m.isPendingSend) m.copy(isPendingSend = false) else m
+                    val hasPendingSteer = finalized.any { it.isSteer && it.isPendingSend }
+                    val settledFinalized = if (hasPendingSteer) {
+                        finalized.map { m ->
+                            if (m.isSteer && m.isPendingSend) m.copy(isPendingSend = false) else m
+                        }
+                    } else {
+                        finalized
                     }
                     session.copy(
                         messages = settledFinalized,
@@ -7118,7 +7437,7 @@ class HermesRepository(
                         },
                         activeThinkingText = "",
                         activeToolLabel = null,
-                        lastSeq = maxSeq(session.lastSeq, event.seq),
+                        lastSeq = maxSeq(session.lastSeq, event.seq ?: drained?.lastSeq),
                     )
                 }
                 completedTargetId?.let { targetId ->
@@ -7204,6 +7523,8 @@ class HermesRepository(
             }
 
             is HermesGatewayEvent.ToolStart -> {
+                var toolMsgId: String? = null
+                val toolLabel = "${event.name}: ${event.preview}".trimEnd(':', ' ')
                 updateSessionById(event.sessionId, persist = false) { session ->
                     val newStep = ToolStep(
                         id = event.toolId,
@@ -7212,6 +7533,7 @@ class HermesRepository(
                         isRunning = true,
                     )
                     val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        toolMsgId = msg.id
                         val existingIdx = msg.toolSteps.indexOfFirst { it.id == event.toolId }
                         val nextSteps = if (existingIdx >= 0) {
                             msg.toolSteps.toMutableList().apply { set(existingIdx, newStep) }
@@ -7224,15 +7546,19 @@ class HermesRepository(
                         messages = updatedMsgs,
                         isStreaming = true,
                         activeMood = BuddyMood.USING_TOOL,
-                        activeToolLabel = "${event.name}: ${event.preview}".trimEnd(':', ' '),
+                        activeToolLabel = toolLabel,
                         lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
+                toolMsgId?.let { syncStreamBufferToolOverlay(event.sessionId, it, BuddyMood.USING_TOOL, toolLabel) }
             }
 
             is HermesGatewayEvent.ToolProgress -> {
+                var toolMsgId: String? = null
+                var resolvedToolLabel: String? = null
                 updateSessionById(event.sessionId, persist = false) { session ->
                     val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        toolMsgId = msg.id
                         msg.copy(
                             toolSteps = msg.toolSteps.map { step ->
                                 if (step.id == event.toolId) {
@@ -7243,18 +7569,24 @@ class HermesRepository(
                             },
                         )
                     }
+                    resolvedToolLabel = event.progressText.ifBlank { session.activeToolLabel }
                     session.copy(
                         messages = updatedMsgs,
                         activeMood = BuddyMood.USING_TOOL,
-                        activeToolLabel = event.progressText.ifBlank { session.activeToolLabel },
+                        activeToolLabel = resolvedToolLabel,
                         lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
+                toolMsgId?.let { syncStreamBufferToolOverlay(event.sessionId, it, BuddyMood.USING_TOOL, resolvedToolLabel) }
             }
 
             is HermesGatewayEvent.ToolComplete -> {
+                var toolMsgId: String? = null
+                var nextMoodAfterTool = BuddyMood.THINKING
+                var nextToolLabel: String? = null
                 updateSessionById(event.sessionId, persist = false) { session ->
                     val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        toolMsgId = msg.id
                         msg.copy(
                             toolSteps = msg.toolSteps.map { step ->
                                 if (step.id == event.toolId) {
@@ -7271,13 +7603,24 @@ class HermesRepository(
                             },
                         )
                     }
-                    val stillRunning = updatedMsgs.lastOrNull()?.toolSteps?.any { it.isRunning } == true
+                    val streamingMsg = updatedMsgs.lastOrNull { it.author == MessageAuthor.AGENT && it.isStreaming }
+                    val stillRunning = streamingMsg?.toolSteps?.any { it.isRunning } == true
+                    val hasBufferedOrMsgText = streamingMsg?.text?.isNotBlank() == true ||
+                        synchronized(streamLock) { activeStreamBuffers[event.sessionId]?.hasVisibleText == true }
+                    nextToolLabel = if (stillRunning) session.activeToolLabel else null
+                    nextMoodAfterTool = when {
+                        stillRunning -> BuddyMood.USING_TOOL
+                        hasBufferedOrMsgText -> BuddyMood.SPEAKING
+                        else -> BuddyMood.THINKING
+                    }
                     session.copy(
                         messages = updatedMsgs,
-                        activeToolLabel = if (stillRunning) session.activeToolLabel else null,
+                        activeMood = nextMoodAfterTool,
+                        activeToolLabel = nextToolLabel,
                         lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
+                toolMsgId?.let { syncStreamBufferToolOverlay(event.sessionId, it, nextMoodAfterTool, nextToolLabel) }
             }
 
             is HermesGatewayEvent.ToolOutputRisk -> {
@@ -7344,19 +7687,36 @@ class HermesRepository(
 
             is HermesGatewayEvent.SubagentComplete -> {
                 val toolId = "sub-${event.subagentId}"
+                var toolMsgId: String? = null
+                var nextMoodAfterSub = BuddyMood.THINKING
+                var nextToolLabel: String? = null
                 updateSessionById(event.sessionId, persist = false) { session ->
                     val updatedMsgs = updateOrCreateStreamingMessage(session) { msg ->
+                        toolMsgId = msg.id
                         msg.copy(
                             toolSteps = msg.toolSteps.map {
                                 if (it.id == toolId) it.copy(isRunning = false, summary = event.summary) else it
                             },
                         )
                     }
+                    val streamingMsg = updatedMsgs.lastOrNull { it.author == MessageAuthor.AGENT && it.isStreaming }
+                    val stillRunning = streamingMsg?.toolSteps?.any { it.isRunning } == true
+                    val hasBufferedOrMsgText = streamingMsg?.text?.isNotBlank() == true ||
+                        synchronized(streamLock) { activeStreamBuffers[event.sessionId]?.hasVisibleText == true }
+                    nextToolLabel = if (stillRunning) session.activeToolLabel else null
+                    nextMoodAfterSub = when {
+                        stillRunning -> BuddyMood.USING_TOOL
+                        hasBufferedOrMsgText -> BuddyMood.SPEAKING
+                        else -> BuddyMood.THINKING
+                    }
                     session.copy(
                         messages = updatedMsgs,
+                        activeMood = nextMoodAfterSub,
+                        activeToolLabel = nextToolLabel,
                         lastSeq = maxSeq(session.lastSeq, event.seq),
                     )
                 }
+                toolMsgId?.let { syncStreamBufferToolOverlay(event.sessionId, it, nextMoodAfterSub, nextToolLabel) }
             }
 
             is HermesGatewayEvent.ApprovalRequested -> {
@@ -7534,8 +7894,11 @@ class HermesRepository(
 
             is HermesGatewayEvent.StatusUpdate -> {
                 updateSessionById(event.sessionId, persist = false) { session ->
+                    val hasStreamingText = synchronized(streamLock) {
+                        activeStreamBuffers[event.sessionId]?.hasVisibleText == true
+                    } || session.messages.any { it.author == MessageAuthor.AGENT && it.isStreaming && it.text.isNotBlank() }
                     val statusMood = when (event.status.trim().lowercase()) {
-                        "thinking", "reasoning" -> BuddyMood.THINKING
+                        "thinking", "reasoning" -> if (hasStreamingText) BuddyMood.SPEAKING else BuddyMood.THINKING
                         "speaking", "streaming" -> BuddyMood.SPEAKING
                         "tool", "using_tool" -> BuddyMood.USING_TOOL
                         "waiting_approval", "approval" -> BuddyMood.WAITING_APPROVAL
@@ -7576,19 +7939,46 @@ class HermesRepository(
                     val openSensitive = resumed.openSensitivePrompts.firstOrNull()
                     val hasOpenRequest = openApproval != null || openClarify != null || openSensitive != null
                     var targetId: String? = null
+                    if (!resumed.running) {
+                        clearStreamBuffer(sessionId)
+                    }
+                    val activeBufferedText = if (resumed.running) {
+                        synchronized(streamLock) { activeStreamBuffers[sessionId]?.textBuilder?.toString() }.orEmpty()
+                    } else {
+                        ""
+                    }
                     updateSessionById(sessionId, persist = true) { current ->
                         targetId = current.targetId
                         val mergedMessages = mergeServerMessagesWithLocal(
                             local = current.messages,
                             server = mappedMessages,
+                            serverIsRunning = resumed.running,
                         )
+                        val effectiveStreaming = resumed.running
+                        val hasStreamedVisibleText = activeBufferedText.isNotBlank() ||
+                            mergedMessages.any { it.author == MessageAuthor.AGENT && it.isStreaming && it.text.isNotBlank() }
                         current.copy(
                             id = sessionId.ifBlank { current.id },
                             messages = mergedMessages,
+                            isStreaming = effectiveStreaming,
                             pendingApproval = openApproval,
                             pendingClarify = openClarify,
                             pendingSensitivePrompt = openSensitive,
-                            activeMood = if (hasOpenRequest) BuddyMood.WAITING_APPROVAL else current.activeMood,
+                            activeThinkingText = if (effectiveStreaming) current.activeThinkingText else "",
+                            activeToolLabel = if (effectiveStreaming) current.activeToolLabel else null,
+                            activeMood = when {
+                                hasOpenRequest -> BuddyMood.WAITING_APPROVAL
+                                effectiveStreaming -> if (hasStreamedVisibleText || current.activeMood == BuddyMood.SPEAKING) {
+                                    BuddyMood.SPEAKING
+                                } else {
+                                    BuddyMood.THINKING
+                                }
+                                current.activeMood == BuddyMood.WAITING_APPROVAL ||
+                                    current.activeMood == BuddyMood.THINKING ||
+                                    current.activeMood == BuddyMood.SPEAKING ||
+                                    current.activeMood == BuddyMood.USING_TOOL -> BuddyMood.IDLE
+                                else -> current.activeMood
+                            },
                             lastSeq = maxOf(current.lastSeq, resumed.lastSeq),
                         )
                     }
@@ -7697,6 +8087,262 @@ class HermesRepository(
 
             is HermesGatewayEvent.Unknown -> Unit
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Coalesced Live-Stream Buffer Helpers
+    // -------------------------------------------------------------------------
+
+    private fun getOrCreateStreamBufferLocked(
+        sessionId: String,
+        messageId: String,
+        seedText: String,
+        seedThinking: String,
+        seedToolLabel: String?,
+    ): ActiveStreamBuffer {
+        val existing = activeStreamBuffers[sessionId]
+        if (existing != null) {
+            if (existing.messageId.isBlank()) {
+                existing.messageId = messageId
+            }
+            return existing
+        }
+        val created = ActiveStreamBuffer(
+            sessionId = sessionId,
+            messageId = messageId,
+            hasVisibleText = seedText.isNotBlank(),
+            hasHandedOffTextToUi = seedText.isNotBlank(),
+            mood = if (seedText.isNotBlank()) BuddyMood.SPEAKING else BuddyMood.THINKING,
+            activeToolLabel = seedToolLabel,
+        ).apply {
+            if (seedText.isNotEmpty()) textBuilder.append(seedText)
+            if (seedThinking.isNotEmpty()) thinkingBuilder.append(seedThinking)
+        }
+        activeStreamBuffers[sessionId] = created
+        return created
+    }
+
+    private fun emitLiveStreamSnapshotLocked(buf: ActiveStreamBuffer) {
+        val snapshot = LiveStreamSnapshot(
+            sessionId = buf.sessionId,
+            messageId = buf.messageId,
+            text = buf.textBuilder.toString(),
+            thinkingText = buf.thinkingBuilder.toString(),
+            isThinking = !buf.hasVisibleText,
+            mood = buf.mood,
+            activeToolLabel = buf.activeToolLabel,
+        )
+        _liveStreams.update { current ->
+            if (current[buf.sessionId] == snapshot) current else current + (buf.sessionId to snapshot)
+        }
+    }
+
+    private fun scheduleCoalescedUiFlushLocked(buf: ActiveStreamBuffer) {
+        val now = monotonicNowMs()
+        val elapsed = now - buf.lastUiEmitMonoMs
+        if (elapsed >= STREAM_COALESCE_INTERVAL_MS && buf.uiFlushJob?.isActive != true) {
+            buf.hasDirtyUi = false
+            buf.lastUiEmitMonoMs = now
+            emitLiveStreamSnapshotLocked(buf)
+            return
+        }
+        if (buf.uiFlushJob?.isActive == true) return
+        val waitMs = (STREAM_COALESCE_INTERVAL_MS - elapsed).coerceIn(16L, STREAM_COALESCE_INTERVAL_MS)
+        val sid = buf.sessionId
+        buf.uiFlushJob = scope.launch {
+            delay(waitMs)
+            synchronized(streamLock) {
+                val active = activeStreamBuffers[sid] ?: return@synchronized
+                active.uiFlushJob = null
+                if (active.hasDirtyUi) {
+                    active.hasDirtyUi = false
+                    active.lastUiEmitMonoMs = monotonicNowMs()
+                    emitLiveStreamSnapshotLocked(active)
+                }
+            }
+        }
+    }
+
+    private fun scheduleDebouncedStateSyncLocked(buf: ActiveStreamBuffer) {
+        val now = monotonicNowMs()
+        val sid = buf.sessionId
+        val forceCheckpoint = buf.lastStateSyncMonoMs > 0L &&
+            (now - buf.lastStateSyncMonoMs) >= STREAM_STATE_SYNC_MAX_INTERVAL_MS
+        if (forceCheckpoint) {
+            buf.stateSyncJob?.cancel()
+            buf.stateSyncJob = null
+            buf.lastStateSyncMonoMs = now
+            buf.hasDirtyState = false
+            val textSnap = buf.textBuilder.toString()
+            val thinkingSnap = buf.thinkingBuilder.toString()
+            val seqSnap = buf.lastSeq
+            val msgIdSnap = buf.messageId
+            val moodSnap = buf.mood
+            scope.launch {
+                applyStreamSnapshotToState(sid, msgIdSnap, textSnap, thinkingSnap, seqSnap, moodSnap)
+            }
+            return
+        }
+        buf.stateSyncJob?.cancel()
+        buf.stateSyncJob = scope.launch {
+            delay(STREAM_STATE_SYNC_DEBOUNCE_MS)
+            val snap = synchronized(streamLock) {
+                val active = activeStreamBuffers[sid] ?: return@synchronized null
+                active.stateSyncJob = null
+                if (!active.hasDirtyState) return@synchronized null
+                active.hasDirtyState = false
+                active.lastStateSyncMonoMs = monotonicNowMs()
+                StreamStateSyncPayload(
+                    messageId = active.messageId,
+                    text = active.textBuilder.toString(),
+                    thinkingText = active.thinkingBuilder.toString(),
+                    lastSeq = active.lastSeq,
+                    mood = active.mood,
+                )
+            } ?: return@launch
+            applyStreamSnapshotToState(
+                sessionId = sid,
+                messageId = snap.messageId,
+                text = snap.text,
+                thinkingText = snap.thinkingText,
+                seq = snap.lastSeq,
+                mood = snap.mood,
+            )
+        }
+    }
+
+    private data class StreamStateSyncPayload(
+        val messageId: String,
+        val text: String,
+        val thinkingText: String,
+        val lastSeq: Long?,
+        val mood: BuddyMood,
+    )
+
+    private fun applyStreamSnapshotToState(
+        sessionId: String,
+        messageId: String,
+        text: String,
+        thinkingText: String,
+        seq: Long?,
+        mood: BuddyMood,
+    ) {
+        updateSessionById(sessionId, persist = false) { session ->
+            if (!session.isStreaming) return@updateSessionById session
+            val streamingIdx = session.messages.indexOfLast {
+                it.author == MessageAuthor.AGENT && it.isStreaming
+            }
+            val updatedMsgs = if (streamingIdx >= 0) {
+                val cur = session.messages[streamingIdx]
+                if (text.length > cur.text.length) {
+                    session.messages.mapIndexed { idx, m ->
+                        if (idx == streamingIdx) m.copy(text = text) else m
+                    }
+                } else {
+                    session.messages
+                }
+            } else if (text.isNotEmpty()) {
+                session.messages + ChatMessage(
+                    id = messageId,
+                    author = MessageAuthor.AGENT,
+                    senderName = session.title,
+                    text = text,
+                    timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+                    isStreaming = true,
+                )
+            } else {
+                session.messages
+            }
+            val nextThinking = if (thinkingText.length > session.activeThinkingText.length) {
+                thinkingText
+            } else {
+                session.activeThinkingText
+            }
+            val nextMood = if (session.activeMood == BuddyMood.USING_TOOL) {
+                BuddyMood.USING_TOOL
+            } else if (text.isNotBlank()) {
+                BuddyMood.SPEAKING
+            } else {
+                mood
+            }
+            val nextSeq = maxSeq(session.lastSeq, seq)
+            if (updatedMsgs === session.messages &&
+                nextThinking == session.activeThinkingText &&
+                nextMood == session.activeMood &&
+                nextSeq == session.lastSeq
+            ) {
+                session
+            } else {
+                session.copy(
+                    messages = updatedMsgs,
+                    activeThinkingText = nextThinking,
+                    activeMood = nextMood,
+                    lastSeq = nextSeq,
+                )
+            }
+        }
+    }
+
+    private fun syncStreamBufferToolOverlay(
+        sessionId: String,
+        messageId: String,
+        mood: BuddyMood,
+        toolLabel: String?,
+    ) {
+        synchronized(streamLock) {
+            val buf = activeStreamBuffers[sessionId] ?: ActiveStreamBuffer(
+                sessionId = sessionId,
+                messageId = messageId,
+                mood = mood,
+                activeToolLabel = toolLabel,
+            ).also { activeStreamBuffers[sessionId] = it }
+            buf.messageId = messageId
+            buf.mood = mood
+            buf.activeToolLabel = toolLabel
+            buf.hasDirtyUi = false
+            buf.lastUiEmitMonoMs = monotonicNowMs()
+            emitLiveStreamSnapshotLocked(buf)
+        }
+    }
+
+    private fun flushAllActiveStreamsToLiveFlow() {
+        synchronized(streamLock) {
+            val now = monotonicNowMs()
+            activeStreamBuffers.values.forEach { buf ->
+                buf.hasDirtyUi = false
+                buf.lastUiEmitMonoMs = now
+                emitLiveStreamSnapshotLocked(buf)
+            }
+        }
+    }
+
+    private fun clearStreamBuffer(sessionId: String): DrainedStreamBuffer? {
+        val drained = synchronized(streamLock) {
+            val removed = activeStreamBuffers.remove(sessionId) ?: return@synchronized null
+            removed.uiFlushJob?.cancel()
+            removed.stateSyncJob?.cancel()
+            DrainedStreamBuffer(
+                messageId = removed.messageId,
+                text = removed.textBuilder.toString(),
+                thinkingText = removed.thinkingBuilder.toString(),
+                lastSeq = removed.lastSeq,
+            )
+        }
+        _liveStreams.update { current ->
+            if (sessionId in current) current - sessionId else current
+        }
+        return drained
+    }
+
+    private fun clearAllStreamBuffers() {
+        synchronized(streamLock) {
+            activeStreamBuffers.values.forEach { buf ->
+                buf.uiFlushJob?.cancel()
+                buf.stateSyncJob?.cancel()
+            }
+            activeStreamBuffers.clear()
+        }
+        _liveStreams.value = emptyMap()
     }
 
     // -------------------------------------------------------------------------
@@ -8088,6 +8734,7 @@ class HermesRepository(
     }
 
     fun close() {
+        clearAllStreamBuffers()
         stagedAttachmentBytes.clear()
         voiceEngine.release()
         parakeetStt.release()
@@ -8100,6 +8747,9 @@ class HermesRepository(
     companion object {
         const val UPDATE_CHECK_THROTTLE_MS = 43_200_000L // 12 hours
         const val SCREEN_ENTRY_STALE_MS = 10_000L
+        const val STREAM_COALESCE_INTERVAL_MS = 40L
+        const val STREAM_STATE_SYNC_DEBOUNCE_MS = 120L
+        const val STREAM_STATE_SYNC_MAX_INTERVAL_MS = 1_500L
 
         fun projectSessionKey(projectId: String, sessionId: String): String =
             "project:$projectId:$sessionId"
@@ -8110,10 +8760,11 @@ class HermesRepository(
          *    and attachment previews so server snapshots NEVER strip audio bubbles.
          * 2. Preserves optimistic in-flight user messages (text, voice notes, steers) until the server
          *    snapshot catches up — preventing sent messages from disappearing and reappearing.
-         * 3. Preserves active live-streaming assistant turns so background syncs never wipe tokens mid-stream.
+         * 3. Preserves active live-streaming assistant turns while [serverIsRunning] is true, and
+         *    cleanly drops stale streaming placeholders when the server reports the turn has settled.
          */
         internal fun normalizeMergeText(raw: String): String =
-            raw.trim().replace(Regex("\\s+"), " ")
+            raw.trim().replace(MULTI_WS_REGEX, " ")
 
         private fun matchesNormalizedLocalUserMessage(cand: ChatMessage, srvNorm: String): Boolean {
             if (srvNorm.isEmpty()) return false
@@ -8137,8 +8788,15 @@ class HermesRepository(
         internal fun mergeServerMessagesWithLocal(
             local: List<ChatMessage>,
             server: List<ChatMessage>,
+            serverIsRunning: Boolean = true,
         ): List<ChatMessage> {
-            if (server.isEmpty()) return local
+            if (server.isEmpty()) {
+                return if (serverIsRunning) {
+                    local
+                } else {
+                    local.filterNot { it.author == MessageAuthor.AGENT && it.isStreaming }
+                }
+            }
             if (local.isEmpty()) return server
 
             val localVoiceById = local.mapNotNull { m -> m.voiceNote?.let { m.id to m } }.toMap()
@@ -8300,12 +8958,19 @@ class HermesRepository(
                     }
                     optimisticTail += msg
                 } else if (isLiveAgent && msg.isStreaming) {
+                    if (!serverIsRunning) {
+                        // Server explicitly reports the turn is no longer running: NEVER preserve a
+                        // zombie isStreaming placeholder that would leave the 3-dot Thinking wave stuck.
+                        continue
+                    }
                     val lastSrv = enrichedServer.lastOrNull()
+                    val msgNorm = normalizeMergeText(msg.text)
+                    val srvNorm = lastSrv?.let { normalizeMergeText(it.text) }.orEmpty()
                     val serverAlreadyHasThisReply = lastSrv != null &&
                         lastSrv.author == MessageAuthor.AGENT &&
                         optimisticTail.isEmpty() &&
-                        msg.text.trim().isNotEmpty() &&
-                        lastSrv.text.trim().startsWith(msg.text.trim().take(40))
+                        msgNorm.isNotEmpty() &&
+                        srvNorm.startsWith(msgNorm.take(40))
                     if (!serverAlreadyHasThisReply) {
                         optimisticTail += msg
                     }
@@ -8350,6 +9015,8 @@ private val INTER_AGENT_STAMP_REGEX = Regex("""^Message from .+\(@[A-Za-z0-9_-]+
 private val BRACKET_OPEN_WS_REGEX = Regex("""\[\s+""")
 private val BRACKET_CLOSE_WS_REGEX = Regex("""\s+]""")
 private val MULTI_WS_REGEX = Regex("""\s+""")
+private val INLINE_SERVER_ATTACHMENT_TOKEN_REGEX = Regex("""@(image|file):([^\s]+)""", RegexOption.IGNORE_CASE)
+private val TRIPLE_NEWLINE_REGEX = Regex("""\n{3,}""")
 
 internal fun isIntentionalSilenceText(text: String): Boolean {
     val cleaned = buildString(text.length) {
@@ -8382,9 +9049,8 @@ internal fun extractServerInlineAttachments(
     if (!rawText.contains("@image:", ignoreCase = true) && !rawText.contains("@file:", ignoreCase = true)) {
         return rawText to emptyList()
     }
-    val tokenRegex = Regex("""@(image|file):([^\s]+)""", RegexOption.IGNORE_CASE)
     val attachments = mutableListOf<ChatAttachment>()
-    val cleaned = tokenRegex.replace(rawText) { match ->
+    val cleaned = INLINE_SERVER_ATTACHMENT_TOKEN_REGEX.replace(rawText) { match ->
         val kind = match.groupValues[1].lowercase()
         val path = match.groupValues[2].trim().trimEnd(',', ';', ')')
         if (path.isNotBlank()) {
@@ -8413,7 +9079,7 @@ internal fun extractServerInlineAttachments(
         } else {
             match.value
         }
-    }.replace(Regex("""\n{3,}"""), "\n\n").trim()
+    }.replace(TRIPLE_NEWLINE_REGEX, "\n\n").trim()
     return cleaned to attachments
 }
 

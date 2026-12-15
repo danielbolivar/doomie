@@ -13,43 +13,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  channel:
-    name: Resolve Release Channel
+  verify:
+    name: Run Unit Tests
     runs-on: ubuntu-latest
-    outputs:
-      is_preview: ${{ steps.detect.outputs.is_preview }}
-      flavor: ${{ steps.detect.outputs.flavor }}
-      assemble_task: ${{ steps.detect.outputs.assemble_task }}
-      test_task: ${{ steps.detect.outputs.test_task }}
-      apk_prefix: ${{ steps.detect.outputs.apk_prefix }}
-      make_latest: ${{ steps.detect.outputs.make_latest }}
     steps:
       - name: Detect Stable vs Preview tag
-        id: detect
+        id: channel
         env:
           TAG: ${{ github.ref_name }}
         run: |
           if [[ "$TAG" == *-preview.* ]] || [[ "$TAG" == *-preview ]]; then
-            echo "is_preview=true" >> "$GITHUB_OUTPUT"
-            echo "flavor=preview" >> "$GITHUB_OUTPUT"
-            echo "assemble_task=:app:assemblePreviewRelease" >> "$GITHUB_OUTPUT"
             echo "test_task=:app:testPreviewDebugUnitTest" >> "$GITHUB_OUTPUT"
-            echo "apk_prefix=doomie-preview" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
           else
-            echo "is_preview=false" >> "$GITHUB_OUTPUT"
-            echo "flavor=stable" >> "$GITHUB_OUTPUT"
-            echo "assemble_task=:app:assembleStableRelease" >> "$GITHUB_OUTPUT"
             echo "test_task=:app:testStableDebugUnitTest" >> "$GITHUB_OUTPUT"
-            echo "apk_prefix=doomie" >> "$GITHUB_OUTPUT"
-            echo "make_latest=true" >> "$GITHUB_OUTPUT"
           fi
 
-  verify:
-    name: Run Unit Tests
-    needs: [channel]
-    runs-on: ubuntu-latest
-    steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -57,6 +35,7 @@ jobs:
         uses: ./.github/actions/setup-android
         with:
           cache-read-only: true
+          cache-cleanup: never
 
       - name: Run unit tests
         run: >
@@ -65,21 +44,37 @@ jobs:
           :core:protocol:test
           :core:database:testDebugUnitTest
           :core:updater:testDebugUnitTest
-          ${{ needs.channel.outputs.test_task }}
+          ${{ steps.channel.outputs.test_task }}
+          --build-cache
           --stacktrace
 
   build-release:
-    name: Build ${{ needs.channel.outputs.flavor }} Release APK
-    needs: [channel]
+    name: Build Release APK
     runs-on: ubuntu-latest
     steps:
+      - name: Detect Stable vs Preview tag
+        id: channel
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" == *-preview.* ]] || [[ "$TAG" == *-preview ]]; then
+            echo "flavor=preview" >> "$GITHUB_OUTPUT"
+            echo "assemble_task=:app:assemblePreviewRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_prefix=doomie-preview" >> "$GITHUB_OUTPUT"
+          else
+            echo "flavor=stable" >> "$GITHUB_OUTPUT"
+            echo "assemble_task=:app:assembleStableRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_prefix=doomie" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Android & Gradle
         uses: ./.github/actions/setup-android
         with:
-          cache-read-only: false
+          cache-read-only: true
+          cache-cleanup: never
 
       - name: Decode signing keystore (if secrets configured)
         id: signing
@@ -105,13 +100,13 @@ jobs:
           HERMES_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           VERSION_CLEAN="${HERMES_VERSION_NAME#v}"
-          HERMES_VERSION_NAME="$VERSION_CLEAN" ./gradlew ${{ needs.channel.outputs.assemble_task }} --stacktrace
+          HERMES_VERSION_NAME="$VERSION_CLEAN" ./gradlew ${{ steps.channel.outputs.assemble_task }} --build-cache --stacktrace
 
       - name: Prepare release artifacts & SHA256SUMS.txt
         env:
           TAG: ${{ github.ref_name }}
-          FLAVOR: ${{ needs.channel.outputs.flavor }}
-          APK_PREFIX: ${{ needs.channel.outputs.apk_prefix }}
+          FLAVOR: ${{ steps.channel.outputs.flavor }}
+          APK_PREFIX: ${{ steps.channel.outputs.apk_prefix }}
         run: |
           mkdir -p dist
           APK_DIR="app/build/outputs/apk/${FLAVOR}/release"
@@ -133,9 +128,22 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [channel, verify, build-release]
+    needs: [verify, build-release]
     runs-on: ubuntu-latest
     steps:
+      - name: Detect Stable vs Preview tag
+        id: channel
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" == *-preview.* ]] || [[ "$TAG" == *-preview ]]; then
+            echo "is_preview=true" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_preview=false" >> "$GITHUB_OUTPUT"
+            echo "make_latest=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -150,7 +158,7 @@ jobs:
       - name: Generate release notes
         env:
           TAG: ${{ github.ref_name }}
-          IS_PREVIEW: ${{ needs.channel.outputs.is_preview }}
+          IS_PREVIEW: ${{ steps.channel.outputs.is_preview }}
         run: |
           git fetch --force --tags origin 2>/dev/null || true
           TAG_TYPE="$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || true)"
@@ -212,8 +220,8 @@ jobs:
         with:
           body_path: dist/RELEASE_NOTES.md
           generate_release_notes: false
-          prerelease: ${{ needs.channel.outputs.is_preview == 'true' }}
-          make_latest: ${{ needs.channel.outputs.make_latest }}
+          prerelease: ${{ steps.channel.outputs.is_preview == 'true' }}
+          make_latest: ${{ steps.channel.outputs.make_latest }}
           files: |
             dist/doomie-*.apk
             dist/SHA256SUMS.txt

@@ -3,6 +3,11 @@ package dev.hermes.android.data
 import androidx.compose.runtime.Immutable
 
 @Immutable
+data class ImmutableMarkdownBlocks(
+    val blocks: List<MarkdownBlock> = emptyList(),
+)
+
+@Immutable
 sealed interface MarkdownBlock {
     @Immutable
     data class Heading(val level: Int, val spans: List<InlineSpan>) : MarkdownBlock
@@ -146,6 +151,78 @@ object MarkdownParser {
             }
         }
         return parsed
+    }
+
+    /**
+     * Parses Markdown without touching the global LRU cache. Used for active streaming tails
+     * so transient streaming prefixes never evict settled conversation history from [parseCache].
+     */
+    fun parseWithoutGlobalCache(markdown: String): List<MarkdownBlock> {
+        if (markdown.isBlank()) return emptyList()
+        return parseUncached(markdown)
+    }
+
+    /**
+     * Finds the largest safe split index in a streaming Markdown string where all preceding
+     * blocks are structurally complete (outside any open fenced code block and terminated by
+     * a blank line followed by subsequent content).
+     *
+     * Runs in O(N) with zero regexes and zero line-list allocations.
+     */
+    fun splitStableStreamingPrefix(markdown: String): Int {
+        val len = markdown.length
+        if (len == 0) return 0
+
+        var pos = 0
+        var inFence = false
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+        var lastSafeSplitEnd = 0
+
+        while (pos < len) {
+            val nlIdx = markdown.indexOf('\n', pos)
+            val lineEnd = if (nlIdx >= 0) nlIdx else len
+            val nextPos = if (nlIdx >= 0) nlIdx + 1 else len
+            val effectiveEnd = if (lineEnd > pos && markdown[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+
+            var trimmedStart = pos
+            while (trimmedStart < effectiveEnd && (markdown[trimmedStart] == ' ' || markdown[trimmedStart] == '\t')) {
+                trimmedStart++
+            }
+            val isBlank = trimmedStart >= effectiveEnd
+
+            if (isBlank) {
+                if (!inFence && nextPos < len) {
+                    lastSafeSplitEnd = nextPos
+                }
+            } else {
+                val first = markdown[trimmedStart]
+                if (!inFence) {
+                    if (first == '`' || first == '~') {
+                        val trimmed = markdown.substring(trimmedStart, effectiveEnd)
+                        val match = parseFenceStart(trimmed)
+                        if (match != null) {
+                            inFence = true
+                            fenceChar = match.first
+                            fenceLen = match.second
+                        }
+                    }
+                } else if (first == fenceChar) {
+                    var trimmedEnd = effectiveEnd
+                    while (trimmedEnd > trimmedStart && (markdown[trimmedEnd - 1] == ' ' || markdown[trimmedEnd - 1] == '\t')) {
+                        trimmedEnd--
+                    }
+                    val trimmed = markdown.substring(trimmedStart, trimmedEnd)
+                    if (isFenceEnd(trimmed, fenceChar, fenceLen)) {
+                        inFence = false
+                    }
+                }
+            }
+
+            pos = nextPos
+        }
+
+        return lastSafeSplitEnd
     }
 
     private fun parseUncached(markdown: String): List<MarkdownBlock> {
@@ -657,5 +734,83 @@ object MarkdownParser {
         val trimmed = line.trim()
         val inner = trimmed.removePrefix("|").removeSuffix("|")
         return inner.split('|').map { it.trim() }
+    }
+}
+
+/**
+ * Stateful incremental Markdown parser for live streaming assistant replies.
+ *
+ * Completed paragraphs, headings, lists, tables, and closed code blocks before the last safe
+ * blank-line boundary are parsed once and memoized in [ImmutableMarkdownBlocks] so Compose can
+ * skip them completely while only the active tail block re-parses on each coalesced tick.
+ */
+class IncrementalMarkdownParser {
+    private var cachedStablePrefix: String = ""
+    private var cachedStableBlocks: ImmutableMarkdownBlocks = ImmutableMarkdownBlocks()
+    private var lastInput: String = ""
+    private var lastTailBlocks: ImmutableMarkdownBlocks = ImmutableMarkdownBlocks()
+
+    internal var stableParseCount: Int = 0
+        private set
+    internal var tailParseCount: Int = 0
+        private set
+
+    fun parse(markdown: String): Pair<ImmutableMarkdownBlocks, ImmutableMarkdownBlocks> {
+        if (markdown == lastInput) {
+            return cachedStableBlocks to lastTailBlocks
+        }
+        if (markdown.isBlank()) {
+            cachedStablePrefix = ""
+            cachedStableBlocks = ImmutableMarkdownBlocks()
+            lastInput = markdown
+            lastTailBlocks = ImmutableMarkdownBlocks()
+            return cachedStableBlocks to lastTailBlocks
+        }
+
+        val splitEnd = MarkdownParser.splitStableStreamingPrefix(markdown)
+        val nextStableBlocks = when {
+            splitEnd == 0 -> {
+                if (cachedStablePrefix.isNotEmpty()) {
+                    cachedStablePrefix = ""
+                    ImmutableMarkdownBlocks()
+                } else {
+                    cachedStableBlocks
+                }
+            }
+            cachedStablePrefix.isNotEmpty() &&
+                splitEnd == cachedStablePrefix.length &&
+                markdown.startsWith(cachedStablePrefix) -> {
+                // Exact same completed prefix — reuse identical ImmutableMarkdownBlocks reference.
+                cachedStableBlocks
+            }
+            cachedStablePrefix.isNotEmpty() &&
+                splitEnd > cachedStablePrefix.length &&
+                markdown.startsWith(cachedStablePrefix) -> {
+                // Prefix advanced across a new blank-line boundary — parse only the newly completed slice.
+                val newlyCompletedSlice = markdown.substring(cachedStablePrefix.length, splitEnd)
+                val addedBlocks = MarkdownParser.parseWithoutGlobalCache(newlyCompletedSlice)
+                stableParseCount++
+                cachedStablePrefix = markdown.substring(0, splitEnd)
+                ImmutableMarkdownBlocks(cachedStableBlocks.blocks + addedBlocks)
+            }
+            else -> {
+                val fullStable = markdown.substring(0, splitEnd)
+                stableParseCount++
+                cachedStablePrefix = fullStable
+                ImmutableMarkdownBlocks(MarkdownParser.parseWithoutGlobalCache(fullStable))
+            }
+        }
+        cachedStableBlocks = nextStableBlocks
+
+        val tailText = if (splitEnd == 0) markdown else markdown.substring(splitEnd)
+        val nextTailBlocks = if (tailText.isBlank()) {
+            ImmutableMarkdownBlocks()
+        } else {
+            tailParseCount++
+            ImmutableMarkdownBlocks(MarkdownParser.parseWithoutGlobalCache(tailText))
+        }
+        lastInput = markdown
+        lastTailBlocks = nextTailBlocks
+        return cachedStableBlocks to lastTailBlocks
     }
 }

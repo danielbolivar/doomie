@@ -103,7 +103,7 @@ class HermesGatewayClient(
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
-    private val _events = MutableSharedFlow<HermesGatewayEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<HermesGatewayEvent>(extraBufferCapacity = 512)
     val events: SharedFlow<HermesGatewayEvent> = _events.asSharedFlow()
 
     fun configureSyncHooks(
@@ -247,7 +247,7 @@ class HermesGatewayClient(
             trackedSessions.forEach { (sessionId, profile) ->
                 try {
                     val resumed = resumeSession(sessionId = sessionId, profile = profile)
-                    _events.tryEmit(HermesGatewayEvent.SessionResumed(resumed))
+                    _events.emit(HermesGatewayEvent.SessionResumed(resumed))
                 } catch (_: Throwable) {}
             }
             try { onReconnectRehydrate?.invoke(true) } catch (_: Throwable) {}
@@ -272,10 +272,13 @@ class HermesGatewayClient(
                 }.getOrDefault(emptyList())
                 missed.forEach { evt ->
                     val evtSeq = evt.eventSeq
-                    if (evtSeq != null) {
+                    if (evtSeq != null &&
+                        evt !is HermesGatewayEvent.MessageDelta &&
+                        evt !is HermesGatewayEvent.ReasoningDelta
+                    ) {
                         try { onWatermarkUpdated?.invoke(sessionId, evtSeq, newEpoch) } catch (_: Throwable) {}
                     }
-                    _events.tryEmit(evt)
+                    _events.emit(evt)
                 }
             }
             try { onReconnectRehydrate?.invoke(false) } catch (_: Throwable) {}
@@ -283,7 +286,7 @@ class HermesGatewayClient(
             trackedSessions.forEach { (sessionId, profile) ->
                 try {
                     val resumed = resumeSession(sessionId = sessionId, profile = profile)
-                    _events.tryEmit(HermesGatewayEvent.SessionResumed(resumed))
+                    _events.emit(HermesGatewayEvent.SessionResumed(resumed))
                 } catch (_: Throwable) {}
             }
             try { onReconnectRehydrate?.invoke(false) } catch (_: Throwable) {}
@@ -1456,7 +1459,7 @@ class HermesGatewayClient(
         }
     }
 
-    private fun handleIncomingText(raw: String) {
+    private suspend fun handleIncomingText(raw: String) {
         val envelope = runCatching { HermesJson.decodeFromString<JsonRpcEnvelope>(raw) }.getOrNull()
             ?: return
 
@@ -1513,14 +1516,17 @@ class HermesGatewayClient(
         } else {
             val sessionId = event.eventSessionId
             val seq = event.eventSeq
-            if (sessionId != null && seq != null) {
+            val isHighFrequencyDelta = event is HermesGatewayEvent.MessageDelta ||
+                event is HermesGatewayEvent.ReasoningDelta
+            if (sessionId != null && seq != null && !isHighFrequencyDelta) {
                 val epoch = (_connectionState.value as? ConnectionState.Connected)?.replayEpoch
                 scope.launch(watermarkDispatcher) {
                     try { onWatermarkUpdated?.invoke(sessionId, seq, epoch) } catch (_: Throwable) {}
                 }
             }
         }
-        _events.tryEmit(event)
+        // Suspend-emit instead of tryEmit so high-frequency token bursts NEVER drop MessageDelta or MessageComplete.
+        _events.emit(event)
     }
 
     companion object {

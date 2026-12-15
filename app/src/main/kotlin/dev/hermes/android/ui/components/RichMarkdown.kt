@@ -80,6 +80,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.hermes.android.R
+import dev.hermes.android.data.ImmutableMarkdownBlocks
+import dev.hermes.android.data.IncrementalMarkdownParser
 import dev.hermes.android.data.InlineSpan
 import dev.hermes.android.data.MarkdownBlock
 import dev.hermes.android.data.MarkdownParser
@@ -169,52 +171,66 @@ private fun InlineCodeAwareText(
         )
         return
     }
-    val textLayoutState = remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    val cachedLayoutAndSlices = remember(text, codeRanges) {
+        mutableStateOf<Pair<TextLayoutResult, List<InlineCodeLineSlice>>?>(null)
+    }
     Text(
         text = text,
         inlineContent = inlineContent,
         style = style,
         color = color,
-        onTextLayout = { textLayoutState.value = it },
-        modifier = modifier.drawBehind {
-            val layout = textLayoutState.value ?: return@drawBehind
+        onTextLayout = { layout ->
             val rawText = layout.layoutInput.text.text
-            if (rawText.isEmpty()) return@drawBehind
+            val allSlices = if (rawText.isEmpty()) {
+                emptyList()
+            } else {
+                buildList(codeRanges.size) {
+                    for (rIdx in codeRanges.indices) {
+                        val range = codeRanges[rIdx]
+                        addAll(
+                            computeVisibleInlineCodeLineSlices(
+                                rawText = rawText,
+                                rangeStart = range.start,
+                                rangeEndExclusive = range.end,
+                                lineForOffset = layout::getLineForOffset,
+                                lineStart = layout::getLineStart,
+                                lineVisibleEndExclusive = { line -> layout.getLineEnd(line, visibleEnd = true) },
+                            ),
+                        )
+                    }
+                }
+            }
+            cachedLayoutAndSlices.value = layout to allSlices
+        },
+        modifier = modifier.drawBehind {
+            val pair = cachedLayoutAndSlices.value ?: return@drawBehind
+            val layout = pair.first
+            val slices = pair.second
+            if (slices.isEmpty()) return@drawBehind
             val padX = 2.5.dp.toPx()
             val insetY = 1.75.dp.toPx()
             val corner = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
-            for (rIdx in codeRanges.indices) {
-                val range = codeRanges[rIdx]
-                val slices = computeVisibleInlineCodeLineSlices(
-                    rawText = rawText,
-                    rangeStart = range.start,
-                    rangeEndExclusive = range.end,
-                    lineForOffset = layout::getLineForOffset,
-                    lineStart = layout::getLineStart,
-                    lineVisibleEndExclusive = { line -> layout.getLineEnd(line, visibleEnd = true) },
-                )
-                for (sIdx in slices.indices) {
-                    val slice = slices[sIdx]
-                    val startBox = layout.getBoundingBox(slice.startOffset)
-                    val endBox = layout.getBoundingBox(slice.endOffset)
-                    val rawLeft = minOf(startBox.left, endBox.left)
-                    val rawRight = maxOf(startBox.right, endBox.right)
-                    // Never paint a sliver for a zero-width / degenerate glyph box
-                    if (rawRight - rawLeft <= 0.5f) continue
-                    val left = (rawLeft - padX).coerceAtLeast(0f)
-                    val right = (rawRight + padX).coerceAtMost(size.width)
-                    val rawTop = layout.getLineTop(slice.line)
-                    val rawBottom = layout.getLineBottom(slice.line)
-                    val top = rawTop + insetY
-                    val bottom = (rawBottom - insetY).coerceAtLeast(top + 2f)
-                    if (right > left + 1f) {
-                        drawRoundRect(
-                            color = codeBackground,
-                            topLeft = Offset(left, top),
-                            size = Size(right - left, bottom - top),
-                            cornerRadius = corner,
-                        )
-                    }
+            for (sIdx in slices.indices) {
+                val slice = slices[sIdx]
+                val startBox = layout.getBoundingBox(slice.startOffset)
+                val endBox = layout.getBoundingBox(slice.endOffset)
+                val rawLeft = minOf(startBox.left, endBox.left)
+                val rawRight = maxOf(startBox.right, endBox.right)
+                // Never paint a sliver for a zero-width / degenerate glyph box
+                if (rawRight - rawLeft <= 0.5f) continue
+                val left = (rawLeft - padX).coerceAtLeast(0f)
+                val right = (rawRight + padX).coerceAtMost(size.width)
+                val rawTop = layout.getLineTop(slice.line)
+                val rawBottom = layout.getLineBottom(slice.line)
+                val top = rawTop + insetY
+                val bottom = (rawBottom - insetY).coerceAtLeast(top + 2f)
+                if (right > left + 1f) {
+                    drawRoundRect(
+                        color = codeBackground,
+                        topLeft = Offset(left, top),
+                        size = Size(right - left, bottom - top),
+                        cornerRadius = corner,
+                    )
                 }
             }
         },
@@ -239,16 +255,112 @@ fun RichMarkdown(
     compactBlockSpacing: Boolean = false,
     inlineContent: Map<String, InlineTextContent> = emptyMap(),
     inlineAttachmentCount: Int = 0,
+    isStreaming: Boolean = false,
+) {
+    val spacing = if (compactBlockSpacing) 7.dp else 10.dp
+    if (isStreaming) {
+        val incrementalParser = remember { IncrementalMarkdownParser() }
+        val (stableBlocks, tailBlocks) = remember(markdown, incrementalParser) {
+            incrementalParser.parse(markdown)
+        }
+        if (stableBlocks.blocks.isEmpty() && tailBlocks.blocks.isEmpty()) return
+
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            if (stableBlocks.blocks.isNotEmpty()) {
+                // Completed prefix blocks stay reference-equal across streaming ticks so Compose
+                // skips recomposing all earlier paragraphs, headings, lists, tables, and code blocks.
+                MarkdownBlocksColumn(
+                    blocks = stableBlocks,
+                    textColor = textColor,
+                    onImageClick = onImageClick,
+                    mutedTextColor = mutedTextColor,
+                    secondaryTextColor = secondaryTextColor,
+                    linkColor = linkColor,
+                    inlineCodeBackground = inlineCodeBackground,
+                    inlineCodeColor = inlineCodeColor,
+                    surfaceBackground = surfaceBackground,
+                    surfaceElevatedBackground = surfaceElevatedBackground,
+                    dividerColor = dividerColor,
+                    autoLinkUrls = autoLinkUrls,
+                    compactBlockSpacing = compactBlockSpacing,
+                    inlineContent = inlineContent,
+                    inlineAttachmentCount = inlineAttachmentCount,
+                )
+            }
+            if (tailBlocks.blocks.isNotEmpty()) {
+                MarkdownBlocksColumn(
+                    blocks = tailBlocks,
+                    textColor = textColor,
+                    onImageClick = onImageClick,
+                    mutedTextColor = mutedTextColor,
+                    secondaryTextColor = secondaryTextColor,
+                    linkColor = linkColor,
+                    inlineCodeBackground = inlineCodeBackground,
+                    inlineCodeColor = inlineCodeColor,
+                    surfaceBackground = surfaceBackground,
+                    surfaceElevatedBackground = surfaceElevatedBackground,
+                    dividerColor = dividerColor,
+                    autoLinkUrls = autoLinkUrls,
+                    compactBlockSpacing = compactBlockSpacing,
+                    inlineContent = inlineContent,
+                    inlineAttachmentCount = inlineAttachmentCount,
+                )
+            }
+        }
+        return
+    }
+
+    val blocks = remember(markdown) { ImmutableMarkdownBlocks(MarkdownParser.parse(markdown)) }
+    if (blocks.blocks.isEmpty()) return
+
+    MarkdownBlocksColumn(
+        blocks = blocks,
+        modifier = modifier,
+        textColor = textColor,
+        onImageClick = onImageClick,
+        mutedTextColor = mutedTextColor,
+        secondaryTextColor = secondaryTextColor,
+        linkColor = linkColor,
+        inlineCodeBackground = inlineCodeBackground,
+        inlineCodeColor = inlineCodeColor,
+        surfaceBackground = surfaceBackground,
+        surfaceElevatedBackground = surfaceElevatedBackground,
+        dividerColor = dividerColor,
+        autoLinkUrls = autoLinkUrls,
+        compactBlockSpacing = compactBlockSpacing,
+        inlineContent = inlineContent,
+        inlineAttachmentCount = inlineAttachmentCount,
+    )
+}
+
+@Composable
+private fun MarkdownBlocksColumn(
+    blocks: ImmutableMarkdownBlocks,
+    modifier: Modifier = Modifier,
+    textColor: Color = Tinta.colors.ink,
+    onImageClick: ((String) -> Unit)? = null,
+    mutedTextColor: Color = Tinta.colors.inkMuted,
+    secondaryTextColor: Color = Tinta.colors.inkSecondary,
+    linkColor: Color = Tinta.colors.accent,
+    inlineCodeBackground: Color = Tinta.colors.surfaceElevated,
+    inlineCodeColor: Color = Tinta.colors.ink,
+    surfaceBackground: Color = Tinta.colors.surface,
+    surfaceElevatedBackground: Color = Tinta.colors.surfaceElevated,
+    dividerColor: Color = Tinta.colors.hairlineStrong,
+    autoLinkUrls: Boolean = false,
+    compactBlockSpacing: Boolean = false,
+    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    inlineAttachmentCount: Int = 0,
 ) {
     val colors = Tinta.colors
-    val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
-    if (blocks.isEmpty()) return
-
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(if (compactBlockSpacing) 7.dp else 10.dp),
     ) {
-        blocks.forEach { block ->
+        blocks.blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val style = when (block.level) {
@@ -1011,10 +1123,21 @@ internal fun findMentionMatches(
     text: String,
     knownKeys: Set<String>,
 ): List<MentionMatch> {
-    if (text.isEmpty() || '@' !in text) return emptyList()
-    val sortedMultiWord = knownKeys
-        .filter { it.contains(' ') && it.length >= 2 }
-        .sortedByDescending { it.length }
+    if (knownKeys.isEmpty() || text.isEmpty() || '@' !in text) return emptyList()
+    var hasMultiWord = false
+    for (k in knownKeys) {
+        if (k.length >= 2 && ' ' in k) {
+            hasMultiWord = true
+            break
+        }
+    }
+    val sortedMultiWord = if (hasMultiWord) {
+        knownKeys
+            .filter { it.length >= 2 && ' ' in it }
+            .sortedByDescending { it.length }
+    } else {
+        emptyList()
+    }
     val results = mutableListOf<MentionMatch>()
     var i = 0
     while (i < text.length) {
@@ -1354,12 +1477,18 @@ class MentionHighlightTransformation(
     private val defaultAccent: Color,
     private val isDark: Boolean,
 ) : VisualTransformation {
+    private var cachedInputText: String? = null
+    private var cachedTransformed: TransformedText? = null
+
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
         val hasMention = '@' in raw
         val hasAttachmentToken = '⟦' in raw
         if (raw.isEmpty() || (!hasMention && !hasAttachmentToken)) {
             return TransformedText(text, OffsetMapping.Identity)
+        }
+        if (raw == cachedInputText) {
+            cachedTransformed?.let { return it }
         }
         val base = if (hasMention) {
             buildMentionAnnotatedString(
@@ -1372,28 +1501,32 @@ class MentionHighlightTransformation(
         } else {
             text
         }
-        if (!hasAttachmentToken) {
-            return TransformedText(base, OffsetMapping.Identity)
-        }
-        val styled = buildAnnotatedString {
-            append(base)
-            INLINE_ATTACHMENT_MARKER_REGEX.findAll(raw).forEach { match ->
-                // Reserve exact horizontal width (>= 28dp pill width) inside BasicTextField's own
-                // layout while keeping OffsetMapping.Identity so IME/cursor/wrapping stay 100% stable
-                // and neighboring typed text can NEVER overlap the rendered micro-pill.
-                addStyle(
-                    SpanStyle(
-                        color = Color.Transparent,
-                        fontFamily = HermesMonoFamily,
-                        fontSize = 15.sp,
-                        letterSpacing = 2.sp,
-                    ),
-                    start = match.range.first,
-                    end = match.range.last + 1,
-                )
+        val result = if (!hasAttachmentToken) {
+            TransformedText(base, OffsetMapping.Identity)
+        } else {
+            val styled = buildAnnotatedString {
+                append(base)
+                INLINE_ATTACHMENT_MARKER_REGEX.findAll(raw).forEach { match ->
+                    // Reserve exact horizontal width (>= 28dp pill width) inside BasicTextField's own
+                    // layout while keeping OffsetMapping.Identity so IME/cursor/wrapping stay 100% stable
+                    // and neighboring typed text can NEVER overlap the rendered micro-pill.
+                    addStyle(
+                        SpanStyle(
+                            color = Color.Transparent,
+                            fontFamily = HermesMonoFamily,
+                            fontSize = 15.sp,
+                            letterSpacing = 2.sp,
+                        ),
+                        start = match.range.first,
+                        end = match.range.last + 1,
+                    )
+                }
             }
+            TransformedText(styled, OffsetMapping.Identity)
         }
-        return TransformedText(styled, OffsetMapping.Identity)
+        cachedInputText = raw
+        cachedTransformed = result
+        return result
     }
 }
 

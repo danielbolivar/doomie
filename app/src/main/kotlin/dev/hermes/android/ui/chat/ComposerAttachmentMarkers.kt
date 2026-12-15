@@ -121,8 +121,9 @@ object InlineAttachmentMarkers {
 
     fun tokenFor(oneBasedIndex: Int): String = "⟦$oneBasedIndex⟧"
 
-    fun findTokens(text: String): List<InlineAttachmentToken> =
-        TOKEN_REGEX.findAll(text).mapNotNull { match ->
+    fun findTokens(text: String): List<InlineAttachmentToken> {
+        if (text.isEmpty() || '⟦' !in text) return emptyList()
+        return TOKEN_REGEX.findAll(text).mapNotNull { match ->
             val idx = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
             if (idx <= 0) return@mapNotNull null
             InlineAttachmentToken(
@@ -131,6 +132,7 @@ object InlineAttachmentMarkers {
                 end = match.range.last + 1,
             )
         }.toList()
+    }
 
     fun insertTokenAt(text: String, cursor: Int, oneBasedIndex: Int): Pair<String, Int> {
         val safeCursor = cursor.coerceIn(0, text.length)
@@ -237,11 +239,14 @@ object InlineAttachmentMarkers {
  */
 fun findActiveKanbanSlashTriggerStart(text: String, cursor: Int): Int? {
     val safeCursor = cursor.coerceIn(0, text.length)
-    val before = text.substring(0, safeCursor)
-    val slashIdx = before.lastIndexOf('/')
+    if (safeCursor == 0 || '/' !in text) return null
+    val slashIdx = text.lastIndexOf('/', startIndex = safeCursor - 1)
     if (slashIdx < 0) return null
-    if (slashIdx > 0 && !before[slashIdx - 1].isWhitespace()) return null
-    val cmd = before.substring(slashIdx + 1)
-    if (cmd.isEmpty() || cmd.any { it.isWhitespace() }) return null
-    return if ("kanban".startsWith(cmd, ignoreCase = true)) slashIdx else null
+    if (slashIdx > 0 && !text[slashIdx - 1].isWhitespace()) return null
+    val cmdLen = safeCursor - (slashIdx + 1)
+    if (cmdLen <= 0 || cmdLen > 6) return null
+    for (i in slashIdx + 1 until safeCursor) {
+        if (text[i].isWhitespace()) return null
+    }
+    return if ("kanban".regionMatches(0, text, slashIdx + 1, cmdLen, ignoreCase = true)) slashIdx else null
 }

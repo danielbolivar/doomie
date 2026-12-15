@@ -165,6 +165,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -298,6 +300,7 @@ import dev.hermes.android.core.model.SyntheticInternalEventClassifier
 import dev.hermes.android.core.model.SystemTagParser
 import dev.hermes.android.core.model.ToolStep
 import dev.hermes.android.core.model.VoiceNoteData
+import dev.hermes.android.data.LiveStreamSnapshot
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AudioWaveformBar
 import dev.hermes.android.ui.components.EdgeFadeOverlay
@@ -335,6 +338,8 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -393,6 +398,7 @@ fun ChatScreen(
     initialHighlightQuery: String = "",
     voiceState: VoiceEngineState = VoiceEngineState(),
     voiceMeterState: StateFlow<VoiceEngineState>? = null,
+    liveStreams: StateFlow<Map<String, LiveStreamSnapshot>>? = null,
     onStartDictation: () -> Unit = {},
     onFinishDictation: ((String) -> Unit) -> Unit = {},
     onSendVoiceNote: (() -> Unit)? = null,
@@ -427,30 +433,9 @@ fun ChatScreen(
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
 
-    var draftField by remember(session.id) {
-        mutableStateOf(TextFieldValue(initialDraft, TextRange(initialDraft.length)))
-    }
-    var lastSubmittedDraft by remember(session.id) { mutableStateOf<String?>(null) }
-    var lastReportedDraft by remember(session.id) { mutableStateOf(initialDraft) }
-    val latestStagedAttachments by rememberUpdatedState(session.stagedAttachments)
+    val composerController = remember(session.id) { ChatComposerController(initialDraft) }
     val latestOnStageImage by rememberUpdatedState(onStageImage)
     val latestOnStageFile by rememberUpdatedState(onStageFile)
-    LaunchedEffect(session.id, initialDraft) {
-        val draftHasLiveAttachmentTokens = latestStagedAttachments.isNotEmpty() &&
-            InlineAttachmentMarkers.findTokens(draftField.text).isNotEmpty() &&
-            InlineAttachmentMarkers.findTokens(initialDraft).size < InlineAttachmentMarkers.findTokens(draftField.text).size
-        if (
-            initialDraft.isNotBlank() &&
-            initialDraft != draftField.text &&
-            initialDraft != lastSubmittedDraft &&
-            initialDraft != lastReportedDraft &&
-            !draftHasLiveAttachmentTokens
-        ) {
-            draftField = TextFieldValue(initialDraft, TextRange(initialDraft.length))
-            lastReportedDraft = initialDraft
-            lastSubmittedDraft = null
-        }
-    }
     // Accept direct rich-content clipboard/IME image pastes straight into the active chat composer
     DisposableEffect(view, session.id) {
         val mimeTypes = arrayOf("image/*", "video/*")
@@ -485,20 +470,10 @@ fun ChatScreen(
             ViewCompat.setOnReceiveContentListener(view, null, null)
         }
     }
-    val draft = draftField.text
-    val latestDraft by rememberUpdatedState(draft)
-    val trackedMentions = remember(session.id) { mutableStateListOf<String>() }
 
     // Quiet screen-entry background refresh when stale (no manual Pull-to-Refresh)
     LaunchedEffect(session.id) {
         onRefreshSessionIfStale()
-    }
-
-    // Debounced draft persistence so typing never triggers full AppUiState recomposition per keystroke
-    LaunchedEffect(session.id, draft) {
-        delay(320L)
-        lastReportedDraft = draft
-        onDraftChanged(draft)
     }
 
     val lastMessage = session.messages.lastOrNull()
@@ -554,7 +529,6 @@ fun ChatScreen(
     var showAttachSheet by remember { mutableStateOf(false) }
     var showGroupManageSheet by remember { mutableStateOf(false) }
     var showSteerQueueSheet by rememberSaveable(session.id) { mutableStateOf(false) }
-    var showSendOptionsMenu by remember(session.id) { mutableStateOf(false) }
     val queuedFollowUps = session.queuedMessages
     val queuedSteers = remember(session.messages) {
         session.messages.filter { it.isSteer && it.isPendingSend }
@@ -692,6 +666,31 @@ fun ChatScreen(
     var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
     var forceScrollNextUpdate by remember(session.id) { mutableStateOf(false) }
     var sendScrollNonce by remember(session.id) { mutableIntStateOf(0) }
+    var smoothScrollNextSend by remember(session.id) { mutableStateOf(false) }
+    var sendAnimArmed by remember(session.id) { mutableStateOf(false) }
+    val seenUserMessageIds = remember(session.id) {
+        session.messages.filter { it.author == MessageAuthor.USER }.mapTo(HashSet()) { it.id }
+    }
+    val animatingSentUserIds = remember(session.id) { mutableStateListOf<String>() }
+    SideEffect {
+        if (sendAnimArmed) {
+            val newlySent = session.messages.lastOrNull {
+                it.author == MessageAuthor.USER && it.id !in seenUserMessageIds
+            }
+            if (newlySent != null) {
+                if (newlySent.id !in animatingSentUserIds) {
+                    animatingSentUserIds.add(newlySent.id)
+                }
+                sendAnimArmed = false
+            }
+        }
+        session.messages.forEach { msg ->
+            if (msg.author == MessageAuthor.USER) {
+                seenUserMessageIds.add(msg.id)
+            }
+        }
+    }
+    val chatReducedMotion = LocalReducedMotion.current
     val hasPendingInitialFocus = !initialSearchFocusHandled
     var stickToBottom by remember(session.id) {
         mutableStateOf(savedScrollPosition == null && !hasPendingInitialFocus)
@@ -810,6 +809,27 @@ fun ChatScreen(
     val hasPendingClarify by rememberUpdatedState(session.pendingClarify != null)
     val latestStickToBottom by rememberUpdatedState(stickToBottom)
     val latestIsDictating by rememberUpdatedState(isDictating)
+    val latestStreamRepliesLive by rememberUpdatedState(streamRepliesLive)
+    LaunchedEffect(session.id, liveStreams) {
+        val streamFlow = liveStreams ?: return@LaunchedEffect
+        streamFlow
+            .map { it[session.id]?.text?.length ?: 0 }
+            .distinctUntilChanged()
+            .collect { len ->
+                if (len > 0 &&
+                    latestStreamRepliesLive &&
+                    latestStickToBottom &&
+                    !listState.isScrollInProgress &&
+                    !latestIsDictating
+                ) {
+                    val itemCount = listState.layoutInfo.totalItemsCount
+                    if (itemCount > 0) {
+                        val targetOffset = if (hasPendingClarify) 0 else 100_000
+                        listState.scrollToItem((itemCount - 1).coerceAtLeast(0), targetOffset)
+                    }
+                }
+            }
+    }
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     LaunchedEffect(session.id) {
         var prevViewportHeight = 0
@@ -873,8 +893,9 @@ fun ChatScreen(
     }
     DisposableEffect(session.id) {
         onDispose {
-            if (latestDraft.isNotBlank()) {
-                onDraftChanged(latestDraft)
+            val pendingDraft = composerController.latestText
+            if (pendingDraft.isNotBlank()) {
+                onDraftChanged(pendingDraft)
             }
             if (initialPositioned && listState.layoutInfo.totalItemsCount > 0) {
                 if (!listState.canScrollForward || stickToBottom) {
@@ -924,14 +945,15 @@ fun ChatScreen(
             stickToBottom = true
             forceScrollNextUpdate = true
             sendScrollNonce += 1
+            smoothScrollNextSend = true
+            sendAnimArmed = true
             onSendVoiceNote()
         } else {
             MintHaptics.confirm(view)
             onFinishDictation { transcript ->
                 val cleanTranscript = transcript.trim()
                 if (cleanTranscript.isNotEmpty()) {
-                    val nextDraft = if (draft.isBlank()) cleanTranscript else "${draft.trimEnd()} $cleanTranscript"
-                    draftField = TextFieldValue(nextDraft, TextRange(nextDraft.length))
+                    val nextDraft = composerController.appendTranscript(cleanTranscript)
                     onDraftChanged(nextDraft)
                 }
                 isDictating = false
@@ -1114,19 +1136,22 @@ fun ChatScreen(
         )
         when (decision.mode) {
             ChatAutoScrollMode.INSTANT -> {
+                val useSmoothSendScroll = smoothScrollNextSend && !chatReducedMotion
                 forceScrollNextUpdate = false
+                smoothScrollNextSend = false
                 userScrolledUp = false
                 stickToBottom = true
                 scrollToChatBottom(
-                    smooth = false,
-                    waitForFrame = delta != 0 || tailChanged || wasEmpty || session.kind == HomeItemKind.GROUP,
+                    smooth = useSmoothSendScroll,
+                    waitForFrame = useSmoothSendScroll || delta != 0 || tailChanged || wasEmpty || session.kind == HomeItemKind.GROUP,
                 )
             }
             ChatAutoScrollMode.SMOOTH -> {
                 forceScrollNextUpdate = false
+                smoothScrollNextSend = false
                 userScrolledUp = false
                 stickToBottom = true
-                scrollToChatBottom(smooth = true, waitForFrame = true)
+                scrollToChatBottom(smooth = !chatReducedMotion, waitForFrame = true)
             }
             ChatAutoScrollMode.NONE -> {
                 if (decision.incrementUnreadBy > 0) {
@@ -1248,72 +1273,6 @@ fun ChatScreen(
         )
     }
 
-    // Auto-insert A3 inline micro-thumbnail token ⟦N⟧ at the cursor whenever a new attachment is staged
-    var knownStagedAttachmentIds by remember(session.id) {
-        mutableStateOf(session.stagedAttachments.map { it.id })
-    }
-    LaunchedEffect(session.id, session.stagedAttachments) {
-        val currentIds = session.stagedAttachments.map { it.id }
-        val newlyAdded = currentIds.filter { it !in knownStagedAttachmentIds }
-        knownStagedAttachmentIds = currentIds
-        if (newlyAdded.isNotEmpty()) {
-            var nextText = draftField.text
-            var nextCursor = draftField.selection.end.coerceIn(0, nextText.length)
-            newlyAdded.forEach { newId ->
-                val oneBased = currentIds.indexOf(newId) + 1
-                if (oneBased > 0 && !nextText.contains(InlineAttachmentMarkers.tokenFor(oneBased))) {
-                    val (updatedText, updatedCursor) = InlineAttachmentMarkers.insertTokenAt(
-                        text = nextText,
-                        cursor = nextCursor,
-                        oneBasedIndex = oneBased,
-                    )
-                    nextText = updatedText
-                    nextCursor = updatedCursor
-                }
-            }
-            if (nextText != draftField.text) {
-                draftField = TextFieldValue(nextText, TextRange(nextCursor))
-                lastReportedDraft = nextText
-                onDraftChanged(nextText)
-            }
-        }
-    }
-
-    // Active /kanban slash trigger (K1)
-    val activeKanbanSlashStart = remember(draftField, onOpenKanbanPicker) {
-        if (onOpenKanbanPicker == null) {
-            null
-        } else {
-            findActiveKanbanSlashTriggerStart(draftField.text, draftField.selection.end)
-        }
-    }
-
-    fun triggerOpenKanbanPickerFromSlash() {
-        val start = activeKanbanSlashStart
-        if (start != null) {
-            val full = draftField.text
-            val cursorEnd = draftField.selection.end.coerceIn(start, full.length)
-            val prefix = full.substring(0, start)
-            val suffix = full.substring(cursorEnd).trimStart()
-            val nextText = if (prefix.isNotEmpty() && suffix.isNotEmpty() && !prefix.endsWith(" ")) {
-                "$prefix $suffix"
-            } else {
-                "$prefix$suffix"
-            }
-            val nextCursor = prefix.length.coerceIn(0, nextText.length)
-            draftField = TextFieldValue(nextText, TextRange(nextCursor))
-            onDraftChanged(nextText)
-        }
-        onOpenKanbanPicker?.invoke()
-    }
-
-    var composerTextLayout by remember(session.id) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-
-    // Inline @mention detection across ALL conversations (groups, 1:1 agents, and project chats)
-    val mentionQuery = remember(draftField) {
-        val cursorEnd = draftField.selection.end.coerceIn(0, draftField.text.length)
-        extractActiveMentionQuery(draftField.text.substring(0, cursorEnd))
-    }
     val mentionCandidateMembers = remember(session.kind, session.groupMembers, allAgents, session.agentProfileId) {
         if (session.kind == HomeItemKind.GROUP && session.groupMembers.isNotEmpty()) {
             val groupIds = session.groupMembers.mapTo(HashSet()) { it.agentId.lowercase() }
@@ -1344,50 +1303,10 @@ fun ChatScreen(
                 }
         }
     }
-    val matchingMentionMembers = remember(mentionQuery, mentionCandidateMembers) {
-        if (mentionQuery == null) {
-            emptyList()
-        } else {
-            mentionCandidateMembers.filter {
-                mentionQuery.isEmpty() ||
-                    it.displayName.contains(mentionQuery, ignoreCase = true) ||
-                    it.agentId.contains(mentionQuery, ignoreCase = true)
-            }
-        }
-    }
-
-    val showMentionAll = remember(mentionQuery, session.kind, session.groupMembers) {
-        session.kind == HomeItemKind.GROUP &&
-            mentionQuery != null &&
-            session.groupMembers.isNotEmpty() &&
-            (mentionQuery.isEmpty() ||
-                "all".startsWith(mentionQuery, ignoreCase = true) ||
-                "everyone".startsWith(mentionQuery, ignoreCase = true))
-    }
 
     fun insertMentionHandle(handle: String, trackAgentId: String? = null) {
-        val full = draftField.text
-        val cursorEnd = draftField.selection.end.coerceIn(0, full.length)
-        val beforeCursor = full.substring(0, cursorEnd)
-        val afterCursor = full.substring(cursorEnd)
-        val atIdx = beforeCursor.lastIndexOf('@')
-        val prefix = if (atIdx >= 0 && mentionQuery != null) {
-            beforeCursor.substring(0, atIdx)
-        } else {
-            if (beforeCursor.isEmpty() || beforeCursor.endsWith(" ")) beforeCursor else "$beforeCursor "
-        }
-        val inserted = "@$handle "
-        val suffix = if (afterCursor.startsWith(" ")) afterCursor.drop(1) else afterCursor
-        val nextText = "$prefix$inserted$suffix"
-        val nextCursor = prefix.length + inserted.length
-        draftField = TextFieldValue(
-            text = nextText,
-            selection = TextRange(nextCursor),
-        )
+        val nextText = composerController.insertMentionHandle(handle, trackAgentId)
         onDraftChanged(nextText)
-        if (!trackAgentId.isNullOrBlank() && trackAgentId !in trackedMentions) {
-            trackedMentions.add(trackAgentId)
-        }
     }
 
     fun insertMention(member: GroupMemberStatus) {
@@ -1520,8 +1439,7 @@ fun ChatScreen(
         }
     }
 
-    fun submitAsSteer() {
-        val currentDraft = draft
+    fun submitAsSteer(currentDraft: String) {
         val hasAttachmentsOrKanban = session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
         if (currentDraft.isBlank() && !hasAttachmentsOrKanban) return
         MintHaptics.tick(view)
@@ -1529,45 +1447,37 @@ fun ChatScreen(
         stickToBottom = true
         forceScrollNextUpdate = true
         sendScrollNonce += 1
+        smoothScrollNextSend = true
+        sendAnimArmed = true
         if (session.kind == HomeItemKind.GROUP) {
             val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
             onSendMessage(currentDraft, resolvedMentions)
         } else {
             onSteer(currentDraft)
         }
-        lastSubmittedDraft = currentDraft
-        lastReportedDraft = ""
-        draftField = TextFieldValue("")
+        composerController.clearAfterSubmit(currentDraft)
         onDraftChanged("")
-        trackedMentions.clear()
-        showSendOptionsMenu = false
     }
 
-    fun submitAsQueue() {
-        val currentDraft = draft
+    fun submitAsQueue(currentDraft: String) {
         val hasAttachmentsOrKanban = session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
         if (currentDraft.isBlank() && !hasAttachmentsOrKanban) return
         MintHaptics.tap(view)
         val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
         onQueueFollowUp(currentDraft, resolvedMentions)
-        lastSubmittedDraft = currentDraft
-        lastReportedDraft = ""
-        draftField = TextFieldValue("")
+        composerController.clearAfterSubmit(currentDraft)
         onDraftChanged("")
-        trackedMentions.clear()
-        showSendOptionsMenu = false
     }
 
-    fun submitComposerAction() {
-        val currentDraft = draft
+    fun submitComposerAction(currentDraft: String) {
         val hasAnyPayload = currentDraft.isNotBlank() ||
             session.stagedAttachments.isNotEmpty() ||
             stagedKanbanTasks.isNotEmpty()
         if (session.isStreaming && hasAnyPayload) {
             if (busySendBehavior == BusySendBehavior.QUEUE) {
-                submitAsQueue()
+                submitAsQueue(currentDraft)
             } else {
-                submitAsSteer()
+                submitAsSteer(currentDraft)
             }
         } else if (hasAnyPayload) {
             MintHaptics.tap(view)
@@ -1599,19 +1509,18 @@ fun ChatScreen(
             } else {
                 currentDraft
             }
-            lastSubmittedDraft = currentDraft
-            lastReportedDraft = ""
-            draftField = TextFieldValue("")
+            composerController.clearAfterSubmit(currentDraft)
             onDraftChanged("")
             quotedMessage = null
             activeActionMessageId = null
             activeHighlightQuery = ""
             searchFocusedMessageId = null
-            trackedMentions.clear()
             userScrolledUp = false
             stickToBottom = true
             forceScrollNextUpdate = true
             sendScrollNonce += 1
+            smoothScrollNextSend = true
+            sendAnimArmed = true
             onSendMessage(payload, resolvedMentions)
         }
     }
@@ -1825,7 +1734,7 @@ fun ChatScreen(
                     IconButton(
                         onClick = {
                             MintHaptics.tap(view)
-                            if (session.isStreaming || draft.isNotBlank() || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()) {
+                            if (session.isStreaming || composerController.latestText.isNotBlank() || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()) {
                                 showNewSessionConfirm = true
                             } else {
                                 onNewSession()
@@ -2194,785 +2103,79 @@ fun ChatScreen(
                     }
                 }
 
-                // Unified Expanding Flat Composer (P1b @mention + K1 /kanban + Option 1 Attachment Shelf + A3 inline drag)
-                val isLockedDictating = isDictating && isVoiceLocked
-                val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
-                val hasText = draft.isNotBlank()
-                val hasContent = hasText || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
-                val showMentionExtension = !isDictating &&
-                    (matchingMentionMembers.isNotEmpty() || showMentionAll)
-                val showKanbanSlashExtension = !isDictating &&
-                    !showMentionExtension &&
-                    activeKanbanSlashStart != null &&
-                    onOpenKanbanPicker != null
-                val hasShelfItems = !isDictating &&
-                    (session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty())
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(colors.surface)
-                            .then(if (isDictating) Modifier.testTag("dictation_status_bar") else Modifier),
-                    ) {
-                        // P1b Seamless Composer Extension: @mention (zero borders, zero internal dividers)
-                        AnimatedVisibility(
-                            visible = showMentionExtension,
-                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                            exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 216.dp)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
-                                    .testTag("mention_picker"),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                if (showMentionAll) {
-                                    val allTag = if (mentionQuery?.startsWith("e", ignoreCase = true) == true) "everyone" else "all"
-                                    val allRowInteraction = remember { MutableInteractionSource() }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = MintTouch.chip)
-                                            .tactilePress(allRowInteraction, 0.985f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable(interactionSource = allRowInteraction, indication = null) {
-                                                MintHaptics.tap(view)
-                                                insertMentionHandle(allTag)
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp)
-                                            .testTag("mention_all_chip"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.surfaceElevated),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Group,
-                                                contentDescription = null,
-                                                tint = colors.ink,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                        }
-                                        Text(
-                                            text = stringResource(R.string.group_mention_all),
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "@$allTag",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.inkMuted,
-                                        )
-                                    }
-                                }
-                                matchingMentionMembers.forEach { member ->
-                                    val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
-                                    val memberAccent = Color(mentionAgent?.accentHex ?: member.accentHex)
-                                    val rowInteraction = remember { MutableInteractionSource() }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = MintTouch.chip)
-                                            .tactilePress(rowInteraction, 0.985f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable(interactionSource = rowInteraction, indication = null) {
-                                                MintHaptics.tap(view)
-                                                insertMention(member)
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        AgentAvatar(
-                                            mood = member.mood,
-                                            size = 22.dp,
-                                            accentColor = memberAccent,
-                                            visorColor = Color(mentionAgent?.visorHex ?: member.visorHex),
-                                            avatarDataUrl = mentionAgent?.avatarDataUrl,
-                                            buddyShape = mentionAgent?.buddyShape ?: member.buddyShape,
-                                            animationSeed = member.agentId,
-                                        )
-                                        Text(
-                                            text = member.displayName,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "@${member.agentId}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.inkMuted,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // K1 Monochrome Single-Line /kanban trigger inside unified composer
-                        AnimatedVisibility(
-                            visible = showKanbanSlashExtension,
-                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                            exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
-                        ) {
-                            val kanbanRowInteraction = remember { MutableInteractionSource() }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
-                                    .defaultMinSize(minHeight = MintTouch.chip)
-                                    .tactilePress(kanbanRowInteraction, 0.985f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable(interactionSource = kanbanRowInteraction, indication = null) {
-                                        MintHaptics.tap(view)
-                                        triggerOpenKanbanPickerFromSlash()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                                    .testTag("kanban_slash_row"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.chat_kanban_search_action),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-
-                        // Option 1 Unified Attachment & Kanban Shelf INSIDE the flat composer
-                        AnimatedVisibility(
-                            visible = hasShelfItems,
-                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                            exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
-                        ) {
-                            ComposerAttachmentShelf(
-                                attachments = session.stagedAttachments,
-                                stagedKanbanTasks = stagedKanbanTasks,
-                                onTapAttachmentIndex = { oneBasedIdx ->
-                                    val tok = InlineAttachmentMarkers.tokenFor(oneBasedIdx)
-                                    if (!draftField.text.contains(tok)) {
-                                        val (nextText, nextCursor) = InlineAttachmentMarkers.insertTokenAt(
-                                            text = draftField.text,
-                                            cursor = draftField.selection.end,
-                                            oneBasedIndex = oneBasedIdx,
-                                        )
-                                        draftField = TextFieldValue(nextText, TextRange(nextCursor))
-                                        lastReportedDraft = nextText
-                                        onDraftChanged(nextText)
-                                    }
-                                },
-                                onRemoveAttachment = { attId, oneBasedIdx ->
-                                    val cleanedText = InlineAttachmentMarkers.removeTokenAndRenumber(
-                                        text = draftField.text,
-                                        removedOneBasedIndex = oneBasedIdx,
-                                    )
-                                    if (cleanedText != draftField.text) {
-                                        val nextCursor = draftField.selection.end.coerceIn(0, cleanedText.length)
-                                        draftField = TextFieldValue(cleanedText, TextRange(nextCursor))
-                                        lastReportedDraft = cleanedText
-                                        onDraftChanged(cleanedText)
-                                    }
-                                    onRemoveStagedAttachment(attId)
-                                },
-                                onRemoveKanbanTask = { taskId ->
-                                    onRemoveStagedKanbanTask(taskId)
-                                },
+                // Isolated Composer Capsule: owns keystroke draftField state so typing NEVER
+                // recomposes ChatScreen, TopAppBar, LazyColumn, or historical message bubbles.
+                ChatComposerSection(
+                    session = session,
+                    controller = composerController,
+                    initialDraft = initialDraft,
+                    allAgents = allAgents,
+                    mentionCandidateMembers = mentionCandidateMembers,
+                    mentionVisualTransformation = mentionVisualTransformation,
+                    stagedKanbanTasks = stagedKanbanTasks,
+                    showKanbanInAttachMenu = showKanbanInAttachMenu,
+                    busySendBehavior = busySendBehavior,
+                    isDictating = isDictating,
+                    isVoiceLocked = isVoiceLocked,
+                    voiceState = voiceState,
+                    voiceMeterState = voiceMeterState,
+                    voiceDragXProvider = { voiceDragX },
+                    cancelProgressProvider = { cancelProgress },
+                    showAttachSheet = showAttachSheet,
+                    onShowAttachSheetChange = { showAttachSheet = it },
+                    onDraftChanged = onDraftChanged,
+                    onRemoveStagedAttachment = onRemoveStagedAttachment,
+                    onRemoveStagedKanbanTask = onRemoveStagedKanbanTask,
+                    onOpenKanbanPicker = onOpenKanbanPicker,
+                    onLaunchCamera = {
+                        runCatching {
+                            val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+                            val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
+                            val photoUri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                photoFile,
                             )
+                            pendingCameraFilePath = photoFile.absolutePath
+                            pendingCameraUriString = photoUri.toString()
+                            cameraCaptureLauncher.launch(photoUri)
                         }
-
-                        // A1 Unified P1b Attach Menu extending smoothly inside the flat composer capsule
-                        AnimatedVisibility(
-                            visible = showAttachSheet && !isDictating,
-                            enter = expandVertically(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                                expandFrom = Alignment.Bottom,
-                            ) + fadeIn(tween(180)),
-                            exit = shrinkVertically(
-                                animationSpec = tween(170, easing = FastOutSlowInEasing),
-                                shrinkTowards = Alignment.Bottom,
-                            ) + fadeOut(tween(120)),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
-                                    .testTag("attach_context_popover"),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                ComposerAttachOptionRow(
-                                    label = stringResource(R.string.chat_attach_camera),
-                                    icon = Icons.Rounded.PhotoCamera,
-                                    testTag = "attach_camera_row",
-                                    onClick = {
-                                        MintHaptics.tap(view)
-                                        showAttachSheet = false
-                                        lastReportedDraft = draftField.text
-                                        onDraftChanged(draftField.text)
-                                        runCatching {
-                                            val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
-                                            val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
-                                            val photoUri = FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                photoFile,
-                                            )
-                                            pendingCameraFilePath = photoFile.absolutePath
-                                            pendingCameraUriString = photoUri.toString()
-                                            cameraCaptureLauncher.launch(photoUri)
-                                        }
-                                    },
-                                )
-                                ComposerAttachOptionRow(
-                                    label = stringResource(R.string.chat_attach_photos),
-                                    icon = Icons.Rounded.PhotoLibrary,
-                                    testTag = "attach_photos_row",
-                                    onClick = {
-                                        MintHaptics.tap(view)
-                                        showAttachSheet = false
-                                        lastReportedDraft = draftField.text
-                                        onDraftChanged(draftField.text)
-                                        imagePickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                        )
-                                    },
-                                )
-                                ComposerAttachOptionRow(
-                                    label = stringResource(R.string.chat_attach_files),
-                                    icon = Icons.Rounded.Description,
-                                    testTag = "attach_files_row",
-                                    onClick = {
-                                        MintHaptics.tap(view)
-                                        showAttachSheet = false
-                                        lastReportedDraft = draftField.text
-                                        onDraftChanged(draftField.text)
-                                        filePickerLauncher.launch(arrayOf("*/*"))
-                                    },
-                                )
-                                if (onOpenKanbanPicker != null && showKanbanInAttachMenu) {
-                                    ComposerAttachOptionRow(
-                                        label = stringResource(R.string.chat_attach_kanban),
-                                        icon = Icons.Rounded.ViewColumn,
-                                        trailingHint = "/kanban",
-                                        testTag = "attach_kanban_row",
-                                        onClick = {
-                                            MintHaptics.tap(view)
-                                            showAttachSheet = false
-                                            onOpenKanbanPicker()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (isDictating) {
-                                        // Lock composer height during active recording so LazyColumn viewport
-                                        // height never jitters while scrolling a thread during voice capture.
-                                        Modifier.height(56.dp)
-                                    } else {
-                                        Modifier.defaultMinSize(minHeight = 52.dp)
-                                    },
-                                )
-                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = if (isDictating) Alignment.CenterVertically else Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(if (isDictating) 10.dp else 6.dp),
-                        ) {
-                        // Keep BasicTextField mounted (alpha=0, readOnly=false) while dictating so tapping/holding
-                        // Mic with the soft keyboard open NEVER tears down the IME TextInputSession or auto-hides
-                        // the keyboard (onValueChange ignores edits while isDictating == true).
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.BottomStart,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer { alpha = if (isDictating) 0f else 1f },
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                val attachInteraction = remember { MutableInteractionSource() }
-                                val attachRotation by animateFloatAsState(
-                                    targetValue = if (showAttachSheet) 45f else 0f,
-                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-                                    label = "attach-plus-rotation",
-                                )
-                                val attachBgColor by animateColorAsState(
-                                    targetValue = if (showAttachSheet) colors.surfaceElevated else Color.Transparent,
-                                    animationSpec = tween(180),
-                                    label = "attach-plus-bg",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(MintTouch.icon)
-                                        .tactilePress(attachInteraction, 0.90f)
-                                        .clip(CircleShape)
-                                        .background(attachBgColor)
-                                        .clickable(
-                                            enabled = !isDictating,
-                                            interactionSource = attachInteraction,
-                                            indication = null,
-                                        ) {
-                                            MintHaptics.tap(view)
-                                            showAttachSheet = !showAttachSheet
-                                        }
-                                        .testTag("attach_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = stringResource(R.string.chat_attach_photo_or_file),
-                                        tint = if (showAttachSheet) colors.ink else colors.inkSecondary,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .graphicsLayer { rotationZ = attachRotation },
-                                    )
-                                }
-
-                                val composerScrollState = rememberScrollState()
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = MintTouch.icon, max = if (isDictating) 44.dp else 92.dp)
-                                        .clipToBounds()
-                                        .verticalScroll(composerScrollState),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = MintTouch.icon)
-                                            .padding(vertical = 8.dp, horizontal = 0.dp),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                    if (draft.isEmpty()) {
-                                        Text(
-                                            text = if (session.isStreaming) {
-                                                stringResource(R.string.chat_composer_steer_hint)
-                                            } else {
-                                                stringResource(R.string.chat_composer_hint, session.title)
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.inkMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                        BasicTextField(
-                                            value = draftField,
-                                            onValueChange = {
-                                                if (isDictating) return@BasicTextField
-                                                if (showAttachSheet && it.text != draftField.text) {
-                                                    showAttachSheet = false
-                                                }
-                                                draftField = it
-                                                if (it.text.isNotBlank()) {
-                                                    lastSubmittedDraft = null
-                                                }
-                                            },
-                                            // Keep readOnly = false during dictation: switching readOnly to true causes
-                                            // Compose CoreTextField to stopInput() and auto-hide the soft keyboard.
-                                            // onValueChange already returns early while isDictating == true.
-                                            readOnly = false,
-                                            onTextLayout = { layout -> composerTextLayout = layout },
-                                            maxLines = Int.MAX_VALUE,
-                                            keyboardOptions = KeyboardOptions(
-                                                capitalization = KeyboardCapitalization.Sentences,
-                                            ),
-                                            visualTransformation = mentionVisualTransformation,
-                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                                color = colors.ink,
-                                                fontSize = 15.sp,
-                                                lineHeight = 21.sp,
-                                            ),
-                                            cursorBrush = SolidColor(if (isDictating) Color.Transparent else colors.primary),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .onPreviewKeyEvent { event ->
-                                                    if (event.type == KeyEventType.KeyDown &&
-                                                        (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                                                        event.isCtrlPressed &&
-                                                        !isDictating &&
-                                                        hasContent
-                                                    ) {
-                                                        submitComposerAction()
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
-                                                }
-                                                .testTag("chat_composer_input"),
-                                        )
-                                        if (!isDictating) {
-                                            DraggableInlineAttachmentOverlay(
-                                                text = draftField.text,
-                                                attachments = session.stagedAttachments,
-                                                textLayoutResult = composerTextLayout,
-                                                onMoveToken = { oneBasedIdx, targetOffset ->
-                                                    val moved = InlineAttachmentMarkers.moveTokenToOffset(
-                                                        text = draftField.text,
-                                                        oneBasedIndex = oneBasedIdx,
-                                                        targetCharOffset = targetOffset,
-                                                    )
-                                                    if (moved != draftField.text) {
-                                                        val nextCursor = draftField.selection.end.coerceIn(0, moved.length)
-                                                        draftField = TextFieldValue(moved, TextRange(nextCursor))
-                                                        lastReportedDraft = moved
-                                                        onDraftChanged(moved)
-                                                    }
-                                                },
-                                                modifier = Modifier.matchParentSize(),
-                                            )
-                                        }
-                                    }
-                                    }
-                                }
-                            }
-
-                            if (isDictating) {
-                                ChatDictationStatusBar(
-                                    isLockedDictating = isLockedDictating,
-                                    isHoldingVoice = isHoldingVoice,
-                                    isTranscribing = isTranscribing,
-                                    voiceDragXProvider = { voiceDragX },
-                                    cancelProgressProvider = { cancelProgress },
-                                    fallbackVoiceState = voiceState,
-                                    voiceMeterState = voiceMeterState,
-                                    onCancel = {
-                                        MintHaptics.reject(view)
-                                        isDictating = false
-                                        isVoiceLocked = true
-                                        voiceDragX = 0f
-                                        voiceDragY = 0f
-                                        onCancelDictation()
-                                    },
-                                )
-                            }
-                        }
-
-                        // V1 Companion Stop (Monochrome Tinta) sits cleanly to the left of Mic/Steer while streaming
-                        AnimatedVisibility(
-                            visible = session.isStreaming && !isHoldingVoice && !isLockedDictating,
-                            enter = fadeIn(tween(150)) + scaleIn(tween(160), initialScale = 0.85f),
-                            exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f),
-                        ) {
-                            val stopInteraction = remember { MutableInteractionSource() }
-                            Box(
-                                modifier = Modifier
-                                    .size(MintTouch.icon)
-                                    .tactilePress(stopInteraction, 0.90f)
-                                    .clip(CircleShape)
-                                    .background(colors.surfaceElevated)
-                                    .clickable(interactionSource = stopInteraction, indication = null) {
-                                        MintHaptics.reject(view)
-                                        onStop()
-                                    }
-                                    .testTag("stop_streaming_button"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = stringResource(R.string.chat_stop_button),
-                                    tint = colors.ink,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
-                        }
-
-                        // Right action button slot: Mic stays mounted throughout hold gesture so Voice Steer works mid-stream!
-                        when {
-                            isLockedDictating -> {
-                                val doneInteraction = remember { MutableInteractionSource() }
-                                Box(
-                                    modifier = Modifier
-                                        .size(MintTouch.icon)
-                                        .tactilePress(doneInteraction, 0.90f)
-                                        .clip(CircleShape)
-                                        .background(colors.primary)
-                                        .clickable(
-                                            enabled = !isTranscribing,
-                                            interactionSource = doneInteraction,
-                                            indication = null,
-                                        ) {
-                                            voiceDragX = 0f
-                                            voiceDragY = 0f
-                                            finishOrSendVoice()
-                                        }
-                                        .testTag("dictation_done_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (onSendVoiceNote != null) Icons.Rounded.ArrowUpward else Icons.Rounded.Check,
-                                        contentDescription = stringResource(
-                                            if (onSendVoiceNote != null) R.string.chat_dictate_send_voice_note else R.string.chat_dictate_finish,
-                                        ),
-                                        tint = colors.onPrimary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-
-                            !isHoldingVoice && hasContent -> {
-                                val isBusyNow = session.isStreaming
-                                val sendInteraction = remember { MutableInteractionSource() }
-                                Box(contentAlignment = Alignment.Center) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .tactilePress(sendInteraction, 0.90f)
-                                            .clip(CircleShape)
-                                            .background(colors.primary)
-                                            .combinedClickable(
-                                                interactionSource = sendInteraction,
-                                                indication = null,
-                                                onClick = { submitComposerAction() },
-                                                onLongClick = {
-                                                    if (isBusyNow && hasText) {
-                                                        MintHaptics.longPress(view)
-                                                        showSendOptionsMenu = true
-                                                    }
-                                                },
-                                            )
-                                            .testTag("send_button"),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                                            contentDescription = stringResource(R.string.action_send),
-                                            tint = colors.onPrimary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-
-                                    if (showSendOptionsMenu && isBusyNow && hasText) {
-                                        val popupGapPx = with(density) { 10.dp.roundToPx() }
-                                        val popupEdgePx = with(density) { 14.dp.roundToPx() }
-                                        val sendPopupPos = remember(popupGapPx, popupEdgePx) {
-                                            object : PopupPositionProvider {
-                                                override fun calculatePosition(
-                                                    anchorBounds: IntRect,
-                                                    windowSize: IntSize,
-                                                    layoutDirection: LayoutDirection,
-                                                    popupContentSize: IntSize,
-                                                ): IntOffset {
-                                                    val x = (anchorBounds.right - popupContentSize.width)
-                                                        .coerceIn(popupEdgePx, (windowSize.width - popupContentSize.width - popupEdgePx).coerceAtLeast(popupEdgePx))
-                                                    val y = (anchorBounds.top - popupContentSize.height - popupGapPx)
-                                                        .coerceAtLeast(popupEdgePx)
-                                                    return IntOffset(x, y)
-                                                }
-                                            }
-                                        }
-                                        Popup(
-                                            popupPositionProvider = sendPopupPos,
-                                            onDismissRequest = { showSendOptionsMenu = false },
-                                            properties = PopupProperties(
-                                                focusable = false,
-                                                dismissOnClickOutside = true,
-                                            ),
-                                        ) {
-                                            Surface(
-                                                color = colors.surfaceElevated,
-                                                shape = RoundedCornerShape(18.dp),
-                                                shadowElevation = 10.dp,
-                                                tonalElevation = 0.dp,
-                                                modifier = Modifier
-                                                    .widthIn(min = 220.dp, max = 264.dp)
-                                                    .testTag("send_options_popover"),
-                                            ) {
-                                                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                                    SendBusyOptionRow(
-                                                        icon = Icons.Rounded.SubdirectoryArrowRight,
-                                                        title = stringResource(R.string.chat_steer_button),
-                                                        subtitle = stringResource(R.string.chat_send_option_steer_desc),
-                                                        isDefault = busySendBehavior == BusySendBehavior.STEER,
-                                                        testTag = "send_option_steer",
-                                                        onClick = { submitAsSteer() },
-                                                    )
-                                                    SendBusyOptionRow(
-                                                        icon = Icons.Rounded.Schedule,
-                                                        title = stringResource(R.string.chat_queue_button),
-                                                        subtitle = stringResource(R.string.chat_send_option_queue_desc),
-                                                        isDefault = busySendBehavior == BusySendBehavior.QUEUE,
-                                                        testTag = "send_option_queue",
-                                                        onClick = { submitAsQueue() },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            else -> {
-                                val micScale by animateFloatAsState(
-                                    targetValue = if (isHoldingVoice) 1.18f else 1f,
-                                    animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
-                                    label = "mic-hold-scale",
-                                )
-                                val dictateMessageLabel = stringResource(R.string.chat_dictate_message)
-                                val latestStartDictation by rememberUpdatedState(onStartDictation)
-                                val latestCancelDictation by rememberUpdatedState(onCancelDictation)
-                                val latestFinishOrSendVoice by rememberUpdatedState(::finishOrSendVoice)
-                                Box(
-                                    modifier = Modifier
-                                        .size(MintTouch.icon)
-                                        .graphicsLayer {
-                                            scaleX = micScale
-                                            scaleY = micScale
-                                        }
-                                        .clip(CircleShape)
-                                        .background(if (isHoldingVoice) colors.primary else Color.Transparent)
-                                        .pointerInput(Unit) {
-                                            awaitEachGesture {
-                                                val down = awaitFirstDown(requireUnconsumed = false)
-                                                val hasMic = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.RECORD_AUDIO,
-                                                ) == PackageManager.PERMISSION_GRANTED
-                                                if (!hasMic) {
-                                                    while (true) {
-                                                        val event = awaitPointerEvent()
-                                                        if (event.changes.all { !it.pressed }) break
-                                                    }
-                                                    MintHaptics.tap(view)
-                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                    return@awaitEachGesture
-                                                }
-
-                                                // Start dictation immediately on press so audio in the first 140ms is never clipped;
-                                                // a quick tap (<= 350ms) transitions seamlessly into hands-free locked dictation.
-                                                val downUptimeMs = down.uptimeMillis
-                                                voiceDragX = 0f
-                                                voiceDragY = 0f
-                                                isDictating = true
-                                                isVoiceLocked = false
-                                                MintHaptics.voiceStart(view)
-                                                latestStartDictation()
-
-                                                var cancelled = false
-                                                var locked = false
-                                                var totalDx = 0f
-                                                var totalDy = 0f
-                                                while (true) {
-                                                    val event = awaitPointerEvent()
-                                                    val change = event.changes.firstOrNull { it.id == down.id }
-                                                        ?: event.changes.firstOrNull()
-                                                        ?: break
-                                                    val stepDelta = change.positionChange()
-                                                    // Ignore sudden layout-shift spikes (e.g. IME/inset resize) so they never fake a swipe
-                                                    if (kotlin.math.abs(stepDelta.x) < 120f) totalDx += stepDelta.x
-                                                    if (kotlin.math.abs(stepDelta.y) < 120f) totalDy += stepDelta.y
-                                                    if (change.pressed) {
-                                                        voiceDragX = totalDx.coerceAtMost(0f)
-                                                        voiceDragY = totalDy.coerceAtMost(0f)
-                                                        if (totalDx < -cancelDragPx) {
-                                                            cancelled = true
-                                                            voiceDragX = 0f
-                                                            voiceDragY = 0f
-                                                            isDictating = false
-                                                            isVoiceLocked = true
-                                                            MintHaptics.reject(view)
-                                                            latestCancelDictation()
-                                                            break
-                                                        }
-                                                        if (totalDy < -lockDragPx) {
-                                                            locked = true
-                                                            voiceDragX = 0f
-                                                            voiceDragY = 0f
-                                                            isVoiceLocked = true
-                                                            MintHaptics.thresholdPop(view)
-                                                            break
-                                                        }
-                                                    } else {
-                                                        val heldMs = change.uptimeMillis - downUptimeMs
-                                                        val isShortTap = heldMs <= 350L && kotlin.math.abs(totalDx) < 36f
-                                                        val wasSystemCancel = event.type != PointerEventType.Release
-                                                        voiceDragX = 0f
-                                                        voiceDragY = 0f
-                                                        if (isShortTap || (wasSystemCancel && heldMs <= 500L)) {
-                                                            locked = true
-                                                            isVoiceLocked = true
-                                                        } else if (!cancelled && !locked) {
-                                                            latestFinishOrSendVoice()
-                                                        }
-                                                        break
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        .semantics {
-                                            onClick(label = dictateMessageLabel) {
-                                                val hasMic = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.RECORD_AUDIO,
-                                                ) == PackageManager.PERMISSION_GRANTED
-                                                if (hasMic) {
-                                                    voiceDragX = 0f
-                                                    voiceDragY = 0f
-                                                    isDictating = true
-                                                    isVoiceLocked = true
-                                                    MintHaptics.voiceStart(view)
-                                                    onStartDictation()
-                                                } else {
-                                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                }
-                                                true
-                                            }
-                                        }
-                                        .testTag("composer_mic_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Mic,
-                                        contentDescription = dictateMessageLabel,
-                                        tint = if (isHoldingVoice) colors.onPrimary else colors.ink,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
+                    },
+                    onLaunchPhotos = {
+                        imagePickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onLaunchFiles = {
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onSubmitComposerAction = ::submitComposerAction,
+                    onSubmitAsSteer = ::submitAsSteer,
+                    onSubmitAsQueue = ::submitAsQueue,
+                    onStop = onStop,
+                    onSendVoiceNoteAvailable = onSendVoiceNote != null,
+                    onFinishOrSendVoice = ::finishOrSendVoice,
+                    onCancelDictation = {
+                        MintHaptics.reject(view)
+                        isDictating = false
+                        isVoiceLocked = true
+                        voiceDragX = 0f
+                        voiceDragY = 0f
+                        onCancelDictation()
+                    },
+                    onStartDictation = onStartDictation,
+                    onRequestMicPermission = {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onVoiceGestureStateChange = { dictating, locked, dx, dy ->
+                        isDictating = dictating
+                        isVoiceLocked = locked
+                        voiceDragX = dx
+                        voiceDragY = dy
+                    },
+                    cancelDragPx = cancelDragPx,
+                    lockDragPx = lockDragPx,
+                )
             }
         },
     ) { innerPadding ->
@@ -3244,8 +2447,14 @@ fun ChatScreen(
                                 val copyableText = msg.voiceNote?.transcript?.takeIf { it.isNotBlank() } ?: msg.text
                                 val isMsgSpotlighted = activeActionMessageId == msg.id
                                 val isMsgDimmed = activeActionMessageId != null && !isMsgSpotlighted
+                                val shouldAnimateSendEntrance = msg.author == MessageAuthor.USER &&
+                                    (msg.id in animatingSentUserIds || (sendAnimArmed && msg.id !in seenUserMessageIds))
                                 ChatMessageRow(
                                     message = msg,
+                                    sessionId = session.id,
+                                    liveStreams = if (msg.isStreaming) liveStreams else null,
+                                    animateSendEntrance = shouldAnimateSendEntrance,
+                                    onSendEntranceFinished = { animatingSentUserIds.remove(msg.id) },
                                     showTurnHeader = isFirstInAgentRun,
                                     isGroupChat = session.kind == HomeItemKind.GROUP,
                                     speakerName = speaker.name,
@@ -3298,7 +2507,7 @@ fun ChatScreen(
                                         activeOutboxMenuMessageId = null
                                         val recovered = onEditOutbox(msg.id)
                                         if (recovered.isNotBlank()) {
-                                            draftField = TextFieldValue(recovered, TextRange(recovered.length))
+                                            composerController.setTextAtEnd(recovered, markReported = true)
                                             onDraftChanged(recovered)
                                         }
                                     },
@@ -3902,7 +3111,7 @@ fun ChatScreen(
                             val edited = onEditQueuedFollowUp(followUp.id)
                             val recovered = edited.ifBlank { followUp.text }
                             if (recovered.isNotBlank()) {
-                                draftField = TextFieldValue(recovered, TextRange(recovered.length))
+                                composerController.setTextAtEnd(recovered, markReported = true)
                                 onDraftChanged(recovered)
                             }
                             showSteerQueueSheet = false
@@ -3940,7 +3149,7 @@ fun ChatScreen(
                             val edited = onEditQueuedSteer(steerMsg.id)
                             val recovered = edited.ifBlank { steerMsg.text }
                             if (recovered.isNotBlank()) {
-                                draftField = TextFieldValue(recovered, TextRange(recovered.length))
+                                composerController.setTextAtEnd(recovered, markReported = true)
                                 onDraftChanged(recovered)
                             }
                             showSteerQueueSheet = false
@@ -4034,10 +3243,9 @@ fun ChatScreen(
                     onClick = {
                         MintHaptics.tap(view)
                         showNewSessionConfirm = false
-                        draftField = TextFieldValue("")
+                        composerController.clearAll()
                         onDraftChanged("")
                         quotedMessage = null
-                        trackedMentions.clear()
                         onNewSession()
                     },
                     modifier = Modifier
@@ -4725,6 +3933,9 @@ private fun AnimatedHeaderStatusText(
     }
 
     var measuredWidthPx by remember(text) { mutableFloatStateOf(0f) }
+    val shimmerColors = remember(colors.inkMuted, colors.ink) {
+        listOf(colors.inkMuted, colors.ink, colors.inkMuted)
+    }
     val transition = rememberInfiniteTransition(label = "header-status-shimmer")
     val shimmerPhase by transition.animateFloat(
         initialValue = 0f,
@@ -4739,7 +3950,7 @@ private fun AnimatedHeaderStatusText(
     val bandHalf = (effectiveWidth * 0.28f).coerceIn(84f, 240f)
     val centerX = -bandHalf + (effectiveWidth + bandHalf * 2f) * shimmerPhase
     val brush = Brush.linearGradient(
-        colors = listOf(colors.inkMuted, colors.ink, colors.inkMuted),
+        colors = shimmerColors,
         start = Offset(centerX - bandHalf, 0f),
         end = Offset(centerX + bandHalf, 0f),
     )
@@ -4763,6 +3974,9 @@ private fun AnimatedHeaderStatusText(
 /**
  * C1 Inline Thinking — directly on canvas (zero bordered pill box):
  * 3 subtle monochrome fading dots + shimmering "Thinking…" text.
+ *
+ * Dots animate strictly inside the Canvas draw phase (0 recompositions/sec), while
+ * the shimmering label is isolated in its own leaf composable.
  */
 @Composable
 private fun C1ThinkingInline(
@@ -4771,95 +3985,109 @@ private fun C1ThinkingInline(
 ) {
     val colors = Tinta.colors
     val reducedMotion = LocalReducedMotion.current
-    val dotPhase = if (reducedMotion) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "c1-thinking-dots")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 3f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1200, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "c1-dot-phase",
-        )
-        value
-    }
-    val shimmerPhase = if (reducedMotion) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "c1-thinking-shimmer")
-        val value by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1850, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "c1-shimmer-phase",
-        )
-        value
-    }
-    var labelWidthPx by remember(label) { mutableFloatStateOf(0f) }
+    val transition = if (reducedMotion) null else rememberInfiniteTransition(label = "c1-thinking")
+    val dotPhaseState: State<Float>? = transition?.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "c1-dot-phase",
+    )
+    val shimmerPhaseState: State<Float>? = transition?.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1850, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "c1-shimmer-phase",
+    )
 
     val isUsingTool = label.startsWith("Using ", ignoreCase = true)
     val accentDot = colors.accent
+    val dotColor = colors.inkSecondary
     Row(
         modifier = modifier.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (isUsingTool) {
-            val pulseAlpha = if (reducedMotion) 0.9f else (0.35f + 0.65f * (1f - abs(dotPhase - 1.5f) / 1.5f))
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(accentDot.copy(alpha = pulseAlpha.coerceIn(0.25f, 1f))),
-            )
+            Canvas(modifier = Modifier.size(7.dp)) {
+                val phase = dotPhaseState?.value ?: 1.5f
+                val pulseAlpha = if (reducedMotion) {
+                    0.9f
+                } else {
+                    (0.35f + 0.65f * (1f - abs(phase - 1.5f) / 1.5f)).coerceIn(0.25f, 1f)
+                }
+                drawCircle(color = accentDot.copy(alpha = pulseAlpha))
+            }
         } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                repeat(3) { idx ->
-                    val dist = abs(dotPhase - idx)
-                    val alpha = if (reducedMotion) 0.55f else (1f - (dist.coerceAtMost(1.25f) / 1.25f) * 0.72f)
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(colors.inkSecondary.copy(alpha = alpha)),
+            Canvas(modifier = Modifier.size(width = 23.dp, height = 5.dp)) {
+                val radius = size.height / 2f
+                val stepPx = 9.dp.toPx()
+                val phase = dotPhaseState?.value ?: 0f
+                for (idx in 0 until 3) {
+                    val dist = abs(phase - idx)
+                    val alpha = if (reducedMotion) {
+                        0.55f
+                    } else {
+                        (1f - (dist.coerceAtMost(1.25f) / 1.25f) * 0.72f)
+                    }
+                    drawCircle(
+                        color = dotColor.copy(alpha = alpha),
+                        radius = radius,
+                        center = Offset(x = radius + idx * stepPx, y = radius),
                     )
                 }
             }
         }
-        if (reducedMotion) {
+        if (reducedMotion || shimmerPhaseState == null) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkMuted,
             )
         } else {
-            val effectiveWidth = labelWidthPx.coerceAtLeast(240f)
-            val bandHalf = (effectiveWidth * 0.28f).coerceIn(84f, 260f)
-            val centerX = -bandHalf + (effectiveWidth + bandHalf * 2f) * shimmerPhase
-            val brush = Brush.linearGradient(
-                colors = listOf(colors.inkMuted, colors.ink, colors.inkMuted),
-                start = Offset(centerX - bandHalf, 0f),
-                end = Offset(centerX + bandHalf, 0f),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(brush = brush),
-                onTextLayout = { layout ->
-                    val w = layout.size.width.toFloat()
-                    if (w > 0f) labelWidthPx = w
-                },
+            ShimmeringThinkingLabel(
+                label = label,
+                shimmerPhaseState = shimmerPhaseState,
+                mutedColor = colors.inkMuted,
+                peakColor = colors.ink,
             )
         }
     }
+}
+
+@Composable
+private fun ShimmeringThinkingLabel(
+    label: String,
+    shimmerPhaseState: State<Float>,
+    mutedColor: Color,
+    peakColor: Color,
+) {
+    var labelWidthPx by remember(label) { mutableFloatStateOf(0f) }
+    val shimmerColors = remember(mutedColor, peakColor) {
+        listOf(mutedColor, peakColor, mutedColor)
+    }
+    val shimmerPhase = shimmerPhaseState.value
+    val effectiveWidth = labelWidthPx.coerceAtLeast(240f)
+    val bandHalf = (effectiveWidth * 0.28f).coerceIn(84f, 260f)
+    val centerX = -bandHalf + (effectiveWidth + bandHalf * 2f) * shimmerPhase
+    val brush = Brush.linearGradient(
+        colors = shimmerColors,
+        start = Offset(centerX - bandHalf, 0f),
+        end = Offset(centerX + bandHalf, 0f),
+    )
+    Text(
+        text = label,
+        style = MaterialTheme.typography.bodyMedium.copy(brush = brush),
+        onTextLayout = { layout ->
+            val w = layout.size.width.toFloat()
+            if (w > 0f) labelWidthPx = w
+        },
+    )
 }
 
 @Composable
@@ -4959,6 +4187,10 @@ private fun AttachIconButton(
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
+    sessionId: String = "",
+    liveStreams: StateFlow<Map<String, LiveStreamSnapshot>>? = null,
+    animateSendEntrance: Boolean = false,
+    onSendEntranceFinished: () -> Unit = {},
     showTurnHeader: Boolean,
     isGroupChat: Boolean,
     speakerName: String,
@@ -5023,7 +4255,9 @@ private fun ChatMessageRow(
         !message.isStreaming &&
         copyableText.isNotBlank()
     val latestOnOpenActionMenu by rememberUpdatedState(onOpenActionMenu)
-    val detectedLink = remember(copyableText) { extractPrimaryLink(copyableText) }
+    val detectedLink = remember(copyableText, hasCopyableContent) {
+        if (hasCopyableContent) extractPrimaryLink(copyableText) else null
+    }
     var pressPositionPx by remember(message.id) { mutableStateOf(Offset.Zero) }
     val use24HourClock = LocalUse24HourClock.current
     val exactTimeLabel = remember(message.timestampLabel, use24HourClock) {
@@ -5270,8 +4504,48 @@ private fun ChatMessageRow(
         val effectiveOutboxStatus = message.outboxStatus ?: if (message.isPendingSend && !message.isSteer) OutboxStatus.PENDING else null
         val hasOutboxIndicator = effectiveOutboxStatus == OutboxStatus.PENDING || effectiveOutboxStatus == OutboxStatus.FAILED
         val isOutboxFailed = effectiveOutboxStatus == OutboxStatus.FAILED
+        val reducedMotionUser = LocalReducedMotion.current
+        // Organic 240ms ease-out send entrance strictly for newly sent user bubbles (0 overhead on history/scroll)
+        val userEntranceProgress = if (animateSendEntrance && !reducedMotionUser) {
+            val anim = remember(message.id) { Animatable(0f) }
+            LaunchedEffect(message.id) {
+                try {
+                    anim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 240,
+                            easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                        ),
+                    )
+                } finally {
+                    onSendEntranceFinished()
+                }
+            }
+            anim.value
+        } else {
+            if (animateSendEntrance) {
+                SideEffect { onSendEntranceFinished() }
+            }
+            1f
+        }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (userEntranceProgress < 0.999f) {
+                        Modifier.graphicsLayer {
+                            val p = userEntranceProgress
+                            alpha = (p / 0.72f).coerceIn(0f, 1f)
+                            translationY = (1f - p) * 18.dp.toPx()
+                            val s = 0.96f + 0.04f * p
+                            scaleX = s
+                            scaleY = s
+                            transformOrigin = TransformOrigin(1f, 1f)
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
             horizontalArrangement = Arrangement.End,
         ) {
             Column(
@@ -5555,224 +4829,46 @@ private fun ChatMessageRow(
                     .testTag("chat_message_${message.id}"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (showTurnHeader) {
-                    Row(
-                        modifier = Modifier
-                            .then(if (isGroupChat) Modifier.testTag("group_turn_header") else Modifier)
-                            .then(
-                                if (onSpeakerHeaderClick != null) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(MintShapes.sm))
-                                        .defaultMinSize(minHeight = MintTouch.chip)
-                                        .clickable(onClick = onSpeakerHeaderClick)
-                                        .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AgentAvatar(
-                            mood = if (message.isStreaming) BuddyMood.SPEAKING else BuddyMood.IDLE,
-                            size = 24.dp,
-                            accentColor = speakerColor,
-                            visorColor = speakerVisorColor,
-                            avatarDataUrl = speakerAvatarDataUrl,
-                            buddyShape = speakerShape,
-                            animationSeed = speakerAnimationSeed,
-                            showDisc = false,
-                            animate = message.isStreaming,
-                        )
-                        Text(
-                            text = speakerName,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.inkSecondary,
-                        )
-                    }
-                }
-
-                if (!message.resolvedApprovalSummary.isNullOrBlank()) {
-                    val isDenied = message.resolvedApprovalSummary!!.startsWith("Denied", ignoreCase = true) ||
-                        message.resolvedApprovalSummary!!.contains("said no", ignoreCase = true)
-                    Row(
-                        modifier = Modifier.defaultMinSize(minHeight = 36.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(colors.surfaceElevated),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isDenied) Icons.Rounded.Close else Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = if (isDenied) colors.inkMuted else colors.ink,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                        Text(
-                            text = message.resolvedApprovalSummary!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                        )
-                    }
-                }
-
-                val hasThinking = !message.thinkingText.isNullOrBlank()
-                val hasTools = message.toolSteps.isNotEmpty()
-                val isActivelyWorking = message.isStreaming || message.toolSteps.any { it.isRunning }
-                val hideStreamingDraft = !streamRepliesLive && message.isStreaming
-                val reducedMotion = LocalReducedMotion.current
-                var wasHiddenStreaming by remember(message.id) { mutableStateOf(hideStreamingDraft) }
-                if (hideStreamingDraft) {
-                    wasHiddenStreaming = true
-                }
-                val showInlineThinking = message.isStreaming && (message.text.isBlank() || hideStreamingDraft) && !hasTools && !hasThinking
-                val shouldRevealReply = message.text.isNotBlank() && !hideStreamingDraft
-
-                // Option 5 · Blur-to-Crisp Ink Settle when a completed reply transitions out of Thinking…
-                // Skip Animatable + LaunchedEffect completely on settled historical messages for 120Hz scroll.
-                val inkRevealValue = if (wasHiddenStreaming) {
-                    val inkReveal = remember(message.id) {
-                        Animatable(if (!reducedMotion) 0f else 1f)
-                    }
-                    LaunchedEffect(message.id, shouldRevealReply, wasHiddenStreaming, reducedMotion) {
-                        if (shouldRevealReply && wasHiddenStreaming) {
-                            if (reducedMotion) {
-                                inkReveal.snapTo(1f)
-                            } else {
-                                inkReveal.snapTo(0f)
-                                inkReveal.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(
-                                        durationMillis = 360,
-                                        easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
-                                    ),
-                                )
-                            }
-                            wasHiddenStreaming = false
-                        }
-                    }
-                    inkReveal.value
+                if (message.isStreaming && liveStreams != null) {
+                    LiveStreamingAgentTurnContent(
+                        sessionId = sessionId,
+                        message = message,
+                        liveStreams = liveStreams,
+                        showTurnHeader = showTurnHeader,
+                        isGroupChat = isGroupChat,
+                        speakerName = speakerName,
+                        speakerColor = speakerColor,
+                        speakerVisorColor = speakerVisorColor,
+                        speakerShape = speakerShape,
+                        speakerAvatarDataUrl = speakerAvatarDataUrl,
+                        speakerAnimationSeed = speakerAnimationSeed,
+                        fallbackToolLabel = activeToolLabel,
+                        streamRepliesLive = streamRepliesLive,
+                        showUsageMetrics = showUsageMetrics,
+                        exactTimeLabel = exactTimeLabel,
+                        onSpeakerHeaderClick = onSpeakerHeaderClick,
+                        onImageClick = onImageClick,
+                    )
                 } else {
-                    1f
-                }
-
-                if (showInlineThinking) {
-                    // C1 Before first token (or while waiting for complete reply in non-streaming mode)
-                    val liveLabel = activeToolLabel?.let { stringResource(R.string.chat_status_using_tool, it) }
-                        ?: stringResource(R.string.chat_status_thinking)
-                    C1ThinkingInline(label = liveLabel)
-                } else if (hasThinking || hasTools) {
-                    // C1 Quiet 1-line tool & reasoning summary expanding 1 single flat level (thin left rail)
-                    C1QuietActivityRow(
-                        messageId = message.id,
-                        thinkingText = message.thinkingText,
-                        toolSteps = message.toolSteps,
-                        isActive = isActivelyWorking,
-                        activeToolLabel = activeToolLabel,
+                    AgentTurnContent(
+                        message = message,
+                        effectiveText = message.text,
+                        effectiveThinkingText = message.thinkingText,
+                        effectiveToolLabel = activeToolLabel,
+                        showTurnHeader = showTurnHeader,
+                        isGroupChat = isGroupChat,
+                        speakerName = speakerName,
+                        speakerColor = speakerColor,
+                        speakerVisorColor = speakerVisorColor,
+                        speakerShape = speakerShape,
+                        speakerAvatarDataUrl = speakerAvatarDataUrl,
+                        speakerAnimationSeed = speakerAnimationSeed,
+                        streamRepliesLive = streamRepliesLive,
+                        showUsageMetrics = showUsageMetrics,
+                        exactTimeLabel = exactTimeLabel,
+                        onSpeakerHeaderClick = onSpeakerHeaderClick,
                         onImageClick = onImageClick,
                     )
-                }
-
-                if (message.attachments.isNotEmpty()) {
-                    MessageAttachmentsView(
-                        attachments = message.attachments,
-                        onImageClick = onImageClick,
-                    )
-                }
-
-                if (shouldRevealReply) {
-                    val progress = inkRevealValue
-                    val settleModifier = if (progress < 0.999f) {
-                        val blurDp = ((1f - progress) * 7f).dp
-                        val fadeAlpha = (progress / 0.82f).coerceIn(0f, 1f)
-                        val scale = 0.985f + 0.015f * progress
-                        Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (blurDp > 0.05.dp) {
-                                    Modifier.blur(blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .graphicsLayer {
-                                alpha = fadeAlpha
-                                scaleX = scale
-                                scaleY = scale
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                translationY = (1f - progress) * 4.dp.toPx()
-                            }
-                    } else {
-                        Modifier.fillMaxWidth()
-                    }
-                    val parsedAssistantTag = remember(message.text) { SystemTagParser.parse(message.text) }
-                    val renderedAssistantMarkdown = parsedAssistantTag?.bodyMarkdown ?: message.text
-                    Column(
-                        modifier = settleModifier,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (parsedAssistantTag != null) {
-                            D2SystemTagEyebrow(
-                                header = parsedAssistantTag,
-                                onDarkBubble = false,
-                            )
-                        }
-                        RichMarkdown(
-                            markdown = renderedAssistantMarkdown,
-                            modifier = Modifier.fillMaxWidth(),
-                            textColor = colors.ink,
-                            onImageClick = onImageClick,
-                        )
-                    }
-                }
-
-                if (!message.isStreaming) {
-                    val usageText = remember(message.usage, showUsageMetrics, context) {
-                        if (showUsageMetrics) {
-                            message.usage?.let { formatMessageUsageCaption(context, it) }
-                        } else {
-                            null
-                        }
-                    }
-                    if (exactTimeLabel.isNotBlank() || !usageText.isNullOrBlank()) {
-                        val metaAlpha = if (inkRevealValue < 0.999f) {
-                            ((inkRevealValue - 0.32f) / 0.68f).coerceIn(0f, 1f)
-                        } else {
-                            1f
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (metaAlpha < 0.999f) Modifier.graphicsLayer { alpha = metaAlpha }
-                                    else Modifier,
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (exactTimeLabel.isNotBlank()) {
-                                Text(
-                                    text = exactTimeLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                    color = colors.inkDim,
-                                )
-                            }
-                            if (!usageText.isNullOrBlank()) {
-                                Text(
-                                    text = usageText,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                    color = colors.inkMuted,
-                                    modifier = Modifier.testTag("message_usage_${message.id}"),
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
@@ -5791,6 +4887,364 @@ private fun ChatMessageRow(
             }
         }
     }
+        }
+    }
+}
+
+internal data class AgentStreamingUiState(
+    val showInlineThinking: Boolean,
+    val showActivityRow: Boolean,
+    val isActivityRowActive: Boolean,
+    val shouldRevealReply: Boolean,
+    val hideStreamingDraft: Boolean,
+    val effectiveAvatarMood: BuddyMood,
+)
+
+/**
+ * Pure deterministic state resolver for an assistant turn's Thinking -> Speaking -> Settled handoff.
+ * Guarantees that as soon as visible assistant text is revealed (or the turn completes), the 3-dot
+ * Thinking indicator transitions cleanly out without ever lingering on 3 dots.
+ */
+internal fun resolveAgentStreamingUiState(
+    isStreaming: Boolean,
+    text: String,
+    thinkingText: String?,
+    toolSteps: List<ToolStep>,
+    streamRepliesLive: Boolean,
+): AgentStreamingUiState {
+    val hasVisibleText = text.isNotBlank()
+    val hasThinking = !thinkingText.isNullOrBlank()
+    val hasTools = toolSteps.isNotEmpty()
+    val hasRunningTool = toolSteps.any { it.isRunning }
+    val hideStreamingDraft = !streamRepliesLive && isStreaming
+    val shouldRevealReply = hasVisibleText && !hideStreamingDraft
+    val showActivityRow = hasTools || hasThinking
+    val isActivityRowActive = hasRunningTool || (isStreaming && !shouldRevealReply)
+    val showInlineThinking = isStreaming && !shouldRevealReply && !showActivityRow
+    val effectiveAvatarMood = when {
+        !isStreaming -> BuddyMood.IDLE
+        hasRunningTool -> BuddyMood.USING_TOOL
+        shouldRevealReply -> BuddyMood.SPEAKING
+        else -> BuddyMood.THINKING
+    }
+    return AgentStreamingUiState(
+        showInlineThinking = showInlineThinking,
+        showActivityRow = showActivityRow,
+        isActivityRowActive = isActivityRowActive,
+        shouldRevealReply = shouldRevealReply,
+        hideStreamingDraft = hideStreamingDraft,
+        effectiveAvatarMood = effectiveAvatarMood,
+    )
+}
+
+@Composable
+private fun LiveStreamingAgentTurnContent(
+    sessionId: String,
+    message: ChatMessage,
+    liveStreams: StateFlow<Map<String, LiveStreamSnapshot>>,
+    showTurnHeader: Boolean,
+    isGroupChat: Boolean,
+    speakerName: String,
+    speakerColor: Color,
+    speakerVisorColor: Color,
+    speakerShape: BuddyShape,
+    speakerAvatarDataUrl: String?,
+    speakerAnimationSeed: String,
+    fallbackToolLabel: String?,
+    streamRepliesLive: Boolean,
+    showUsageMetrics: Boolean,
+    exactTimeLabel: String,
+    onSpeakerHeaderClick: (() -> Unit)?,
+    onImageClick: (String) -> Unit,
+) {
+    val initialOverlay = remember(liveStreams, sessionId, message.id) {
+        liveStreams.value[sessionId]?.takeIf { it.messageId == message.id }
+    }
+    val liveOverlay by remember(liveStreams, sessionId, message.id) {
+        liveStreams
+            .map { map -> map[sessionId]?.takeIf { it.messageId == message.id } }
+            .distinctUntilChanged()
+    }.collectAsState(initial = initialOverlay)
+
+    val effectiveText = if (liveOverlay != null && liveOverlay!!.text.length >= message.text.length) {
+        liveOverlay!!.text
+    } else {
+        message.text
+    }
+    val effectiveThinkingText = message.thinkingText?.takeIf { it.isNotBlank() }
+        ?: liveOverlay?.thinkingText?.takeIf { it.isNotBlank() }
+    val effectiveToolLabel = liveOverlay?.activeToolLabel ?: fallbackToolLabel
+
+    AgentTurnContent(
+        message = message,
+        effectiveText = effectiveText,
+        effectiveThinkingText = effectiveThinkingText,
+        effectiveToolLabel = effectiveToolLabel,
+        showTurnHeader = showTurnHeader,
+        isGroupChat = isGroupChat,
+        speakerName = speakerName,
+        speakerColor = speakerColor,
+        speakerVisorColor = speakerVisorColor,
+        speakerShape = speakerShape,
+        speakerAvatarDataUrl = speakerAvatarDataUrl,
+        speakerAnimationSeed = speakerAnimationSeed,
+        streamRepliesLive = streamRepliesLive,
+        showUsageMetrics = showUsageMetrics,
+        exactTimeLabel = exactTimeLabel,
+        onSpeakerHeaderClick = onSpeakerHeaderClick,
+        onImageClick = onImageClick,
+    )
+}
+
+@Composable
+private fun AgentTurnContent(
+    message: ChatMessage,
+    effectiveText: String,
+    effectiveThinkingText: String?,
+    effectiveToolLabel: String?,
+    showTurnHeader: Boolean,
+    isGroupChat: Boolean,
+    speakerName: String,
+    speakerColor: Color,
+    speakerVisorColor: Color,
+    speakerShape: BuddyShape,
+    speakerAvatarDataUrl: String?,
+    speakerAnimationSeed: String,
+    streamRepliesLive: Boolean,
+    showUsageMetrics: Boolean,
+    exactTimeLabel: String,
+    onSpeakerHeaderClick: (() -> Unit)?,
+    onImageClick: (String) -> Unit,
+) {
+    val colors = Tinta.colors
+    val context = LocalContext.current
+    val uiState = resolveAgentStreamingUiState(
+        isStreaming = message.isStreaming,
+        text = effectiveText,
+        thinkingText = effectiveThinkingText,
+        toolSteps = message.toolSteps,
+        streamRepliesLive = streamRepliesLive,
+    )
+
+    if (showTurnHeader) {
+        Row(
+            modifier = Modifier
+                .then(if (isGroupChat) Modifier.testTag("group_turn_header") else Modifier)
+                .then(
+                    if (onSpeakerHeaderClick != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(MintShapes.sm))
+                            .defaultMinSize(minHeight = MintTouch.chip)
+                            .clickable(onClick = onSpeakerHeaderClick)
+                            .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+                    } else {
+                        Modifier
+                    },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AgentAvatar(
+                mood = uiState.effectiveAvatarMood,
+                size = 24.dp,
+                accentColor = speakerColor,
+                visorColor = speakerVisorColor,
+                avatarDataUrl = speakerAvatarDataUrl,
+                buddyShape = speakerShape,
+                animationSeed = speakerAnimationSeed,
+                showDisc = false,
+                animate = message.isStreaming,
+            )
+            Text(
+                text = speakerName,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.inkSecondary,
+            )
+        }
+    }
+
+    if (!message.resolvedApprovalSummary.isNullOrBlank()) {
+        val isDenied = message.resolvedApprovalSummary!!.startsWith("Denied", ignoreCase = true) ||
+            message.resolvedApprovalSummary!!.contains("said no", ignoreCase = true)
+        Row(
+            modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceElevated),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isDenied) Icons.Rounded.Close else Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = if (isDenied) colors.inkMuted else colors.ink,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            Text(
+                text = message.resolvedApprovalSummary!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+            )
+        }
+    }
+
+    val reducedMotion = LocalReducedMotion.current
+    var wasHiddenStreaming by remember(message.id) { mutableStateOf(uiState.hideStreamingDraft) }
+    SideEffect {
+        if (uiState.hideStreamingDraft && !wasHiddenStreaming) {
+            wasHiddenStreaming = true
+        }
+    }
+
+    // Option 5 · Blur-to-Crisp Ink Settle when a completed reply transitions out of Thinking…
+    // Skip Animatable + LaunchedEffect completely on settled historical messages for 120Hz scroll.
+    val inkRevealValue = if (wasHiddenStreaming) {
+        val inkReveal = remember(message.id) {
+            Animatable(if (!reducedMotion) 0f else 1f)
+        }
+        LaunchedEffect(message.id, uiState.shouldRevealReply, wasHiddenStreaming, reducedMotion) {
+            if (uiState.shouldRevealReply && wasHiddenStreaming) {
+                try {
+                    if (reducedMotion) {
+                        inkReveal.snapTo(1f)
+                    } else {
+                        inkReveal.snapTo(0f)
+                        inkReveal.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = 360,
+                                easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                            ),
+                        )
+                    }
+                } finally {
+                    wasHiddenStreaming = false
+                }
+            }
+        }
+        inkReveal.value
+    } else {
+        1f
+    }
+
+    if (uiState.showInlineThinking) {
+        // C1 Before first token (or while waiting for complete reply in non-streaming mode)
+        val liveLabel = effectiveToolLabel?.let { stringResource(R.string.chat_status_using_tool, it) }
+            ?: stringResource(R.string.chat_status_thinking)
+        C1ThinkingInline(label = liveLabel)
+    } else if (uiState.showActivityRow) {
+        // C1 Quiet 1-line tool & reasoning summary expanding 1 single flat level (thin left rail)
+        C1QuietActivityRow(
+            messageId = message.id,
+            thinkingText = effectiveThinkingText,
+            toolSteps = message.toolSteps,
+            isActive = uiState.isActivityRowActive,
+            activeToolLabel = effectiveToolLabel,
+            onImageClick = onImageClick,
+        )
+    }
+
+    if (message.attachments.isNotEmpty()) {
+        MessageAttachmentsView(
+            attachments = message.attachments,
+            onImageClick = onImageClick,
+        )
+    }
+
+    if (uiState.shouldRevealReply) {
+        val progress = inkRevealValue
+        val settleModifier = if (progress < 0.999f) {
+            val blurDp = ((1f - progress) * 7f).dp
+            val fadeAlpha = (progress / 0.82f).coerceIn(0f, 1f)
+            val scale = 0.985f + 0.015f * progress
+            Modifier
+                .fillMaxWidth()
+                .then(
+                    if (blurDp > 0.05.dp) {
+                        Modifier.blur(blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                    } else {
+                        Modifier
+                    },
+                )
+                .graphicsLayer {
+                    alpha = fadeAlpha
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    translationY = (1f - progress) * 4.dp.toPx()
+                }
+        } else {
+            Modifier.fillMaxWidth()
+        }
+        val parsedAssistantTag = remember(effectiveText) {
+            if (effectiveText.startsWith('[')) SystemTagParser.parse(effectiveText) else null
+        }
+        val renderedAssistantMarkdown = parsedAssistantTag?.bodyMarkdown ?: effectiveText
+        Column(
+            modifier = settleModifier,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (parsedAssistantTag != null) {
+                D2SystemTagEyebrow(
+                    header = parsedAssistantTag,
+                    onDarkBubble = false,
+                )
+            }
+            RichMarkdown(
+                markdown = renderedAssistantMarkdown,
+                modifier = Modifier.fillMaxWidth(),
+                textColor = colors.ink,
+                onImageClick = onImageClick,
+                isStreaming = message.isStreaming,
+            )
+        }
+    }
+
+    if (!message.isStreaming) {
+        val usageText = remember(message.usage, showUsageMetrics, context) {
+            if (showUsageMetrics) {
+                message.usage?.let { formatMessageUsageCaption(context, it) }
+            } else {
+                null
+            }
+        }
+        if (exactTimeLabel.isNotBlank() || !usageText.isNullOrBlank()) {
+            val metaAlpha = if (inkRevealValue < 0.999f) {
+                ((inkRevealValue - 0.32f) / 0.68f).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (metaAlpha < 0.999f) Modifier.graphicsLayer { alpha = metaAlpha }
+                        else Modifier,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (exactTimeLabel.isNotBlank()) {
+                    Text(
+                        text = exactTimeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = colors.inkDim,
+                    )
+                }
+                if (!usageText.isNullOrBlank()) {
+                    Text(
+                        text = usageText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = colors.inkMuted,
+                        modifier = Modifier.testTag("message_usage_${message.id}"),
+                    )
+                }
+            }
         }
     }
 }
@@ -8450,13 +7904,1028 @@ private fun SudoSecretSheet(
     }
 }
 
-private fun extractActiveMentionQuery(text: String): String? {
-    val atIndex = text.lastIndexOf('@')
+internal fun extractActiveMentionQuery(text: String, cursorEnd: Int = text.length): String? {
+    val safeCursor = cursorEnd.coerceIn(0, text.length)
+    if (safeCursor == 0 || '@' !in text) return null
+    val atIndex = text.lastIndexOf('@', startIndex = safeCursor - 1)
     if (atIndex < 0) return null
     if (atIndex > 0 && !text[atIndex - 1].isWhitespace()) return null
-    val after = text.substring(atIndex + 1)
-    if (after.any { it.isWhitespace() }) return null
-    return after
+    for (i in atIndex + 1 until safeCursor) {
+        if (text[i].isWhitespace()) return null
+    }
+    return text.substring(atIndex + 1, safeCursor)
+}
+
+internal class ChatComposerController(initialText: String) {
+    var draftField by mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
+        internal set
+
+    @Volatile
+    var latestText: String = initialText
+        internal set
+
+    internal var lastSubmittedDraft: String? = null
+    internal var lastReportedDraft: String = initialText
+    internal val trackedMentions = mutableListOf<String>()
+
+    fun updateFromUserInput(value: TextFieldValue) {
+        draftField = value
+        latestText = value.text
+        if (value.text.isNotBlank()) {
+            lastSubmittedDraft = null
+        }
+    }
+
+    fun setTextAtEnd(text: String, markReported: Boolean = false) {
+        draftField = TextFieldValue(text, TextRange(text.length))
+        latestText = text
+        if (markReported) {
+            lastReportedDraft = text
+        }
+        if (text.isNotBlank()) {
+            lastSubmittedDraft = null
+        }
+    }
+
+    fun setField(value: TextFieldValue, markReported: Boolean = false) {
+        draftField = value
+        latestText = value.text
+        if (markReported) {
+            lastReportedDraft = value.text
+        }
+    }
+
+    fun clearAfterSubmit(submittedText: String) {
+        lastSubmittedDraft = submittedText
+        lastReportedDraft = ""
+        draftField = TextFieldValue("")
+        latestText = ""
+        trackedMentions.clear()
+    }
+
+    fun clearAll() {
+        lastSubmittedDraft = null
+        lastReportedDraft = ""
+        draftField = TextFieldValue("")
+        latestText = ""
+        trackedMentions.clear()
+    }
+
+    fun appendTranscript(cleanTranscript: String): String {
+        val current = latestText
+        val nextDraft = if (current.isBlank()) cleanTranscript else "${current.trimEnd()} $cleanTranscript"
+        setTextAtEnd(nextDraft, markReported = true)
+        return nextDraft
+    }
+
+    fun insertMentionHandle(handle: String, trackAgentId: String? = null): String {
+        val current = draftField
+        val full = current.text
+        val cursorEnd = current.selection.end.coerceIn(0, full.length)
+        val activeMentionQuery = extractActiveMentionQuery(full, cursorEnd)
+        val atIdx = if (activeMentionQuery != null) {
+            full.lastIndexOf('@', startIndex = (cursorEnd - 1).coerceAtLeast(0))
+        } else {
+            -1
+        }
+        val prefix = if (atIdx >= 0 && activeMentionQuery != null) {
+            full.substring(0, atIdx)
+        } else {
+            val beforeCursor = full.substring(0, cursorEnd)
+            if (beforeCursor.isEmpty() || beforeCursor.endsWith(" ")) beforeCursor else "$beforeCursor "
+        }
+        val afterCursor = full.substring(cursorEnd)
+        val inserted = "@$handle "
+        val suffix = if (afterCursor.startsWith(" ")) afterCursor.drop(1) else afterCursor
+        val nextText = "$prefix$inserted$suffix"
+        val nextCursor = prefix.length + inserted.length
+        setField(TextFieldValue(nextText, TextRange(nextCursor)), markReported = true)
+        if (!trackAgentId.isNullOrBlank() && trackAgentId !in trackedMentions) {
+            trackedMentions.add(trackAgentId)
+        }
+        return nextText
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatComposerSection(
+    session: ChatSession,
+    controller: ChatComposerController,
+    initialDraft: String,
+    allAgents: List<AgentProfile>,
+    mentionCandidateMembers: List<GroupMemberStatus>,
+    mentionVisualTransformation: MentionHighlightTransformation,
+    stagedKanbanTasks: List<StagedKanbanTask>,
+    showKanbanInAttachMenu: Boolean,
+    busySendBehavior: BusySendBehavior,
+    isDictating: Boolean,
+    isVoiceLocked: Boolean,
+    voiceState: VoiceEngineState,
+    voiceMeterState: StateFlow<VoiceEngineState>?,
+    voiceDragXProvider: () -> Float,
+    cancelProgressProvider: () -> Float,
+    showAttachSheet: Boolean,
+    onShowAttachSheetChange: (Boolean) -> Unit,
+    onDraftChanged: (String) -> Unit,
+    onRemoveStagedAttachment: (String) -> Unit,
+    onRemoveStagedKanbanTask: (String) -> Unit,
+    onOpenKanbanPicker: (() -> Unit)?,
+    onLaunchCamera: () -> Unit,
+    onLaunchPhotos: () -> Unit,
+    onLaunchFiles: () -> Unit,
+    onSubmitComposerAction: (String) -> Unit,
+    onSubmitAsSteer: (String) -> Unit,
+    onSubmitAsQueue: (String) -> Unit,
+    onStop: () -> Unit,
+    onSendVoiceNoteAvailable: Boolean,
+    onFinishOrSendVoice: () -> Unit,
+    onCancelDictation: () -> Unit,
+    onStartDictation: () -> Unit,
+    onRequestMicPermission: () -> Unit,
+    onVoiceGestureStateChange: (dictating: Boolean, locked: Boolean, dragX: Float, dragY: Float) -> Unit,
+    cancelDragPx: Float,
+    lockDragPx: Float,
+) {
+    val colors = Tinta.colors
+    val context = LocalContext.current
+    val view = LocalView.current
+    val density = LocalDensity.current
+
+    val draftField = controller.draftField
+    val draft = draftField.text
+    val latestStagedAttachments by rememberUpdatedState(session.stagedAttachments)
+    var composerTextLayout by remember(session.id) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    var showSendOptionsMenu by remember(session.id) { mutableStateOf(false) }
+
+    // Sync incoming external initialDraft changes (while blocking stale DataStore echoes right after Send)
+    LaunchedEffect(session.id, initialDraft) {
+        val currentText = controller.draftField.text
+        val draftHasLiveAttachmentTokens = latestStagedAttachments.isNotEmpty() &&
+            InlineAttachmentMarkers.findTokens(currentText).isNotEmpty() &&
+            InlineAttachmentMarkers.findTokens(initialDraft).size < InlineAttachmentMarkers.findTokens(currentText).size
+        if (
+            initialDraft.isNotBlank() &&
+            initialDraft != currentText &&
+            initialDraft != controller.lastSubmittedDraft &&
+            initialDraft != controller.lastReportedDraft &&
+            !draftHasLiveAttachmentTokens
+        ) {
+            controller.setTextAtEnd(initialDraft, markReported = true)
+        }
+    }
+
+    // Debounced draft persistence (400ms) off the main keystroke path
+    LaunchedEffect(session.id, draft) {
+        delay(400L)
+        if (controller.lastReportedDraft != draft) {
+            controller.lastReportedDraft = draft
+            onDraftChanged(draft)
+        }
+    }
+
+    // Auto-insert A3 inline micro-thumbnail token ⟦N⟧ at the cursor whenever a new attachment is staged
+    var knownStagedAttachmentIds by remember(session.id) {
+        mutableStateOf(session.stagedAttachments.map { it.id })
+    }
+    LaunchedEffect(session.id, session.stagedAttachments) {
+        val currentIds = session.stagedAttachments.map { it.id }
+        val newlyAdded = currentIds.filter { it !in knownStagedAttachmentIds }
+        knownStagedAttachmentIds = currentIds
+        if (newlyAdded.isNotEmpty()) {
+            var nextText = controller.draftField.text
+            var nextCursor = controller.draftField.selection.end.coerceIn(0, nextText.length)
+            newlyAdded.forEach { newId ->
+                val oneBased = currentIds.indexOf(newId) + 1
+                if (oneBased > 0 && !nextText.contains(InlineAttachmentMarkers.tokenFor(oneBased))) {
+                    val (updatedText, updatedCursor) = InlineAttachmentMarkers.insertTokenAt(
+                        text = nextText,
+                        cursor = nextCursor,
+                        oneBasedIndex = oneBased,
+                    )
+                    nextText = updatedText
+                    nextCursor = updatedCursor
+                }
+            }
+            if (nextText != controller.draftField.text) {
+                controller.setField(TextFieldValue(nextText, TextRange(nextCursor)), markReported = true)
+                onDraftChanged(nextText)
+            }
+        }
+    }
+
+    val activeKanbanSlashStart = remember(draftField, onOpenKanbanPicker) {
+        if (onOpenKanbanPicker == null) {
+            null
+        } else {
+            findActiveKanbanSlashTriggerStart(draftField.text, draftField.selection.end)
+        }
+    }
+
+    fun triggerOpenKanbanPickerFromSlash() {
+        val start = activeKanbanSlashStart
+        if (start != null) {
+            val full = controller.draftField.text
+            val cursorEnd = controller.draftField.selection.end.coerceIn(start, full.length)
+            val prefix = full.substring(0, start)
+            val suffix = full.substring(cursorEnd).trimStart()
+            val nextText = if (prefix.isNotEmpty() && suffix.isNotEmpty() && !prefix.endsWith(" ")) {
+                "$prefix $suffix"
+            } else {
+                "$prefix$suffix"
+            }
+            val nextCursor = prefix.length.coerceIn(0, nextText.length)
+            controller.setField(TextFieldValue(nextText, TextRange(nextCursor)), markReported = true)
+            onDraftChanged(nextText)
+        }
+        onOpenKanbanPicker?.invoke()
+    }
+
+    val mentionQuery = remember(draftField) {
+        extractActiveMentionQuery(draftField.text, draftField.selection.end)
+    }
+    val matchingMentionMembers = remember(mentionQuery, mentionCandidateMembers) {
+        if (mentionQuery == null) {
+            emptyList()
+        } else {
+            mentionCandidateMembers.filter {
+                mentionQuery.isEmpty() ||
+                    it.displayName.contains(mentionQuery, ignoreCase = true) ||
+                    it.agentId.contains(mentionQuery, ignoreCase = true)
+            }
+        }
+    }
+    val showMentionAll = remember(mentionQuery, session.kind, session.groupMembers) {
+        session.kind == HomeItemKind.GROUP &&
+            mentionQuery != null &&
+            session.groupMembers.isNotEmpty() &&
+            (mentionQuery.isEmpty() ||
+                "all".startsWith(mentionQuery, ignoreCase = true) ||
+                "everyone".startsWith(mentionQuery, ignoreCase = true))
+    }
+
+    fun insertMentionHandleLocal(handle: String, trackAgentId: String? = null) {
+        val nextText = controller.insertMentionHandle(handle, trackAgentId)
+        onDraftChanged(nextText)
+    }
+
+    fun insertMentionLocal(member: GroupMemberStatus) {
+        val canonicalTag = if (member.displayName.equals(member.agentId, ignoreCase = true)) {
+            member.displayName
+        } else {
+            member.agentId
+        }
+        insertMentionHandleLocal(canonicalTag, trackAgentId = member.agentId)
+    }
+
+    val isHoldingVoice = isDictating && !isVoiceLocked
+    val isLockedDictating = isDictating && isVoiceLocked
+    val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
+    val hasText = draft.isNotBlank()
+    val hasContent = hasText || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
+    val showMentionExtension = !isDictating &&
+        (matchingMentionMembers.isNotEmpty() || showMentionAll)
+    val showKanbanSlashExtension = !isDictating &&
+        !showMentionExtension &&
+        activeKanbanSlashStart != null &&
+        onOpenKanbanPicker != null
+    val hasShelfItems = !isDictating &&
+        (session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty())
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(colors.surface)
+                .then(if (isDictating) Modifier.testTag("dictation_status_bar") else Modifier),
+        ) {
+            // P1b Seamless Composer Extension: @mention (zero borders, zero internal dividers)
+            AnimatedVisibility(
+                visible = showMentionExtension,
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 216.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
+                        .testTag("mention_picker"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (showMentionAll) {
+                        val allTag = if (mentionQuery?.startsWith("e", ignoreCase = true) == true) "everyone" else "all"
+                        val allRowInteraction = remember { MutableInteractionSource() }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = MintTouch.chip)
+                                .tactilePress(allRowInteraction, 0.985f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(interactionSource = allRowInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    insertMentionHandleLocal(allTag)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                .testTag("mention_all_chip"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceElevated),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Group,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.group_mention_all),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "@$allTag",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                    }
+                    matchingMentionMembers.forEach { member ->
+                        val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
+                        val memberAccent = Color(mentionAgent?.accentHex ?: member.accentHex)
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = MintTouch.chip)
+                                .tactilePress(rowInteraction, 0.985f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(interactionSource = rowInteraction, indication = null) {
+                                    MintHaptics.tap(view)
+                                    insertMentionLocal(member)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AgentAvatar(
+                                mood = member.mood,
+                                size = 22.dp,
+                                accentColor = memberAccent,
+                                visorColor = Color(mentionAgent?.visorHex ?: member.visorHex),
+                                avatarDataUrl = mentionAgent?.avatarDataUrl,
+                                buddyShape = mentionAgent?.buddyShape ?: member.buddyShape,
+                                animationSeed = member.agentId,
+                            )
+                            Text(
+                                text = member.displayName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "@${member.agentId}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // K1 Monochrome Single-Line /kanban trigger inside unified composer
+            AnimatedVisibility(
+                visible = showKanbanSlashExtension,
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+            ) {
+                val kanbanRowInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
+                        .defaultMinSize(minHeight = MintTouch.chip)
+                        .tactilePress(kanbanRowInteraction, 0.985f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(interactionSource = kanbanRowInteraction, indication = null) {
+                            MintHaptics.tap(view)
+                            triggerOpenKanbanPickerFromSlash()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                        .testTag("kanban_slash_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.chat_kanban_search_action),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            // Option 1 Unified Attachment & Kanban Shelf INSIDE the flat composer
+            AnimatedVisibility(
+                visible = hasShelfItems,
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+            ) {
+                ComposerAttachmentShelf(
+                    attachments = session.stagedAttachments,
+                    stagedKanbanTasks = stagedKanbanTasks,
+                    onTapAttachmentIndex = { oneBasedIdx ->
+                        val tok = InlineAttachmentMarkers.tokenFor(oneBasedIdx)
+                        if (!controller.draftField.text.contains(tok)) {
+                            val (nextText, nextCursor) = InlineAttachmentMarkers.insertTokenAt(
+                                text = controller.draftField.text,
+                                cursor = controller.draftField.selection.end,
+                                oneBasedIndex = oneBasedIdx,
+                            )
+                            controller.setField(TextFieldValue(nextText, TextRange(nextCursor)), markReported = true)
+                            onDraftChanged(nextText)
+                        }
+                    },
+                    onRemoveAttachment = { attId, oneBasedIdx ->
+                        val cleanedText = InlineAttachmentMarkers.removeTokenAndRenumber(
+                            text = controller.draftField.text,
+                            removedOneBasedIndex = oneBasedIdx,
+                        )
+                        if (cleanedText != controller.draftField.text) {
+                            val nextCursor = controller.draftField.selection.end.coerceIn(0, cleanedText.length)
+                            controller.setField(TextFieldValue(cleanedText, TextRange(nextCursor)), markReported = true)
+                            onDraftChanged(cleanedText)
+                        }
+                        onRemoveStagedAttachment(attId)
+                    },
+                    onRemoveKanbanTask = onRemoveStagedKanbanTask,
+                )
+            }
+
+            // A1 Unified P1b Attach Menu extending smoothly inside the flat composer capsule
+            AnimatedVisibility(
+                visible = showAttachSheet && !isDictating,
+                enter = expandVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Bottom,
+                ) + fadeIn(tween(180)),
+                exit = shrinkVertically(
+                    animationSpec = tween(170, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Bottom,
+                ) + fadeOut(tween(120)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)
+                        .testTag("attach_context_popover"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ComposerAttachOptionRow(
+                        label = stringResource(R.string.chat_attach_camera),
+                        icon = Icons.Rounded.PhotoCamera,
+                        testTag = "attach_camera_row",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onShowAttachSheetChange(false)
+                            controller.lastReportedDraft = controller.latestText
+                            onDraftChanged(controller.latestText)
+                            onLaunchCamera()
+                        },
+                    )
+                    ComposerAttachOptionRow(
+                        label = stringResource(R.string.chat_attach_photos),
+                        icon = Icons.Rounded.PhotoLibrary,
+                        testTag = "attach_photos_row",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onShowAttachSheetChange(false)
+                            controller.lastReportedDraft = controller.latestText
+                            onDraftChanged(controller.latestText)
+                            onLaunchPhotos()
+                        },
+                    )
+                    ComposerAttachOptionRow(
+                        label = stringResource(R.string.chat_attach_files),
+                        icon = Icons.Rounded.Description,
+                        testTag = "attach_files_row",
+                        onClick = {
+                            MintHaptics.tap(view)
+                            onShowAttachSheetChange(false)
+                            controller.lastReportedDraft = controller.latestText
+                            onDraftChanged(controller.latestText)
+                            onLaunchFiles()
+                        },
+                    )
+                    if (onOpenKanbanPicker != null && showKanbanInAttachMenu) {
+                        ComposerAttachOptionRow(
+                            label = stringResource(R.string.chat_attach_kanban),
+                            icon = Icons.Rounded.ViewColumn,
+                            trailingHint = "/kanban",
+                            testTag = "attach_kanban_row",
+                            onClick = {
+                                MintHaptics.tap(view)
+                                onShowAttachSheetChange(false)
+                                onOpenKanbanPicker()
+                            },
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isDictating) {
+                            Modifier.height(56.dp)
+                        } else {
+                            Modifier.defaultMinSize(minHeight = 52.dp)
+                        },
+                    )
+                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = if (isDictating) Alignment.CenterVertically else Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(if (isDictating) 10.dp else 6.dp),
+            ) {
+                // Keep BasicTextField mounted (alpha=0, readOnly=false) while dictating so tapping/holding
+                // Mic with the soft keyboard open NEVER tears down the IME TextInputSession or auto-hides
+                // the keyboard (onValueChange ignores edits while isDictating == true).
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.BottomStart,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = if (isDictating) 0f else 1f },
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val attachInteraction = remember { MutableInteractionSource() }
+                        val attachRotation by animateFloatAsState(
+                            targetValue = if (showAttachSheet) 45f else 0f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                            label = "attach-plus-rotation",
+                        )
+                        val attachBgColor by animateColorAsState(
+                            targetValue = if (showAttachSheet) colors.surfaceElevated else Color.Transparent,
+                            animationSpec = tween(180),
+                            label = "attach-plus-bg",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(MintTouch.icon)
+                                .tactilePress(attachInteraction, 0.90f)
+                                .clip(CircleShape)
+                                .background(attachBgColor)
+                                .clickable(
+                                    enabled = !isDictating,
+                                    interactionSource = attachInteraction,
+                                    indication = null,
+                                ) {
+                                    MintHaptics.tap(view)
+                                    onShowAttachSheetChange(!showAttachSheet)
+                                }
+                                .testTag("attach_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = stringResource(R.string.chat_attach_photo_or_file),
+                                tint = if (showAttachSheet) colors.ink else colors.inkSecondary,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer { rotationZ = attachRotation },
+                            )
+                        }
+
+                        val composerScrollState = rememberScrollState()
+                        val hasStagedAttachments = session.stagedAttachments.isNotEmpty()
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = MintTouch.icon, max = if (isDictating) 44.dp else 92.dp)
+                                .clipToBounds()
+                                .verticalScroll(composerScrollState),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = MintTouch.icon)
+                                    .padding(vertical = 8.dp, horizontal = 0.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (draft.isEmpty()) {
+                                    Text(
+                                        text = if (session.isStreaming) {
+                                            stringResource(R.string.chat_composer_steer_hint)
+                                        } else {
+                                            stringResource(R.string.chat_composer_hint, session.title)
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    BasicTextField(
+                                        value = draftField,
+                                        onValueChange = { next ->
+                                            if (isDictating) return@BasicTextField
+                                            if (showAttachSheet && next.text != controller.draftField.text) {
+                                                onShowAttachSheetChange(false)
+                                            }
+                                            controller.updateFromUserInput(next)
+                                        },
+                                        readOnly = false,
+                                        onTextLayout = { layout ->
+                                            if (hasStagedAttachments) {
+                                                composerTextLayout = layout
+                                            }
+                                        },
+                                        maxLines = Int.MAX_VALUE,
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.Sentences,
+                                        ),
+                                        visualTransformation = mentionVisualTransformation,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = colors.ink,
+                                            fontSize = 15.sp,
+                                            lineHeight = 21.sp,
+                                        ),
+                                        cursorBrush = SolidColor(if (isDictating) Color.Transparent else colors.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onPreviewKeyEvent { event ->
+                                                if (event.type == KeyEventType.KeyDown &&
+                                                    (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                                    event.isCtrlPressed &&
+                                                    !isDictating &&
+                                                    hasContent
+                                                ) {
+                                                    showSendOptionsMenu = false
+                                                    onSubmitComposerAction(controller.latestText)
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            .testTag("chat_composer_input"),
+                                    )
+                                    if (!isDictating && hasStagedAttachments && '⟦' in draft) {
+                                        DraggableInlineAttachmentOverlay(
+                                            text = draft,
+                                            attachments = session.stagedAttachments,
+                                            textLayoutResult = composerTextLayout,
+                                            onMoveToken = { oneBasedIdx, targetOffset ->
+                                                val moved = InlineAttachmentMarkers.moveTokenToOffset(
+                                                    text = controller.draftField.text,
+                                                    oneBasedIndex = oneBasedIdx,
+                                                    targetCharOffset = targetOffset,
+                                                )
+                                                if (moved != controller.draftField.text) {
+                                                    val nextCursor = controller.draftField.selection.end.coerceIn(0, moved.length)
+                                                    controller.setField(TextFieldValue(moved, TextRange(nextCursor)), markReported = true)
+                                                    onDraftChanged(moved)
+                                                }
+                                            },
+                                            modifier = Modifier.matchParentSize(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isDictating) {
+                        ChatDictationStatusBar(
+                            isLockedDictating = isLockedDictating,
+                            isHoldingVoice = isHoldingVoice,
+                            isTranscribing = isTranscribing,
+                            voiceDragXProvider = voiceDragXProvider,
+                            cancelProgressProvider = cancelProgressProvider,
+                            fallbackVoiceState = voiceState,
+                            voiceMeterState = voiceMeterState,
+                            onCancel = onCancelDictation,
+                        )
+                    }
+                }
+
+                // V1 Companion Stop (Monochrome Tinta) sits cleanly to the left of Mic/Steer while streaming
+                AnimatedVisibility(
+                    visible = session.isStreaming && !isHoldingVoice && !isLockedDictating,
+                    enter = fadeIn(tween(150)) + scaleIn(tween(160), initialScale = 0.85f),
+                    exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f),
+                ) {
+                    val stopInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(MintTouch.icon)
+                            .tactilePress(stopInteraction, 0.90f)
+                            .clip(CircleShape)
+                            .background(colors.surfaceElevated)
+                            .clickable(interactionSource = stopInteraction, indication = null) {
+                                MintHaptics.reject(view)
+                                onStop()
+                            }
+                            .testTag("stop_streaming_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = stringResource(R.string.chat_stop_button),
+                            tint = colors.ink,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+
+                // Right action button slot: Mic stays mounted throughout hold gesture so Voice Steer works mid-stream!
+                when {
+                    isLockedDictating -> {
+                        val doneInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(MintTouch.icon)
+                                .tactilePress(doneInteraction, 0.90f)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                                .clickable(
+                                    enabled = !isTranscribing,
+                                    interactionSource = doneInteraction,
+                                    indication = null,
+                                ) {
+                                    onVoiceGestureStateChange(true, true, 0f, 0f)
+                                    onFinishOrSendVoice()
+                                }
+                                .testTag("dictation_done_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (onSendVoiceNoteAvailable) Icons.Rounded.ArrowUpward else Icons.Rounded.Check,
+                                contentDescription = stringResource(
+                                    if (onSendVoiceNoteAvailable) R.string.chat_dictate_send_voice_note else R.string.chat_dictate_finish,
+                                ),
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    !isHoldingVoice && hasContent -> {
+                        val isBusyNow = session.isStreaming
+                        val sendInteraction = remember { MutableInteractionSource() }
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .tactilePress(sendInteraction, 0.90f)
+                                    .clip(CircleShape)
+                                    .background(colors.primary)
+                                    .combinedClickable(
+                                        interactionSource = sendInteraction,
+                                        indication = null,
+                                        onClick = {
+                                            showSendOptionsMenu = false
+                                            onSubmitComposerAction(controller.latestText)
+                                        },
+                                        onLongClick = {
+                                            if (isBusyNow && hasText) {
+                                                MintHaptics.longPress(view)
+                                                showSendOptionsMenu = true
+                                            }
+                                        },
+                                    )
+                                    .testTag("send_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = stringResource(R.string.action_send),
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            if (showSendOptionsMenu && isBusyNow && hasText) {
+                                val popupGapPx = with(density) { 10.dp.roundToPx() }
+                                val popupEdgePx = with(density) { 14.dp.roundToPx() }
+                                val sendPopupPos = remember(popupGapPx, popupEdgePx) {
+                                    object : PopupPositionProvider {
+                                        override fun calculatePosition(
+                                            anchorBounds: IntRect,
+                                            windowSize: IntSize,
+                                            layoutDirection: LayoutDirection,
+                                            popupContentSize: IntSize,
+                                        ): IntOffset {
+                                            val x = (anchorBounds.right - popupContentSize.width)
+                                                .coerceIn(popupEdgePx, (windowSize.width - popupContentSize.width - popupEdgePx).coerceAtLeast(popupEdgePx))
+                                            val y = (anchorBounds.top - popupContentSize.height - popupGapPx)
+                                                .coerceAtLeast(popupEdgePx)
+                                            return IntOffset(x, y)
+                                        }
+                                    }
+                                }
+                                Popup(
+                                    popupPositionProvider = sendPopupPos,
+                                    onDismissRequest = { showSendOptionsMenu = false },
+                                    properties = PopupProperties(
+                                        focusable = false,
+                                        dismissOnClickOutside = true,
+                                    ),
+                                ) {
+                                    Surface(
+                                        color = colors.surfaceElevated,
+                                        shape = RoundedCornerShape(18.dp),
+                                        shadowElevation = 10.dp,
+                                        tonalElevation = 0.dp,
+                                        modifier = Modifier
+                                            .widthIn(min = 220.dp, max = 264.dp)
+                                            .testTag("send_options_popover"),
+                                    ) {
+                                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                                            SendBusyOptionRow(
+                                                icon = Icons.Rounded.SubdirectoryArrowRight,
+                                                title = stringResource(R.string.chat_steer_button),
+                                                subtitle = stringResource(R.string.chat_send_option_steer_desc),
+                                                isDefault = busySendBehavior == BusySendBehavior.STEER,
+                                                testTag = "send_option_steer",
+                                                onClick = {
+                                                    showSendOptionsMenu = false
+                                                    onSubmitAsSteer(controller.latestText)
+                                                },
+                                            )
+                                            SendBusyOptionRow(
+                                                icon = Icons.Rounded.Schedule,
+                                                title = stringResource(R.string.chat_queue_button),
+                                                subtitle = stringResource(R.string.chat_send_option_queue_desc),
+                                                isDefault = busySendBehavior == BusySendBehavior.QUEUE,
+                                                testTag = "send_option_queue",
+                                                onClick = {
+                                                    showSendOptionsMenu = false
+                                                    onSubmitAsQueue(controller.latestText)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val micScale by animateFloatAsState(
+                            targetValue = if (isHoldingVoice) 1.18f else 1f,
+                            animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+                            label = "mic-hold-scale",
+                        )
+                        val dictateMessageLabel = stringResource(R.string.chat_dictate_message)
+                        val latestStartDictation by rememberUpdatedState(onStartDictation)
+                        val latestCancelDictation by rememberUpdatedState(onCancelDictation)
+                        val latestFinishOrSendVoice by rememberUpdatedState(onFinishOrSendVoice)
+                        val latestVoiceGestureChange by rememberUpdatedState(onVoiceGestureStateChange)
+                        val latestRequestMicPermission by rememberUpdatedState(onRequestMicPermission)
+                        Box(
+                            modifier = Modifier
+                                .size(MintTouch.icon)
+                                .graphicsLayer {
+                                    scaleX = micScale
+                                    scaleY = micScale
+                                }
+                                .clip(CircleShape)
+                                .background(if (isHoldingVoice) colors.primary else Color.Transparent)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (!hasMic) {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                if (event.changes.all { !it.pressed }) break
+                                            }
+                                            MintHaptics.tap(view)
+                                            latestRequestMicPermission()
+                                            return@awaitEachGesture
+                                        }
+
+                                        val downUptimeMs = down.uptimeMillis
+                                        latestVoiceGestureChange(true, false, 0f, 0f)
+                                        MintHaptics.voiceStart(view)
+                                        latestStartDictation()
+
+                                        var cancelled = false
+                                        var locked = false
+                                        var totalDx = 0f
+                                        var totalDy = 0f
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            val stepDelta = change.positionChange()
+                                            if (kotlin.math.abs(stepDelta.x) < 120f) totalDx += stepDelta.x
+                                            if (kotlin.math.abs(stepDelta.y) < 120f) totalDy += stepDelta.y
+                                            if (change.pressed) {
+                                                val clampedDx = totalDx.coerceAtMost(0f)
+                                                val clampedDy = totalDy.coerceAtMost(0f)
+                                                latestVoiceGestureChange(true, false, clampedDx, clampedDy)
+                                                if (totalDx < -cancelDragPx) {
+                                                    cancelled = true
+                                                    latestVoiceGestureChange(false, true, 0f, 0f)
+                                                    MintHaptics.reject(view)
+                                                    latestCancelDictation()
+                                                    break
+                                                }
+                                                if (totalDy < -lockDragPx) {
+                                                    locked = true
+                                                    latestVoiceGestureChange(true, true, 0f, 0f)
+                                                    MintHaptics.thresholdPop(view)
+                                                    break
+                                                }
+                                            } else {
+                                                val heldMs = change.uptimeMillis - downUptimeMs
+                                                val isShortTap = heldMs <= 350L && kotlin.math.abs(totalDx) < 36f
+                                                val wasSystemCancel = event.type != PointerEventType.Release
+                                                if (isShortTap || (wasSystemCancel && heldMs <= 500L)) {
+                                                    locked = true
+                                                    latestVoiceGestureChange(true, true, 0f, 0f)
+                                                } else if (!cancelled && !locked) {
+                                                    latestVoiceGestureChange(true, false, 0f, 0f)
+                                                    latestFinishOrSendVoice()
+                                                }
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                .semantics {
+                                    onClick(label = dictateMessageLabel) {
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMic) {
+                                            latestVoiceGestureChange(true, true, 0f, 0f)
+                                            MintHaptics.voiceStart(view)
+                                            latestStartDictation()
+                                        } else {
+                                            latestRequestMicPermission()
+                                        }
+                                        true
+                                    }
+                                }
+                                .testTag("composer_mic_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = dictateMessageLabel,
+                                tint = if (isHoldingVoice) colors.onPrimary else colors.ink,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 internal fun resolveGroupMentions(

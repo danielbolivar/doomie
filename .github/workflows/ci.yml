@@ -32,6 +32,7 @@ jobs:
         uses: ./.github/actions/setup-android
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
+          cache-cleanup: on-success
 
       - name: Run fast unit tests
         run: >
@@ -41,6 +42,7 @@ jobs:
           :core:database:testDebugUnitTest
           :core:updater:testDebugUnitTest
           :app:testStableDebugUnitTest
+          --build-cache
           --stacktrace
 
   lint:
@@ -53,7 +55,12 @@ jobs:
       - name: Set up Android & Gradle
         uses: ./.github/actions/setup-android
         with:
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
+          cache-read-only: true
+          cache-cleanup: never
 
       - name: Run Android Lint
-        run: ./gradlew :app:lintStableDebug --stacktrace
+        run: >
+          ./gradlew :app:lintStableDebug
+          --build-cache
+          --stacktrace
+          -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC"
