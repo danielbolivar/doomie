@@ -3064,10 +3064,17 @@ class HermesRepository(
     }
 
     private fun cleanupOutboxAttachmentFiles(attachments: List<ChatAttachment>) {
+        val outboxDirPath = runCatching { outboxAttachmentsDir().canonicalPath }.getOrNull()
         attachments.forEach { att ->
             stagedAttachmentBytes.remove(att.id)
             att.localFilePath?.let { path ->
-                runCatching { File(path).delete() }
+                val file = File(path)
+                val isTempOutboxCopy = outboxDirPath != null &&
+                    runCatching { file.parentFile?.canonicalPath == outboxDirPath }.getOrDefault(false)
+                val previewMatchesLocal = att.previewUri?.contains(file.name) == true
+                if (isTempOutboxCopy && !previewMatchesLocal) {
+                    runCatching { file.delete() }
+                }
             }
         }
     }
@@ -3249,6 +3256,7 @@ class HermesRepository(
         val baseUrl = _state.value.settings.serverUrl
         scope.launch(ioDispatcher) {
             runCatching {
+                val uploadedPathsByAttId = mutableMapOf<String, String>()
                 for (att in persistedAttachments) {
                     val rawBytes = stagedAttachmentBytes[att.id]
                         ?: att.localFilePath?.let { path ->
@@ -3256,13 +3264,20 @@ class HermesRepository(
                         }
                     if (rawBytes != null) {
                         if (att.isImage) {
-                            gateway.attachImageBytes(
+                            val attachRes = gateway.attachImageBytes(
                                 sessionId = session.id,
                                 profile = session.agentProfileId,
                                 bytes = rawBytes,
                                 mimeType = att.mimeType,
                                 filename = att.name,
                             )
+                            val srvPath = (attachRes as? JsonObject)?.let { obj ->
+                                (obj["staged_path"] as? JsonPrimitive)?.contentOrNull
+                                    ?: (obj["path"] as? JsonPrimitive)?.contentOrNull
+                            }
+                            if (!srvPath.isNullOrBlank()) {
+                                uploadedPathsByAttId[att.id] = srvPath
+                            }
                         } else if (baseUrl.isNotBlank()) {
                             val uploaded = httpClient.uploadChatFile(
                                 baseUrl = baseUrl,
@@ -3278,22 +3293,45 @@ class HermesRepository(
                                 name = att.name,
                                 mimeType = att.mimeType,
                             )
+                            if (uploaded.path.isNotBlank()) {
+                                uploadedPathsByAttId[att.id] = uploaded.path
+                            }
                         }
                     }
                 }
                 gateway.steerSession(session.id, backendText, profile = session.agentProfileId)
+                uploadedPathsByAttId
             }
-                .onSuccess {
+                .onSuccess { uploadedPathsByAttId ->
                     cleanupOutboxAttachmentFiles(persistedAttachments)
+                    var settledSession: ChatSession? = null
                     _state.update { st ->
                         val cur = st.sessions[sessionKey] ?: return@update st
                         val settled = cur.copy(
                             messages = cur.messages.map { m ->
-                                if (m.id == steerMsg.id) m.copy(isPendingSend = false) else m
+                                if (m.id == steerMsg.id) {
+                                    val updatedAtts = if (uploadedPathsByAttId.isEmpty()) {
+                                        m.attachments
+                                    } else {
+                                        m.attachments.map { a ->
+                                            val sp = uploadedPathsByAttId[a.id]
+                                            if (!sp.isNullOrBlank() && a.stagedServerPath.isNullOrBlank()) {
+                                                a.copy(stagedServerPath = sp)
+                                            } else {
+                                                a
+                                            }
+                                        }
+                                    }
+                                    m.copy(isPendingSend = false, attachments = updatedAtts)
+                                } else {
+                                    m
+                                }
                             },
                         )
+                        settledSession = settled
                         st.copy(sessions = st.sessions + (sessionKey to settled))
                     }
+                    settledSession?.let { persistSessionAsync(sessionKey, it) }
                 }
                 .onFailure { err ->
                     _state.update { st ->
@@ -8077,6 +8115,25 @@ class HermesRepository(
         internal fun normalizeMergeText(raw: String): String =
             raw.trim().replace(Regex("\\s+"), " ")
 
+        private fun matchesNormalizedLocalUserMessage(cand: ChatMessage, srvNorm: String): Boolean {
+            if (srvNorm.isEmpty()) return false
+            if (normalizeMergeText(cand.text) == srvNorm) return true
+            val stripped = normalizeMergeText(
+                dev.hermes.android.ui.chat.InlineAttachmentMarkers.stripAllTokens(cand.text),
+            )
+            if (stripped.isNotEmpty() && stripped == srvNorm) return true
+            if (cand.attachments.isNotEmpty()) {
+                val formatted = normalizeMergeText(
+                    dev.hermes.android.ui.chat.InlineAttachmentMarkers.formatForBackendPrompt(
+                        text = cand.text,
+                        attachmentCount = cand.attachments.size,
+                    ),
+                )
+                if (formatted.isNotEmpty() && formatted == srvNorm) return true
+            }
+            return false
+        }
+
         internal fun mergeServerMessagesWithLocal(
             local: List<ChatMessage>,
             server: List<ChatMessage>,
@@ -8086,9 +8143,8 @@ class HermesRepository(
 
             val localVoiceById = local.mapNotNull { m -> m.voiceNote?.let { m.id to m } }.toMap()
             val localVoiceCandidates = local.filter { it.author == MessageAuthor.USER && it.voiceNote != null }
-            val localSteerNorms = local
+            val localSteerCandidates = local
                 .filter { it.author == MessageAuthor.USER && it.isSteer }
-                .mapNotNull { normalizeMergeText(it.text).takeIf { s -> s.isNotEmpty() } }
                 .toMutableList()
             val localAttachmentCandidates = local
                 .filter { it.author == MessageAuthor.USER && it.attachments.isNotEmpty() }
@@ -8121,17 +8177,20 @@ class HermesRepository(
                         srv
                     }
                     if (!enriched.isSteer && srvNorm.isNotEmpty()) {
-                        val steerIdx = localSteerNorms.indexOf(srvNorm)
+                        val steerIdx = localSteerCandidates.indexOfFirst { cand ->
+                            matchesNormalizedLocalUserMessage(cand, srvNorm)
+                        }
                         if (steerIdx >= 0) {
-                            localSteerNorms.removeAt(steerIdx)
+                            localSteerCandidates.removeAt(steerIdx)
                             enriched = enriched.copy(isSteer = true)
                         }
                     }
                     if (enriched.attachments.isNotEmpty()) {
-                        // Match local photo/file turn (including captionless photo-only turns) to preserve instant previewUri
+                        // Match local photo/file turn (including captionless photo-only turns & inline ⟦N⟧ turns) to preserve instant previewUri
                         val localMatch = localAttachmentCandidates.firstOrNull { cand ->
                             cand.id !in matchedLocalAttachmentIds &&
-                                (normalizeMergeText(cand.text) == srvNorm ||
+                                (matchesNormalizedLocalUserMessage(cand, srvNorm) ||
+                                    (srvNorm.isEmpty() && normalizeMergeText(cand.text).isEmpty()) ||
                                     cand.attachments.any { la ->
                                         !la.stagedServerPath.isNullOrBlank() &&
                                             enriched.attachments.any { sa -> sa.stagedServerPath == la.stagedServerPath }
@@ -8152,15 +8211,40 @@ class HermesRepository(
                                     sa
                                 }
                             }
-                            enriched = enriched.copy(attachments = mergedAtts)
+                            val preservedText = if (
+                                localMatch.text.contains('⟦') &&
+                                !enriched.text.contains('⟦') &&
+                                matchesNormalizedLocalUserMessage(localMatch, srvNorm)
+                            ) {
+                                localMatch.text
+                            } else {
+                                enriched.text
+                            }
+                            enriched = enriched.copy(
+                                text = preservedText,
+                                attachments = mergedAtts,
+                                isSteer = enriched.isSteer || localMatch.isSteer,
+                            )
                         }
                     } else if (srvNorm.isNotEmpty()) {
+                        // Server reconciled copy omitted attachment metadata (e.g. Steer or text-only history sync):
+                        // match against both exact text AND stripped/formatted inline ⟦N⟧ backend text so images never vanish.
                         val localMatch = localAttachmentCandidates.firstOrNull { cand ->
-                            cand.id !in matchedLocalAttachmentIds && normalizeMergeText(cand.text) == srvNorm
+                            cand.id !in matchedLocalAttachmentIds &&
+                                matchesNormalizedLocalUserMessage(cand, srvNorm)
                         }
                         if (localMatch != null) {
                             matchedLocalAttachmentIds += localMatch.id
-                            enriched = enriched.copy(attachments = localMatch.attachments)
+                            val preservedText = if (localMatch.text.contains('⟦') && !enriched.text.contains('⟦')) {
+                                localMatch.text
+                            } else {
+                                enriched.text
+                            }
+                            enriched = enriched.copy(
+                                text = preservedText,
+                                attachments = localMatch.attachments,
+                                isSteer = enriched.isSteer || localMatch.isSteer,
+                            )
                         }
                     }
                     enriched

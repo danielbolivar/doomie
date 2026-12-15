@@ -2113,6 +2113,44 @@ class HermesRepositoryTest {
         assertFalse("Backend steer prompt must not leak raw ⟦ markers: $sentBackendText", sentBackendText.contains('⟦'))
         assertFalse("Backend steer prompt must not leak raw ⟧ markers: $sentBackendText", sentBackendText.contains('⟧'))
         assertEquals("Compare and please", sentBackendText)
+
+        // Wait for steer send to settle and verify preview files on disk were NOT deleted by outbox cleanup
+        awaitUntil {
+            repo.state.value.sessions[sessionKey]?.messages?.lastOrNull { it.isSteer }?.isPendingSend == false
+        }
+        val settledSteer = repo.state.value.sessions[sessionKey]!!.messages.last { it.isSteer }
+        settledSteer.attachments.forEach { att ->
+            val previewPath = att.localFilePath
+            assertNotNull("Steer attachment should retain local preview file path", previewPath)
+            assertTrue("Steer preview image file must remain on disk after sync", File(previewPath!!).isFile)
+        }
+
+        // E2E-BUG-01b: Simulate server history reconciliation returning stripped text with NO attachment metadata
+        val serverReconciled = listOf(
+            dev.hermes.android.core.model.ChatMessage(
+                id = "srv-steer-1",
+                author = MessageAuthor.USER,
+                text = sentBackendText,
+                timestampLabel = "01:10",
+                attachments = emptyList(),
+                isSteer = false,
+                seq = 12L,
+            ),
+        )
+        val merged = HermesRepository.mergeServerMessagesWithLocal(
+            local = repo.state.value.sessions[sessionKey]!!.messages,
+            server = serverReconciled,
+        )
+        val reconciledSteer = merged.first { it.id == "srv-steer-1" }
+        assertTrue("Reconciled Steer message must preserve isSteer flag", reconciledSteer.isSteer)
+        assertEquals(
+            "Reconciled Steer message must preserve BOTH staged images even when server omits attachment metadata",
+            2,
+            reconciledSteer.attachments.size,
+        )
+        assertEquals("Compare ⟦1⟧ and ⟦2⟧ please", reconciledSteer.text)
+        assertNotNull(reconciledSteer.attachments[0].previewUri)
+        assertNotNull(reconciledSteer.attachments[1].previewUri)
     }
 
     @Test
