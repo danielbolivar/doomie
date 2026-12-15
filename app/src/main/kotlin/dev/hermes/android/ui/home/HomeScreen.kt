@@ -1565,9 +1565,8 @@ fun HomeScreen(
 }
 
 /**
- * D5-D Plano Tinta — centered floating morph dock (crisp hairline border and subtle elevation
- * shadow over full-contrast scrolling content with zero bottom scrim, active filter morphs to
- * show label, inverted circular "+" button on right).
+ * D5-D Plano Tinta — centered floating morph dock (0 borders, flat matte fill,
+ * active filter morphs to show label, inverted circular "+" button on right).
  */
 @Composable
 private fun TintaMorphDock(
@@ -1587,7 +1586,6 @@ private fun TintaMorphDock(
     modifier: Modifier = Modifier,
 ) {
     val colors = Tinta.colors
-    val dockBorderColor = if (colors.isDark) colors.hairlineStrong else colors.hairline
     val tabAll = stringResource(R.string.home_tab_all)
     val tabAgents = stringResource(R.string.home_tab_agents)
     val tabGroups = stringResource(R.string.home_tab_groups)
@@ -1606,26 +1604,21 @@ private fun TintaMorphDock(
     var tabsRowWidthPx by remember { mutableIntStateOf(1) }
     val tabBoundsPx = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
 
-    Surface(
-        modifier = modifier.testTag("home_morph_dock"),
-        shape = CircleShape,
-        color = colors.surface,
-        tonalElevation = 0.dp,
-        shadowElevation = 8.dp,
-        border = BorderStroke(1.dp, dockBorderColor),
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(horizontal = 6.dp, vertical = 6.dp)
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = 0.86f,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(colors.surface)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow,
                 ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+            )
+            .testTag("home_morph_dock"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         val selectedTabIdx = tabs.indexOfFirst { it.first == activeFilter }.coerceAtLeast(0)
         val activeTabBounds = tabBoundsPx[selectedTabIdx]
         val indicatorLeftPx by animateFloatAsState(
@@ -1772,23 +1765,12 @@ private fun TintaMorphDock(
             activeFilter == HomeFilter.ROUTINES -> stringResource(R.string.home_new_routine)
             else -> stringResource(R.string.home_add_menu_open)
         }
-        val fabBackground = if (isAddMenuOpen) colors.surfaceElevated else colors.primary
-        val fabBorderColor = if (isAddMenuOpen) {
-            dockBorderColor
-        } else if (colors.isDark) {
-            colors.onPrimary.copy(alpha = 0.14f)
-        } else {
-            colors.hairlineStrong
-        }
-        Surface(
-            shape = CircleShape,
-            color = fabBackground,
-            tonalElevation = 0.dp,
-            shadowElevation = 4.dp,
-            border = BorderStroke(0.75.dp, fabBorderColor),
+        Box(
             modifier = Modifier
                 .requiredSize(MintTouch.chip)
                 .tactilePress(addInteraction, 0.90f)
+                .clip(CircleShape)
+                .background(if (isAddMenuOpen) colors.surfaceElevated else colors.primary)
                 .clickable(
                     interactionSource = addInteraction,
                     indication = null,
@@ -1796,21 +1778,16 @@ private fun TintaMorphDock(
                 )
                 .semantics { contentDescription = cdAdd }
                 .testTag("home_add_fab"),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = if (isAddMenuOpen) stringResource(R.string.action_close) else null,
-                    tint = if (isAddMenuOpen) colors.ink else colors.onPrimary,
-                    modifier = Modifier
-                        .size(21.dp)
-                        .graphicsLayer { rotationZ = addRotation },
-                )
-            }
-        }
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = if (isAddMenuOpen) stringResource(R.string.action_close) else null,
+                tint = if (isAddMenuOpen) colors.ink else colors.onPrimary,
+                modifier = Modifier
+                    .size(21.dp)
+                    .graphicsLayer { rotationZ = addRotation },
+            )
         }
     }
 }

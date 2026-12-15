@@ -71,6 +71,25 @@ class V105ZeroBottomFadeAndFloatingDockTest {
     }
 
     @Test
+    fun sourceGuard_tintaMorphDockAndFabKeepBorderlessZeroShadowV104Styling() {
+        val homeScreen = File(findAppMainKotlinDir(), "dev/hermes/android/ui/home/HomeScreen.kt")
+        val text = homeScreen.readText()
+        val start = text.indexOf("private fun TintaMorphDock(")
+        val end = text.indexOf("private fun SpeedDialPill(", startIndex = start.coerceAtLeast(0))
+        assertTrue("Could not locate TintaMorphDock body in HomeScreen.kt", start >= 0 && end > start)
+
+        val dockBody = text.substring(start, end)
+        assertTrue(
+            "TintaMorphDock and '+' FAB must keep exact v1.0.4 zero-border styling (found BorderStroke)",
+            !dockBody.contains("BorderStroke"),
+        )
+        assertTrue(
+            "TintaMorphDock and '+' FAB must keep exact v1.0.4 flat zero-shadow styling (found shadowElevation)",
+            !dockBody.contains("shadowElevation"),
+        )
+    }
+
+    @Test
     fun homeScreen_floatingMorphDockAndFab_renderCrisplyInDarkAndLightTinta_andLastItemClearsDock() {
         val manyAgents = (1..14).map { idx ->
             AgentProfile(
@@ -100,7 +119,7 @@ class V105ZeroBottomFadeAndFloatingDockTest {
         composeRule.onNodeWithTag("home_morph_dock").assertIsDisplayed()
         composeRule.onNodeWithTag("home_add_fab").assertIsDisplayed()
 
-        // Tapping "+" opens the speed-dial sheet cleanly with the elevated Surface FAB
+        // Tapping "+" opens the speed-dial sheet cleanly with the borderless v1.0.4 FAB
         composeRule.onNodeWithTag("home_add_fab").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home_add_sheet").assertIsDisplayed()

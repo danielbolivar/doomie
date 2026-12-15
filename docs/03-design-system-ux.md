@@ -166,7 +166,7 @@ flowchart TD
 
 ### 5.1. Home & D5-D Morph Dock (`HomeScreen`)
 - **Top bar:** `"Doomie"` title left; Search & Settings icons right.
-- **D5-D Morph Dock (centered floating `surface` capsule with hairline border & subtle elevation shadow, zero bottom scrim):**
+- **D5-D Morph Dock (centered, borderless `surface` capsule, zero bottom scrim):**
   - 5 tabs: **`All` · `Agents` · `Groups` · `Projects` · `Routines`**. Only the active tab expands its label on `surfaceElevated`; inactive tabs show icons only.
   - **Active-tab tap:** scrolls smoothly to top; if already at top, jumps to the next unread conversation.
   - **`+` button:** rotates smoothly `0° → 45°` and reveals **Speed-Dial Pills** (`New agent`, `New group`, `New project`, `New routine`) aligned directly above the `+` button, each opening a **full-screen** create view.
