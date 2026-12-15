@@ -14,6 +14,7 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -47,9 +48,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -930,12 +932,14 @@ fun ChatScreen(
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8),
+        contract = remember { SafePickMultipleVisualMedia(maxItems = 8) },
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             scope.launch {
                 uris.forEach { uri ->
-                    val loaded = withContext(Dispatchers.IO) { readUriBytes(context, uri, "image.jpg", "image/jpeg") }
+                    val loaded = withContext(Dispatchers.IO) {
+                        runCatching { readUriBytes(context, uri, "image.jpg", "image/jpeg") }.getOrNull()
+                    }
                     if (loaded != null) {
                         latestOnStageImage(loaded.first, loaded.second, loaded.third, uri.toString())
                     }
@@ -1402,7 +1406,8 @@ fun ChatScreen(
 
     fun submitAsSteer() {
         val currentDraft = draft
-        if (currentDraft.isBlank()) return
+        val hasAttachmentsOrKanban = session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
+        if (currentDraft.isBlank() && !hasAttachmentsOrKanban) return
         MintHaptics.tick(view)
         stickToBottom = true
         forceScrollNextUpdate = true
@@ -1422,7 +1427,8 @@ fun ChatScreen(
 
     fun submitAsQueue() {
         val currentDraft = draft
-        if (currentDraft.isBlank()) return
+        val hasAttachmentsOrKanban = session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
+        if (currentDraft.isBlank() && !hasAttachmentsOrKanban) return
         MintHaptics.tap(view)
         val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
         onQueueFollowUp(currentDraft, resolvedMentions)
@@ -1436,13 +1442,16 @@ fun ChatScreen(
 
     fun submitComposerAction() {
         val currentDraft = draft
-        if (session.isStreaming && currentDraft.isNotBlank()) {
+        val hasAnyPayload = currentDraft.isNotBlank() ||
+            session.stagedAttachments.isNotEmpty() ||
+            stagedKanbanTasks.isNotEmpty()
+        if (session.isStreaming && hasAnyPayload) {
             if (busySendBehavior == BusySendBehavior.QUEUE) {
                 submitAsQueue()
             } else {
                 submitAsSteer()
             }
-        } else if (currentDraft.isNotBlank() || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()) {
+        } else if (hasAnyPayload) {
             MintHaptics.tap(view)
             val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
             val sourceQuoteMsg = quotedMessage
@@ -2390,13 +2399,13 @@ fun ChatScreen(
                         // the keyboard (onValueChange ignores edits while isDictating == true).
                         Box(
                             modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterStart,
+                            contentAlignment = Alignment.BottomStart,
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .graphicsLayer { alpha = if (isDictating) 0f else 1f },
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Bottom,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 val attachInteraction = remember { MutableInteractionSource() }
@@ -2441,13 +2450,18 @@ fun ChatScreen(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = MintTouch.icon)
-                                        .padding(vertical = 8.dp, horizontal = 0.dp)
-                                        .heightIn(max = if (isDictating) 44.dp else 92.dp)
+                                        .heightIn(min = MintTouch.icon, max = if (isDictating) 44.dp else 92.dp)
                                         .clipToBounds()
                                         .verticalScroll(composerScrollState),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = MintTouch.icon)
+                                            .padding(vertical = 8.dp, horizontal = 0.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
                                     if (draft.isEmpty()) {
                                         Text(
                                             text = if (session.isStreaming) {
@@ -2528,6 +2542,7 @@ fun ChatScreen(
                                                 modifier = Modifier.matchParentSize(),
                                             )
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -3700,11 +3715,13 @@ fun ChatScreen(
             val startIndex = remember(viewerItems, imageModel) {
                 viewerItems.indexOfFirst { it.imageSource == imageModel }.coerceAtLeast(0)
             }
-            FullscreenImageViewer(
-                items = viewerItems,
-                initialPage = startIndex,
-                onDismiss = { fullscreenImageModel = null },
-            )
+            key(imageModel) {
+                FullscreenImageViewer(
+                    items = viewerItems,
+                    initialPage = startIndex,
+                    onDismiss = { fullscreenImageModel = null },
+                )
+            }
         }
     }
 
@@ -8430,6 +8447,7 @@ private fun FullscreenImageViewer(
     )
     val context = LocalContext.current
     val view = LocalView.current
+    val mediaBridge = LocalServerMediaBridge.current
     val scope = rememberCoroutineScope()
     val scaleAnim = remember { Animatable(1f) }
     val offsetXAnim = remember { Animatable(0f) }
@@ -8482,33 +8500,67 @@ private fun FullscreenImageViewer(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(page) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scaleAnim.value * zoom).coerceIn(1f, 4f)
-                            scope.launch {
-                                scaleAnim.snapTo(nextScale)
-                                if (nextScale > 1.02f) {
-                                    val maxX = ((containerSize.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
-                                    val maxY = ((containerSize.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
-                                    offsetXAnim.snapTo((offsetXAnim.value + pan.x).coerceIn(-maxX, maxX))
-                                    offsetYAnim.snapTo((offsetYAnim.value + pan.y).coerceIn(-maxY, maxY))
-                                } else {
-                                    val nextY = (offsetYAnim.value + pan.y).coerceAtLeast(0f)
-                                    offsetXAnim.snapTo(0f)
-                                    if (nextY > dismissThresholdPx) {
-                                        onDismiss()
-                                    } else {
-                                        offsetYAnim.snapTo(nextY)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .pointerInput(page) {
+                        // Selective gesture handling: NEVER consume unzoomed horizontal swipes so
+                        // HorizontalPager glides smoothly across all images in the chat.
+                        // Only consume 2-finger pinch zoom, zoomed panning, or downward vertical dismiss.
+                        val touchSlop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
+                            var lockedVerticalDismiss = false
+                            var lockedHorizontalPager = false
+                            var accumDx = 0f
+                            var accumDy = 0f
                             do {
                                 val event = awaitPointerEvent()
+                                val pressedChanges = event.changes.filter { it.pressed }
+                                if (pressedChanges.isEmpty()) break
+                                val isMultiTouch = pressedChanges.size >= 2
+                                val zoomChange = if (isMultiTouch) event.calculateZoom() else 1f
+                                val panChange = event.calculatePan()
+
+                                if (isMultiTouch || scaleAnim.value > 1.04f) {
+                                    lockedVerticalDismiss = false
+                                    lockedHorizontalPager = false
+                                    val nextScale = (scaleAnim.value * zoomChange).coerceIn(1f, 4f)
+                                    scope.launch {
+                                        scaleAnim.snapTo(nextScale)
+                                        if (nextScale > 1.02f) {
+                                            val maxX = ((containerSize.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                                            val maxY = ((containerSize.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                                            offsetXAnim.snapTo((offsetXAnim.value + panChange.x).coerceIn(-maxX, maxX))
+                                            offsetYAnim.snapTo((offsetYAnim.value + panChange.y).coerceIn(-maxY, maxY))
+                                        } else {
+                                            offsetXAnim.snapTo(0f)
+                                            offsetYAnim.snapTo(0f)
+                                        }
+                                    }
+                                    pressedChanges.forEach { it.consume() }
+                                } else {
+                                    accumDx += panChange.x
+                                    accumDy += panChange.y
+                                    if (!lockedVerticalDismiss && !lockedHorizontalPager) {
+                                        if (abs(accumDx) > touchSlop && abs(accumDx) >= abs(accumDy)) {
+                                            // Yield cleanly to HorizontalPager for horizontal gallery swipe
+                                            lockedHorizontalPager = true
+                                        } else if (accumDy > touchSlop && abs(accumDy) > abs(accumDx) * 1.15f) {
+                                            lockedVerticalDismiss = true
+                                        }
+                                    }
+                                    if (lockedVerticalDismiss) {
+                                        val nextY = (offsetYAnim.value + panChange.y).coerceAtLeast(0f)
+                                        scope.launch {
+                                            offsetXAnim.snapTo(0f)
+                                            if (nextY > dismissThresholdPx) {
+                                                onDismiss()
+                                            } else {
+                                                offsetYAnim.snapTo(nextY)
+                                            }
+                                        }
+                                        pressedChanges.forEach { it.consume() }
+                                    }
+                                }
                             } while (event.changes.any { it.pressed })
+
                             if (scaleAnim.value <= 1.02f && offsetYAnim.value > 0f && offsetYAnim.value <= dismissThresholdPx) {
                                 scope.launch {
                                     offsetYAnim.animateTo(
@@ -8535,10 +8587,8 @@ private fun FullscreenImageViewer(
                         )
                     },
             ) {
-                AsyncImage(
-                    model = rememberCoilImageModel(pageModel),
-                    contentDescription = stringResource(R.string.media_fullscreen_image),
-                    contentScale = ContentScale.Fit,
+                GalleryPageImage(
+                    source = pageModel,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -8595,7 +8645,7 @@ private fun FullscreenImageViewer(
                         MintHaptics.tap(view)
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
-                                saveImageToGallery(context, currentModel)
+                                saveImageToGallery(context, currentModel, mediaBridge)
                             }
                             saveFeedbackText = if (ok) savedToGalleryMsg else saveFailedMsg
                         }
@@ -8618,7 +8668,7 @@ private fun FullscreenImageViewer(
                         MintHaptics.tap(view)
                         scope.launch {
                             withContext(Dispatchers.IO) {
-                                shareImageModel(context, currentModel)
+                                shareImageModel(context, currentModel, mediaBridge)
                             }
                         }
                     },
@@ -8791,8 +8841,59 @@ private fun FullscreenImageViewer(
     }
 }
 
-private fun loadImageBytesAndMime(context: Context, source: String): Pair<ByteArray, String>? {
+@Composable
+private fun GalleryPageImage(
+    source: String,
+    modifier: Modifier = Modifier,
+) {
+    val bridge = LocalServerMediaBridge.current
+    val isRemoteServerPath = remember(source) {
+        source.startsWith("/") && !runCatching { File(source).isFile }.getOrDefault(false)
+    }
+    if (isRemoteServerPath) {
+        var bytes by remember(source) { mutableStateOf<ByteArray?>(null) }
+        LaunchedEffect(source, bridge) {
+            if (bridge == null) return@LaunchedEffect
+            bridge.fetchBytes(source, false).onSuccess { (fetched, _) ->
+                bytes = fetched
+            }
+        }
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            if (bytes != null) {
+                AsyncImage(
+                    model = bytes,
+                    contentDescription = stringResource(R.string.media_fullscreen_image),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(28.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White.copy(alpha = 0.72f),
+                )
+            }
+        }
+    } else {
+        AsyncImage(
+            model = rememberCoilImageModel(source),
+            contentDescription = stringResource(R.string.media_fullscreen_image),
+            contentScale = ContentScale.Fit,
+            modifier = modifier,
+        )
+    }
+}
+
+private suspend fun loadImageBytesAndMime(
+    context: Context,
+    source: String,
+    mediaBridge: dev.hermes.android.ui.components.ServerMediaBridge? = null,
+): Pair<ByteArray, String>? {
     if (source.isBlank()) return null
+    if (source.startsWith("/") && !runCatching { File(source).isFile }.getOrDefault(false) && mediaBridge != null) {
+        val fetched = runCatching { mediaBridge.fetchBytes(source, false).getOrNull() }.getOrNull()
+        if (fetched != null) return fetched
+    }
     return runCatching {
         when {
             source.startsWith("data:image/", ignoreCase = true) && source.contains(";base64,") -> {
@@ -8830,8 +8931,12 @@ private fun loadImageBytesAndMime(context: Context, source: String): Pair<ByteAr
     }.getOrNull()
 }
 
-private fun saveImageToGallery(context: Context, source: String): Boolean {
-    val (bytes, mime) = loadImageBytesAndMime(context, source) ?: return false
+private suspend fun saveImageToGallery(
+    context: Context,
+    source: String,
+    mediaBridge: dev.hermes.android.ui.components.ServerMediaBridge? = null,
+): Boolean {
+    val (bytes, mime) = loadImageBytesAndMime(context, source, mediaBridge) ?: return false
     val ext = when {
         mime.contains("png", ignoreCase = true) -> "png"
         mime.contains("webp", ignoreCase = true) -> "webp"
@@ -8864,8 +8969,12 @@ private fun saveImageToGallery(context: Context, source: String): Boolean {
     }
 }
 
-private suspend fun shareImageModel(context: Context, source: String) {
-    val (bytes, mime) = loadImageBytesAndMime(context, source) ?: return
+private suspend fun shareImageModel(
+    context: Context,
+    source: String,
+    mediaBridge: dev.hermes.android.ui.components.ServerMediaBridge? = null,
+) {
+    val (bytes, mime) = loadImageBytesAndMime(context, source, mediaBridge) ?: return
     val ext = when {
         mime.contains("png", ignoreCase = true) -> "png"
         mime.contains("webp", ignoreCase = true) -> "webp"
@@ -8901,13 +9010,16 @@ internal data class ChatGalleryItem(
 )
 
 private val MD_IMAGE_EXTRACT_REGEX = Regex("""!\[[^\]]*\]\(([^)]+)\)""")
+private val MEDIA_LINE_STRIP_REGEX = Regex("""(?m)^\s*MEDIA:\s*\S+.*$""")
 private val INLINE_TOKEN_STRIP_REGEX = Regex("""⟦\d+⟧""")
+private val GALLERY_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic")
 
 internal fun buildCleanGalleryCaption(rawText: String): String {
     if (rawText.isBlank()) return ""
     val withoutKanban = KanbanMessageCodec.parse(rawText).bodyText
     val withoutTagHeader = SystemTagParser.parse(withoutKanban)?.bodyMarkdown ?: withoutKanban
-    val withoutMdImages = MD_IMAGE_EXTRACT_REGEX.replace(withoutTagHeader, "")
+    val withoutMediaLines = MEDIA_LINE_STRIP_REGEX.replace(withoutTagHeader, "")
+    val withoutMdImages = MD_IMAGE_EXTRACT_REGEX.replace(withoutMediaLines, "")
     val withoutTokens = INLINE_TOKEN_STRIP_REGEX.replace(withoutMdImages, "")
     val plain = PreviewTextFormatter.stripMarkdown(withoutTokens)
         .replace(Regex("""[ \t]{2,}"""), " ")
@@ -8927,7 +9039,7 @@ internal fun collectSessionGalleryItems(
                 MessageAuthor.USER -> userSenderLabel
                 MessageAuthor.AGENT, MessageAuthor.SYSTEM -> msg.senderName.takeIf { it.isNotBlank() } ?: defaultAgentLabel
             }
-            val time = msg.timestampLabel.trim()
+            val time = formatExactTimeHHmm(msg.timestampLabel).ifBlank { msg.timestampLabel.trim() }
             val caption = buildCleanGalleryCaption(msg.text)
 
             fun addIfNew(source: String?) {
@@ -8952,11 +9064,26 @@ internal fun collectSessionGalleryItems(
             msg.toolSteps.forEach { step ->
                 addIfNew(step.imagePath)
             }
-            if (msg.text.contains("![")) {
-                MD_IMAGE_EXTRACT_REGEX.findAll(msg.text).forEach { m ->
-                    val url = m.groupValues.getOrNull(1)?.trim().orEmpty()
-                    if (url.isNotBlank() && !url.startsWith("/")) {
-                        addIfNew(url)
+            if (msg.text.isNotBlank()) {
+                val parsedBlocks = dev.hermes.android.data.MarkdownParser.parse(msg.text)
+                parsedBlocks.forEach { block ->
+                    when (block) {
+                        is dev.hermes.android.data.MarkdownBlock.ImageBlock -> addIfNew(block.url)
+                        is dev.hermes.android.data.MarkdownBlock.MediaFile -> {
+                            val ext = block.filePath.substringAfterLast('.', "").lowercase()
+                            if (ext in GALLERY_IMAGE_EXTENSIONS) {
+                                addIfNew(block.filePath)
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                if (msg.text.contains("![")) {
+                    MD_IMAGE_EXTRACT_REGEX.findAll(msg.text).forEach { m ->
+                        val url = m.groupValues.getOrNull(1)?.trim().orEmpty()
+                        if (url.isNotBlank()) {
+                            addIfNew(url)
+                        }
                     }
                 }
             }
@@ -9920,6 +10047,35 @@ private fun FlatQueuedMessageRow(
                 modifier = Modifier.size(16.dp),
             )
         }
+    }
+}
+
+internal class SafePickMultipleVisualMedia(
+    maxItems: Int = 8,
+) : ActivityResultContract<PickVisualMediaRequest, List<Uri>>() {
+    private val delegate = ActivityResultContracts.PickMultipleVisualMedia(maxItems = maxItems.coerceAtLeast(2))
+
+    override fun createIntent(context: Context, input: PickVisualMediaRequest): Intent {
+        val intent = delegate.createIntent(context, input)
+        if (runCatching { intent.extras == null }.getOrDefault(false)) {
+            runCatching { intent.replaceExtras(android.os.Bundle()) }
+        }
+        return intent
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {
+        if (resultCode != android.app.Activity.RESULT_OK || intent == null) return emptyList()
+        return runCatching { delegate.parseResult(resultCode, intent) }
+            .getOrElse {
+                val collected = LinkedHashSet<Uri>()
+                runCatching { intent.data }?.getOrNull()?.let { collected.add(it) }
+                runCatching { intent.clipData }?.getOrNull()?.let { clip ->
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { collected.add(it) }
+                    }
+                }
+                collected.toList()
+            }
     }
 }
 

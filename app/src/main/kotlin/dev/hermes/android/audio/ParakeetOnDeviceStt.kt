@@ -411,7 +411,7 @@ class ParakeetOnDeviceStt internal constructor(
 
         // Verified SHA-256 digests from csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
         internal const val SHA256_ENCODER =
-            "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"
+            "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8"
         internal const val SHA256_DECODER =
             "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"
         internal const val SHA256_JOINER =
@@ -426,7 +426,7 @@ class ParakeetOnDeviceStt internal constructor(
         internal val MODEL_FILES = listOf(
             ModelFileSpec(
                 fileName = FILE_ENCODER,
-                expectedBytes = 652_282_294L,
+                expectedBytes = 653_312_901L,
                 minBytes = 100_000_000L,
                 sha256 = SHA256_ENCODER,
             ),
@@ -572,6 +572,7 @@ class ParakeetOnDeviceStt internal constructor(
                     onProgress?.invoke(progress, downloadedMb, totalMb, false)
                 }
 
+                val hadResumedPart = partFile.isFile && partFile.length() > 0L
                 if (fileDownloader != null) {
                     if (partFile.exists()) partFile.delete()
                     fileDownloader.invoke(url, partFile) { fileBytes ->
@@ -605,7 +606,22 @@ class ParakeetOnDeviceStt internal constructor(
                     val downloadedMb = (soFar / BYTES_PER_MB).toInt()
                     onProgress?.invoke(progress, downloadedMb, totalMb, true)
 
-                    if (!verifyFileSha256(partFile, spec.sha256)) {
+                    var checksumOk = verifyFileSha256(partFile, spec.sha256)
+                    if (!checksumOk && hadResumedPart && fileDownloader == null) {
+                        // A stale/corrupted .part from an earlier interrupted run can cause SHA-256 mismatch
+                        // after HTTP Range resume — wipe it cleanly and retry once from byte 0.
+                        partFile.delete()
+                        downloadFileWithRangeResume(
+                            initialUrl = url,
+                            partFile = partFile,
+                            spec = spec,
+                            onBytesRead = emitBytes,
+                        )
+                        checksumOk = partFile.isFile &&
+                            partFile.length() >= spec.minBytes &&
+                            verifyFileSha256(partFile, spec.sha256)
+                    }
+                    if (!checksumOk) {
                         partFile.delete()
                         throw IOException("SHA-256 checksum mismatch for ${spec.fileName}")
                     }

@@ -162,6 +162,30 @@ object InlineAttachmentMarkers {
     }
 
     /**
+     * Strips all inline `⟦N⟧` attachment markers from [text] and normalizes surrounding spaces
+     * so raw Unicode bracket tokens never leak into backend prompts or attachment-less bubbles.
+     */
+    fun stripAllTokens(text: String): String {
+        if (!text.contains("⟦")) return text.trim()
+        val stripped = TOKEN_REGEX.replace(text, "")
+        return normalizeSpacing(stripped).trim()
+    }
+
+    /**
+     * Formats composer text for backend submission (`submitPrompt`, `steerSession`, `sendGroupMessage`):
+     * removes raw `⟦N⟧` UI markers cleanly while preserving the user's actual message text.
+     */
+    fun formatForBackendPrompt(text: String, attachmentCount: Int): String {
+        val cleaned = stripAllTokens(text)
+        if (cleaned.isNotEmpty() || attachmentCount <= 0) return cleaned
+        return if (attachmentCount == 1) {
+            "Please review the attached file."
+        } else {
+            "Please review the $attachmentCount attached files."
+        }
+    }
+
+    /**
      * Smoothly repositions `⟦oneBasedIndex⟧` from its current offset to the nearest natural word
      * boundary around [targetCharOffset] (computed from `TextLayoutResult.getOffsetForPosition`).
      */

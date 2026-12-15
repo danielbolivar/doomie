@@ -104,6 +104,7 @@ data class QueuedFollowUp(
     val text: String,
     val mentions: List<String> = emptyList(),
     val timestampLabel: String = "",
+    val attachments: List<ChatAttachment> = emptyList(),
 )
 
 @Serializable

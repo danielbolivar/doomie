@@ -118,7 +118,7 @@ fun AgentPickerFieldRow(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -205,7 +205,7 @@ fun MultiAgentPickerFieldRow(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

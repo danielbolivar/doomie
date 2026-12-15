@@ -2488,16 +2488,22 @@ class HermesRepository(
         text: String,
         mentions: List<String> = emptyList(),
         voiceTurn: Boolean = false,
+        overrideAttachments: List<ChatAttachment>? = null,
     ) {
         val rawClean = text.trim()
         val session = _state.value.sessions[sessionKey] ?: return
-        val attachmentsToSend = session.stagedAttachments
+        val attachmentsToSend = overrideAttachments ?: session.stagedAttachments
         val stagedKanban = _state.value.stagedKanbanTasksBySession[sessionKey].orEmpty()
         if (rawClean.isEmpty() && attachmentsToSend.isEmpty() && stagedKanban.isEmpty()) return
-        val clean = if (stagedKanban.isNotEmpty()) {
-            dev.hermes.android.ui.chat.KanbanMessageCodec.encode(stagedKanban, rawClean)
+        val effectiveBody = if (attachmentsToSend.isEmpty()) {
+            dev.hermes.android.ui.chat.InlineAttachmentMarkers.stripAllTokens(rawClean)
         } else {
             rawClean
+        }
+        val clean = if (stagedKanban.isNotEmpty()) {
+            dev.hermes.android.ui.chat.KanbanMessageCodec.encode(stagedKanban, effectiveBody)
+        } else {
+            effectiveBody
         }
 
         val eventId = "u-${nowMillis()}-${UUID.randomUUID().toString().take(6)}"
@@ -2822,6 +2828,10 @@ class HermesRepository(
             val baseUrl = _state.value.settings.serverUrl
             val targetGroupId = activeSession.groupId
             val isGroupSend = activeSession.kind == HomeItemKind.GROUP && targetGroupId != null
+            val backendPromptText = dev.hermes.android.ui.chat.InlineAttachmentMarkers.formatForBackendPrompt(
+                text = effectiveText,
+                attachmentCount = queued.attachments.size,
+            )
 
             if (isGroupSend) {
                 val groupManifest = mutableListOf<dev.hermes.android.core.protocol.GroupAttachmentManifestDto>()
@@ -2844,10 +2854,10 @@ class HermesRepository(
                         )
                     }
                 }
-                markGroupOptimisticallyWorking(targetGroupId!!, effectiveText, queued.mentions)
+                markGroupOptimisticallyWorking(targetGroupId!!, backendPromptText, queued.mentions)
                 val sendRes = gateway.sendGroupMessage(
                     roomId = targetGroupId,
-                    text = effectiveText,
+                    text = backendPromptText,
                     mentions = queued.mentions,
                     eventId = queued.messageId,
                     attachments = groupManifest,
@@ -2907,7 +2917,7 @@ class HermesRepository(
                     gateway.submitPrompt(
                         sessionId = activeSession.id,
                         profile = activeSession.agentProfileId,
-                        text = effectiveText,
+                        text = backendPromptText,
                         voiceTurn = queued.voiceTurn,
                         submissionId = queued.messageId,
                     )
@@ -2921,7 +2931,7 @@ class HermesRepository(
                         gateway.submitPrompt(
                             sessionId = recovered.id,
                             profile = recovered.agentProfileId,
-                            text = effectiveText,
+                            text = backendPromptText,
                             voiceTurn = queued.voiceTurn,
                             submissionId = queued.messageId,
                         )
@@ -3180,36 +3190,120 @@ class HermesRepository(
     }
 
     fun steerSession(sessionKey: String, text: String) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
+        val rawClean = text.trim()
         val session = _state.value.sessions[sessionKey] ?: return
+        val attachmentsToSend = session.stagedAttachments
+        val stagedKanban = _state.value.stagedKanbanTasksBySession[sessionKey].orEmpty()
+        if (rawClean.isEmpty() && attachmentsToSend.isEmpty() && stagedKanban.isEmpty()) return
 
         // Group rooms don't support sessions.steer; route follow-ups cleanly as group messages
         if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
-            sendMessage(sessionKey, clean)
+            sendMessage(sessionKey, rawClean)
             return
         }
+
+        val persistedAttachments = persistOutboxAttachmentFiles(attachmentsToSend)
+        val bubbleBody = if (persistedAttachments.isEmpty()) {
+            dev.hermes.android.ui.chat.InlineAttachmentMarkers.stripAllTokens(rawClean)
+        } else {
+            rawClean
+        }
+        val bubbleText = if (stagedKanban.isNotEmpty()) {
+            dev.hermes.android.ui.chat.KanbanMessageCodec.encode(stagedKanban, bubbleBody)
+        } else {
+            bubbleBody
+        }
+        val backendText = dev.hermes.android.ui.chat.InlineAttachmentMarkers.formatForBackendPrompt(
+            text = bubbleText,
+            attachmentCount = persistedAttachments.size,
+        )
 
         val steerMsg = ChatMessage(
             id = "steer-${nowMillis()}-${UUID.randomUUID().toString().take(4)}",
             author = MessageAuthor.USER,
-            text = clean,
+            text = bubbleText,
             timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+            attachments = persistedAttachments,
             isSteer = true,
             isPendingSend = true,
         )
-        val updated = session.copy(messages = session.messages + steerMsg)
-        _state.update { st -> st.copy(sessions = st.sessions + (sessionKey to updated)) }
+        val updated = session.copy(
+            messages = session.messages + steerMsg,
+            stagedAttachments = emptyList(),
+        )
+        _state.update { st ->
+            val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
+                st.settings.copy(sessionDrafts = st.settings.sessionDrafts - sessionKey)
+            } else {
+                st.settings
+            }
+            st.copy(
+                settings = nextSettings,
+                sessions = st.sessions + (sessionKey to updated),
+                stagedKanbanTasksBySession = st.stagedKanbanTasksBySession - sessionKey,
+            )
+        }
         persistSessionAsync(sessionKey, updated)
+        persistSessionDraftSerialized(sessionKey, "")
 
+        val baseUrl = _state.value.settings.serverUrl
         scope.launch(ioDispatcher) {
-            runCatching { gateway.steerSession(session.id, clean) }
+            runCatching {
+                for (att in persistedAttachments) {
+                    val rawBytes = stagedAttachmentBytes[att.id]
+                        ?: att.localFilePath?.let { path ->
+                            runCatching { File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+                        }
+                    if (rawBytes != null) {
+                        if (att.isImage) {
+                            gateway.attachImageBytes(
+                                sessionId = session.id,
+                                profile = session.agentProfileId,
+                                bytes = rawBytes,
+                                mimeType = att.mimeType,
+                                filename = att.name,
+                            )
+                        } else if (baseUrl.isNotBlank()) {
+                            val uploaded = httpClient.uploadChatFile(
+                                baseUrl = baseUrl,
+                                fileName = att.name,
+                                mimeType = att.mimeType,
+                                bytes = rawBytes,
+                                profile = session.agentProfileId,
+                            )
+                            gateway.attachFile(
+                                sessionId = session.id,
+                                profile = session.agentProfileId,
+                                stagedPath = uploaded.path,
+                                name = att.name,
+                                mimeType = att.mimeType,
+                            )
+                        }
+                    }
+                }
+                gateway.steerSession(session.id, backendText, profile = session.agentProfileId)
+            }
+                .onSuccess {
+                    cleanupOutboxAttachmentFiles(persistedAttachments)
+                    _state.update { st ->
+                        val cur = st.sessions[sessionKey] ?: return@update st
+                        val settled = cur.copy(
+                            messages = cur.messages.map { m ->
+                                if (m.id == steerMsg.id) m.copy(isPendingSend = false) else m
+                            },
+                        )
+                        st.copy(sessions = st.sessions + (sessionKey to settled))
+                    }
+                }
                 .onFailure { err ->
                     _state.update { st ->
                         val cur = st.sessions[sessionKey] ?: return@update st
                         st.copy(
                             sessions = st.sessions + (
-                                sessionKey to cur.copy(messages = cur.messages.filterNot { it.id == steerMsg.id })
+                                sessionKey to cur.copy(
+                                    messages = cur.messages.filterNot { it.id == steerMsg.id },
+                                    stagedAttachments = if (cur.stagedAttachments.isEmpty()) persistedAttachments else cur.stagedAttachments,
+                                )
                                 ),
                         )
                     }
@@ -3223,27 +3317,44 @@ class HermesRepository(
         text: String,
         mentions: List<String> = emptyList(),
     ) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
+        val rawClean = text.trim()
         val session = _state.value.sessions[sessionKey] ?: return
+        val attachmentsToQueue = session.stagedAttachments
+        val stagedKanban = _state.value.stagedKanbanTasksBySession[sessionKey].orEmpty()
+        if (rawClean.isEmpty() && attachmentsToQueue.isEmpty() && stagedKanban.isEmpty()) return
         val isBusy = session.isStreaming ||
             (session.kind == HomeItemKind.GROUP && session.groupMembers.any {
                 it.mood == BuddyMood.THINKING || it.mood == BuddyMood.SPEAKING || it.mood == BuddyMood.USING_TOOL
             })
         if (!isBusy) {
-            sendMessage(sessionKey, clean, mentions)
+            sendMessage(sessionKey, rawClean, mentions)
             return
+        }
+        val persistedAttachments = persistOutboxAttachmentFiles(attachmentsToQueue)
+        val cleanBody = if (persistedAttachments.isEmpty()) {
+            dev.hermes.android.ui.chat.InlineAttachmentMarkers.stripAllTokens(rawClean)
+        } else {
+            rawClean
+        }
+        val clean = if (stagedKanban.isNotEmpty()) {
+            dev.hermes.android.ui.chat.KanbanMessageCodec.encode(stagedKanban, cleanBody)
+        } else {
+            cleanBody
         }
         val item = QueuedFollowUp(
             id = "q-${nowMillis()}-${UUID.randomUUID().toString().take(5)}",
             text = clean,
             mentions = mentions,
             timestampLabel = dev.hermes.android.core.model.TimestampFormat.formatClockTime(nowMillis()),
+            attachments = persistedAttachments,
         )
         var updatedSession: ChatSession? = null
         _state.update { st ->
             val cur = st.sessions[sessionKey] ?: return@update st
-            val next = cur.copy(queuedMessages = cur.queuedMessages + item)
+            val next = cur.copy(
+                queuedMessages = cur.queuedMessages + item,
+                stagedAttachments = emptyList(),
+            )
             updatedSession = next
             val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
                 st.settings.copy(sessionDrafts = st.settings.sessionDrafts - sessionKey)
@@ -3253,6 +3364,7 @@ class HermesRepository(
             st.copy(
                 settings = nextSettings,
                 sessions = st.sessions + (sessionKey to next),
+                stagedKanbanTasksBySession = st.stagedKanbanTasksBySession - sessionKey,
             )
         }
         updatedSession?.let { persistSessionAsync(sessionKey, it) }
@@ -3263,6 +3375,16 @@ class HermesRepository(
         val session = _state.value.sessions[sessionKey] ?: return ""
         val target = session.queuedMessages.firstOrNull { it.id == followUpId } ?: return ""
         removeQueuedFollowUp(sessionKey, followUpId)
+        if (target.attachments.isNotEmpty()) {
+            _state.update { st ->
+                val cur = st.sessions[sessionKey] ?: return@update st
+                st.copy(
+                    sessions = st.sessions + (
+                        sessionKey to cur.copy(stagedAttachments = cur.stagedAttachments + target.attachments)
+                        ),
+                )
+            }
+        }
         return target.text
     }
 
@@ -3282,13 +3404,18 @@ class HermesRepository(
         val target = session.queuedMessages.firstOrNull { it.id == followUpId } ?: return
         val text = target.text.trim()
         removeQueuedFollowUp(sessionKey, followUpId)
-        if (text.isEmpty()) return
+        if (text.isEmpty() && target.attachments.isEmpty()) return
         if (session.kind == HomeItemKind.GROUP && session.groupId != null) {
             stopGroup(session.groupId!!)
         } else {
             stopStreaming(sessionKey)
         }
-        sendMessage(sessionKey, text, target.mentions)
+        sendMessage(
+            sessionKey = sessionKey,
+            text = text,
+            mentions = target.mentions,
+            overrideAttachments = target.attachments.takeIf { it.isNotEmpty() },
+        )
     }
 
     private fun drainNextQueuedFollowUpIfIdle(sessionKey: String) {
@@ -3308,7 +3435,12 @@ class HermesRepository(
         }
         val nextItem = popped ?: return
         updatedSession?.let { persistSessionAsync(sessionKey, it) }
-        sendMessage(sessionKey, nextItem.text, nextItem.mentions)
+        sendMessage(
+            sessionKey = sessionKey,
+            text = nextItem.text,
+            mentions = nextItem.mentions,
+            overrideAttachments = nextItem.attachments.takeIf { it.isNotEmpty() },
+        )
     }
 
     fun editQueuedSteer(sessionKey: String, messageId: String): String {

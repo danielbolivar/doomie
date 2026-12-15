@@ -634,33 +634,45 @@ fun AgentProfileSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = nameInput,
-                onValueChange = { nameInput = it },
-                label = { Text(stringResource(R.string.agent_profile_display_name), color = colors.inkMuted) },
-                placeholder = { Text(stringResource(R.string.agent_profile_display_name_hint), color = colors.inkMuted) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_name_input"),
-                shape = RoundedCornerShape(MintShapes.md),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                colors = fieldColors,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.agent_profile_display_name),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                )
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    placeholder = { Text(stringResource(R.string.agent_profile_display_name_hint), color = colors.inkMuted) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_name_input"),
+                    shape = RoundedCornerShape(MintShapes.md),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                    colors = fieldColors,
+                )
+            }
 
-            OutlinedTextField(
-                value = descriptionInput,
-                onValueChange = { descriptionInput = it },
-                label = { Text(stringResource(R.string.agent_profile_role_label), color = colors.inkMuted) },
-                placeholder = { Text(stringResource(R.string.agent_profile_role_hint), color = colors.inkMuted) },
-                minLines = 2,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(MintShapes.md),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                colors = fieldColors,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.agent_profile_role_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                )
+                OutlinedTextField(
+                    value = descriptionInput,
+                    onValueChange = { descriptionInput = it },
+                    placeholder = { Text(stringResource(R.string.agent_profile_role_hint), color = colors.inkMuted) },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(MintShapes.md),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                    colors = fieldColors,
+                )
+            }
 
             Surface(
                 shape = RoundedCornerShape(MintShapes.md),

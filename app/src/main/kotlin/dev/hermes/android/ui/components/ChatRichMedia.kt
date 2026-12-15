@@ -852,10 +852,12 @@ private fun ServerImageMediaView(
                     .clip(cardShape)
                     .background(colors.surface)
                     .then(
-                        if (onImageClick != null && dataUrl != null) {
+                        if (onImageClick != null) {
                             Modifier.clickable {
                                 MintHaptics.tap(view)
-                                onImageClick(dataUrl!!)
+                                // Pass canonical server filePath so FullscreenImageViewer matches it
+                                // inside collectSessionGalleryItems for full-chat swipe + caption overlay.
+                                onImageClick(filePath)
                             }
                         } else {
                             Modifier

@@ -272,14 +272,36 @@ class MainActivity : ComponentActivity() {
 
     @Deprecated("Guarded against malformed OEM ActivityResult bundles")
     @Suppress("DEPRECATION")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        super.startActivityForResult(sanitizeActivityResultIntent(intent) ?: intent, requestCode, options)
+    }
+
+    @Deprecated("Guarded against malformed OEM ActivityResult bundles")
+    @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val safeData = sanitizeActivityResultIntent(data)
         safeDispatchActivityResult {
-            super.onActivityResult(requestCode, resultCode, data)
+            super.onActivityResult(requestCode, resultCode, safeData)
         }
     }
 
     companion object {
         private const val TAG = "DoomieMainActivity"
+
+        /**
+         * Ensures ActivityResult intents returned by Photo Picker / OEM documents providers
+         * always carry a non-null extras [Bundle] (without touching data, clipData, or flags)
+         * so HyperOS `ActivityThread.deliverResultsIfNeeded` and AndroidX contracts never
+         * throw `NullPointerException: Bundle.getString(String) on null`.
+         */
+        internal fun sanitizeActivityResultIntent(intent: Intent?): Intent? {
+            if (intent == null) return null
+            val hasExtras = runCatching { intent.extras != null }.getOrDefault(false)
+            if (!hasExtras) {
+                runCatching { intent.replaceExtras(Bundle()) }
+            }
+            return intent
+        }
 
         /**
          * Guards ActivityResult delivery against malformed/null OEM Bundle extras

@@ -2057,6 +2057,65 @@ class HermesRepositoryTest {
     }
 
     @Test
+    fun `steerSession with staged images attaches both images, clears shelf, and strips raw markers from backend prompt`() = runBlocking {
+        val server = startFakeGatewayServer()
+        val attachedFilenames = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val steeredTexts = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.customRpcHandler = { method, params ->
+            when (method) {
+                "image.attach_bytes" -> {
+                    val fn = params?.get("filename")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    attachedFilenames.add(fn)
+                    buildJsonObject { put("ok", true) }
+                }
+                "session.steer" -> {
+                    val txt = params?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    steeredTexts.add(txt)
+                    buildJsonObject { put("ok", true) }
+                }
+                else -> null
+            }
+        }
+
+        val repo = createRepository()
+        repo.connectWithToken(server.baseUrl, "tok-steer-images")
+        awaitUntil {
+            repo.state.value.connectionState is ConnectionState.Connected &&
+                repo.state.value.agents.isNotEmpty()
+        }
+        val agent = repo.state.value.agents.first()
+        val openedSession = repo.openAgentSession(agent.id)
+        val sessionKey = "agent:${agent.id}"
+        awaitUntil { repo.state.value.sessions[sessionKey] != null }
+        assertNotNull(openedSession)
+
+        // Stage 2 images into the composer shelf
+        repo.stageImageAttachment(sessionKey, "shot1.jpg", "image/jpeg", byteArrayOf(1, 2, 3, 4), null)
+        repo.stageImageAttachment(sessionKey, "shot2.png", "image/png", byteArrayOf(5, 6, 7, 8), null)
+        assertEquals(2, repo.state.value.sessions[sessionKey]?.stagedAttachments?.size)
+
+        // Send as Steer with inline ⟦1⟧ ⟦2⟧ markers while busy
+        repo.steerSession(sessionKey, "Compare ⟦1⟧ and ⟦2⟧ please")
+
+        // Immediately clears shelf and attaches both images onto the sent steer bubble
+        val afterSend = repo.state.value.sessions[sessionKey]!!
+        assertTrue(
+            "Composer attachment shelf must clear immediately after Steer send",
+            afterSend.stagedAttachments.isEmpty(),
+        )
+        val steerMsg = afterSend.messages.last { it.isSteer }
+        assertEquals(2, steerMsg.attachments.size)
+
+        // Backend receives both image attachments AND clean text with zero raw ⟦N⟧ Unicode markers
+        awaitUntil { steeredTexts.isNotEmpty() }
+        assertEquals(listOf("shot1.jpg", "shot2.png"), attachedFilenames.toList())
+        val sentBackendText = steeredTexts.first()
+        assertFalse("Backend steer prompt must not leak raw ⟦ markers: $sentBackendText", sentBackendText.contains('⟦'))
+        assertFalse("Backend steer prompt must not leak raw ⟧ markers: $sentBackendText", sentBackendText.contains('⟧'))
+        assertEquals("Compare and please", sentBackendText)
+    }
+
+    @Test
     fun `groups approve sends non-zero executionGeneration and taskId from pending_actions`() = runBlocking {
         val server = startFakeGatewayServer()
         server.customRpcHandler = { method, _ ->
