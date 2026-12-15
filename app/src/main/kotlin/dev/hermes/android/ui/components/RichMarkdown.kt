@@ -1,12 +1,9 @@
 package dev.hermes.android.ui.components
 
 import android.util.Base64
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,11 +53,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
@@ -93,7 +88,6 @@ import dev.hermes.android.ui.theme.MintHaptics
 import dev.hermes.android.ui.theme.MintShapes
 import dev.hermes.android.ui.theme.Tinta
 import dev.hermes.android.ui.theme.TintaColors
-import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 private val CALLOUT_PREFIX_REGEX = Regex(
@@ -864,38 +858,42 @@ private fun MarkdownCodeBlock(
             )
         } else {
         val codeScrollState = rememberScrollState()
+        val canScrollCodeHorizontally by remember(codeScrollState) {
+            derivedStateOf { codeScrollState.maxValue > 0 }
+        }
+        val showCodeStartFade by remember(codeScrollState) {
+            derivedStateOf { codeScrollState.canScrollBackward }
+        }
+        val showCodeEndFade by remember(codeScrollState) {
+            derivedStateOf { codeScrollState.canScrollForward }
+        }
         val highlightedCode = remember(code, language, syntaxPalette) {
             highlightSyntaxCode(code = code, language = language, colors = syntaxPalette)
         }
-        Box(
+        HorizontalEdgeFadeBox(
+            showStartFade = showCodeStartFade,
+            showEndFade = showCodeEndFade,
+            color = surfaceBackground,
+            fadeWidth = 24.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(surfaceBackground)
-                .consumeHorizontalScrollDrag(codeScrollState),
+                .background(surfaceBackground),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(codeScrollState)
+                    .testTag("markdown_code_scroll")
+                    .horizontalScroll(
+                        state = codeScrollState,
+                        enabled = canScrollCodeHorizontally,
+                    )
                     .padding(14.dp),
             ) {
                 Text(
                     text = highlightedCode,
                     style = HermesMonoStyle,
                     color = textColor,
-                )
-            }
-            if (codeScrollState.canScrollForward) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(28.dp)
-                        .height(48.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color.Transparent, surfaceBackground),
-                            ),
-                        ),
+                    softWrap = false,
                 )
             }
         }
@@ -919,28 +917,50 @@ private fun MarkdownTable(
     val shape = RoundedCornerShape(MintShapes.md)
     val tableScrollState = rememberScrollState()
     val columnCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0)
+    if (columnCount == 0) return
     val columnWidths = remember(block) {
         List(columnCount) { colIdx ->
             val headerLen = block.headers.getOrNull(colIdx)?.sumOf { spanTextLength(it) } ?: 0
             val maxRowLen = block.rows.maxOfOrNull { r ->
                 r.getOrNull(colIdx)?.sumOf { spanTextLength(it) } ?: 0
             } ?: 0
-            val chars = maxOf(headerLen, maxRowLen).coerceIn(8, 28)
-            (chars * 8 + 28).dp.coerceIn(96.dp, 224.dp)
+            val chars = maxOf(headerLen, maxRowLen).coerceIn(6, 26)
+            (chars * 8 + 26).dp.coerceIn(78.dp, 220.dp)
         }
     }
+    val totalTableWidth = remember(columnWidths) {
+        columnWidths.fold(0.dp) { acc, w -> acc + w }
+    }
+    val canScrollHorizontally by remember(tableScrollState) {
+        derivedStateOf { tableScrollState.maxValue > 0 }
+    }
+    val showStartFade by remember(tableScrollState) {
+        derivedStateOf { tableScrollState.canScrollBackward }
+    }
+    val showEndFade by remember(tableScrollState) {
+        derivedStateOf { tableScrollState.canScrollForward }
+    }
 
-    Box(
+    HorizontalEdgeFadeBox(
+        showStartFade = showStartFade,
+        showEndFade = showEndFade,
+        color = surfaceBackground,
+        fadeWidth = 24.dp,
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(surfaceBackground)
-            .consumeHorizontalScrollDrag(tableScrollState),
+            .testTag("markdown_table"),
     ) {
         Column(
             modifier = Modifier
-                .horizontalScroll(tableScrollState)
-                .width(IntrinsicSize.Max),
+                .fillMaxWidth()
+                .testTag("markdown_table_scroll")
+                .horizontalScroll(
+                    state = tableScrollState,
+                    enabled = canScrollHorizontally,
+                )
+                .width(totalTableWidth),
         ) {
             Row(
                 modifier = Modifier
@@ -983,19 +1003,6 @@ private fun MarkdownTable(
                     }
                 }
             }
-        }
-        if (tableScrollState.canScrollForward) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(26.dp)
-                    .height(64.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color.Transparent, surfaceBackground),
-                        ),
-                    ),
-            )
         }
     }
 }
@@ -1202,27 +1209,6 @@ internal fun findMentionMatches(
     }
     return results
 }
-
-private fun Modifier.consumeHorizontalScrollDrag(scrollState: ScrollState): Modifier =
-    pointerInput(scrollState) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            var prevPos = down.position
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) break
-                if (scrollState.maxValue > 0) {
-                    val dx = change.position.x - prevPos.x
-                    val dy = change.position.y - prevPos.y
-                    if (abs(dx) > abs(dy) && abs(dx) > 0.5f) {
-                        change.consume()
-                    }
-                }
-                prevPos = change.position
-            }
-        }
-    }
 
 private val CODE_KEYWORDS = setOf(
     "fun", "val", "var", "class", "object", "interface", "sealed", "data", "enum", "override",

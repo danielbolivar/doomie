@@ -384,7 +384,7 @@ class TintaElasticOverscrollState internal constructor(
             if (rawAccumulatedPx != 0f || abs(offsetAnim.value) > 0.5f) {
                 val wasTop = rawAccumulatedPx > 0f || offsetAnim.value > 0f
                 releaseSpring(triggerAction = wasTop)
-                return available
+                return Velocity(0f, available.y)
             }
             return Velocity.Zero
         }

@@ -214,6 +214,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -4536,55 +4537,85 @@ private fun ChatMessageRow(
     var outboxPopoverEverOpened by remember(message.id) { mutableStateOf(false) }
     if (isOutboxMenuOpen) outboxPopoverEverOpened = true
 
-    // Swipe-right-to-quote gesture (only activates on rightward pull, leaves leftward drags untouched)
+    // Swipe-right-to-quote gesture (strictly right-only & direction-locked: yields immediately to
+    // vertical chat scrolling, leftward drags, and child horizontalScroll containers like tables/code)
     val swipeOffsetX = remember(message.id) { Animatable(0f) }
     val swipeThresholdPx = with(density) { 46.dp.toPx() }
     val swipeMaxPx = with(density) { 64.dp.toPx() }
     val swipeProgress = (swipeOffsetX.value / swipeThresholdPx).coerceIn(0f, 1f)
     val swipeModifier = if (hasCopyableContent) {
         Modifier.pointerInput(message.id, hasCopyableContent) {
-            var crossedThreshold = false
-            var pullingRight = false
-            detectHorizontalDragGestures(
-                onDragStart = {
-                    crossedThreshold = false
-                    pullingRight = false
-                },
-                onHorizontalDrag = { _, dragAmount ->
-                    if (!pullingRight && dragAmount > 2f) {
-                        pullingRight = true
-                    }
-                    if (pullingRight && (dragAmount > 0f || swipeOffsetX.value > 0f)) {
-                        val next = (swipeOffsetX.value + dragAmount * 0.58f).coerceIn(0f, swipeMaxPx)
-                        if (!crossedThreshold && next >= swipeThresholdPx) {
-                            crossedThreshold = true
-                            MintHaptics.thresholdPop(view)
-                        } else if (crossedThreshold && next < swipeThresholdPx * 0.7f) {
-                            crossedThreshold = false
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var totalDx = 0f
+                var totalDy = 0f
+                var lockedRight = false
+                var crossedThreshold = false
+                var releasedCleanly = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (lockedRight) {
+                                releasedCleanly = true
+                                val triggerQuote = swipeOffsetX.value >= swipeThresholdPx
+                                swipeScope.launch {
+                                    swipeOffsetX.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                                    )
+                                }
+                                if (triggerQuote) {
+                                    onQuoteMessageStable()
+                                }
+                            }
+                            break
                         }
-                        swipeScope.launch { swipeOffsetX.snapTo(next) }
+                        if (change.isConsumed) {
+                            break
+                        }
+                        val delta = change.positionChange()
+                        if (!lockedRight) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            val touchSlop = viewConfiguration.touchSlop
+                            if (abs(totalDy) > touchSlop || totalDx < -touchSlop) {
+                                break
+                            }
+                            if (totalDx > touchSlop && totalDx > abs(totalDy) * 1.25f) {
+                                lockedRight = true
+                                change.consume()
+                                val initialPull = ((totalDx - touchSlop) * 0.58f).coerceIn(0f, swipeMaxPx)
+                                if (initialPull >= swipeThresholdPx) {
+                                    crossedThreshold = true
+                                    MintHaptics.thresholdPop(view)
+                                }
+                                swipeScope.launch { swipeOffsetX.snapTo(initialPull) }
+                            }
+                        } else {
+                            change.consume()
+                            val next = (swipeOffsetX.value + delta.x * 0.58f).coerceIn(0f, swipeMaxPx)
+                            if (!crossedThreshold && next >= swipeThresholdPx) {
+                                crossedThreshold = true
+                                MintHaptics.thresholdPop(view)
+                            } else if (crossedThreshold && next < swipeThresholdPx * 0.7f) {
+                                crossedThreshold = false
+                            }
+                            swipeScope.launch { swipeOffsetX.snapTo(next) }
+                        }
                     }
-                },
-                onDragEnd = {
-                    val triggerQuote = pullingRight && swipeOffsetX.value >= swipeThresholdPx
-                    pullingRight = false
-                    swipeScope.launch {
-                        swipeOffsetX.animateTo(
-                            0f,
-                            spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-                        )
+                } finally {
+                    if (!releasedCleanly && (lockedRight || swipeOffsetX.value > 0f)) {
+                        swipeScope.launch {
+                            swipeOffsetX.animateTo(
+                                0f,
+                                spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+                            )
+                        }
                     }
-                    if (triggerQuote) {
-                        onQuoteMessageStable()
-                    }
-                },
-                onDragCancel = {
-                    pullingRight = false
-                    swipeScope.launch {
-                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium))
-                    }
-                },
-            )
+                }
+            }
         }
     } else {
         Modifier
