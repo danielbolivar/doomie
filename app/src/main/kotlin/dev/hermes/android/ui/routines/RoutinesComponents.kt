@@ -134,6 +134,7 @@ import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.SingleAgentPickerSheet
 import dev.hermes.android.ui.components.TintaElasticOverscrollContainer
+import dev.hermes.android.ui.components.TintaElasticOverscrollState
 import dev.hermes.android.ui.components.rememberTintaElasticOverscrollState
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.HermesMonoStyle
@@ -593,6 +594,7 @@ fun RoutinesListContent(
     runningRoutineIds: Set<String> = emptySet(),
     onEnterRoutines: () -> Unit = {},
     onCreateRoutine: (() -> Unit)? = null,
+    elasticOverscrollState: TintaElasticOverscrollState? = null,
 ) {
     val view = LocalView.current
     val colors = Tinta.colors
@@ -678,11 +680,12 @@ fun RoutinesListContent(
         }
 
         val agentsById = remember(agents) { agents.associateBy { it.id } }
-        val routinesElasticState = rememberTintaElasticOverscrollState(
+        val defaultRoutinesElasticState = rememberTintaElasticOverscrollState(
             allowTop = false,
             allowBottom = true,
             maxBottomDisp = 50.dp,
         )
+        val routinesElasticState = elasticOverscrollState ?: defaultRoutinesElasticState
         TintaElasticOverscrollContainer(
             state = routinesElasticState,
             modifier = Modifier

@@ -17,6 +17,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -242,8 +244,11 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -4472,21 +4477,29 @@ private fun ChatMessageRow(
     val density = LocalDensity.current
     val swipeScope = rememberCoroutineScope()
     val copyableText = message.voiceNote?.transcript?.takeIf { it.isNotBlank() } ?: message.text
-    val syntheticEvent = remember(message.author, message.text, message.voiceNote) {
-        if (message.author == MessageAuthor.USER && message.voiceNote == null) {
+    val kanbanNotification = remember(message.author, message.text, message.voiceNote) {
+        if ((message.author == MessageAuthor.USER || message.author == MessageAuthor.SYSTEM) && message.voiceNote == null) {
+            KanbanNotificationParser.parse(message.text)
+        } else {
+            null
+        }
+    }
+    val syntheticEvent = remember(message.author, message.text, message.voiceNote, kanbanNotification) {
+        if (message.author == MessageAuthor.USER && message.voiceNote == null && kanbanNotification == null) {
             SyntheticInternalEventClassifier.classify(message.text)
         } else {
             null
         }
     }
-    val interAgentRelay = remember(message.author, message.text, message.voiceNote, syntheticEvent) {
-        if (message.author == MessageAuthor.USER && message.voiceNote == null && syntheticEvent == null) {
+    val interAgentRelay = remember(message.author, message.text, message.voiceNote, kanbanNotification, syntheticEvent) {
+        if (message.author == MessageAuthor.USER && message.voiceNote == null && kanbanNotification == null && syntheticEvent == null) {
             InterAgentMessageParser.parse(message.text)
         } else {
             null
         }
     }
     val hasCopyableContent = message.author != MessageAuthor.SYSTEM &&
+        kanbanNotification == null &&
         syntheticEvent == null &&
         interAgentRelay == null &&
         !message.isStreaming &&
@@ -4705,7 +4718,13 @@ private fun ChatMessageRow(
                 .fillMaxWidth()
                 .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) },
         ) {
-    if (message.author == MessageAuthor.SYSTEM) {
+    if (kanbanNotification != null) {
+        KanbanNotificationPill(
+            messageId = message.id,
+            notification = kanbanNotification,
+            exactTimeLabel = exactTimeLabel,
+        )
+    } else if (message.author == MessageAuthor.SYSTEM) {
         val showSystemAvatar = message.senderId.isNotBlank() &&
             !message.senderId.equals("system", ignoreCase = true) &&
             !message.senderId.equals("user", ignoreCase = true)
@@ -6783,6 +6802,247 @@ private fun InterAgentRelayRow(
                             text = footerMeta,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = colors.inkDim,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KanbanNotificationPill(
+    messageId: String,
+    notification: KanbanTaskNotification,
+    exactTimeLabel: String,
+) {
+    val colors = Tinta.colors
+    val view = LocalView.current
+    val reducedMotion = LocalReducedMotion.current
+    var expanded by rememberSaveable("kanban_$messageId") { mutableStateOf(false) }
+
+    val statusColor = when (notification.status) {
+        KanbanNotificationStatus.COMPLETED -> colors.success
+        KanbanNotificationStatus.BLOCKED,
+        KanbanNotificationStatus.REVIEW,
+        -> colors.amber
+        KanbanNotificationStatus.FAILED -> colors.danger
+        KanbanNotificationStatus.OTHER -> colors.inkMuted
+    }
+    val statusLabel = when (notification.status) {
+        KanbanNotificationStatus.COMPLETED -> stringResource(R.string.chat_kanban_status_completed)
+        KanbanNotificationStatus.BLOCKED -> stringResource(R.string.chat_kanban_status_blocked)
+        KanbanNotificationStatus.FAILED -> stringResource(R.string.chat_kanban_status_failed)
+        KanbanNotificationStatus.REVIEW -> stringResource(R.string.chat_kanban_status_review)
+        KanbanNotificationStatus.OTHER -> notification.rawStatus
+            .takeIf { it.isNotBlank() }
+            ?.let { stringResource(R.string.chat_kanban_status_other, it) }
+            ?: stringResource(R.string.chat_kanban_status_updated)
+    }
+    val displayTitle = notification.title.ifBlank { notification.taskId }
+    val collapsedMeta = remember(notification.board, notification.displayAssignee, exactTimeLabel) {
+        listOf(
+            notification.board,
+            notification.displayAssignee,
+            exactTimeLabel,
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+    val expandedFooter = remember(notification.displayAssignee, notification.taskId, exactTimeLabel) {
+        listOf(
+            notification.displayAssignee,
+            notification.taskId,
+            exactTimeLabel,
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(if (reducedMotion) 0 else 180),
+        label = "kanban-notification-chevron",
+    )
+    val collapsedLine1 = remember(statusLabel, displayTitle, statusColor, colors.inkDim, colors.ink) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = statusColor, fontWeight = FontWeight.SemiBold)) {
+                append(statusLabel)
+            }
+            withStyle(SpanStyle(color = colors.inkDim)) {
+                append(" · ")
+            }
+            withStyle(SpanStyle(color = colors.ink, fontWeight = FontWeight.Medium)) {
+                append(displayTitle)
+            }
+        }
+    }
+
+    // Option 1: full-width centered matte Tinta system event card — zero borders, zero shadows
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .testTag("kanban_notification_row_$messageId"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.surface),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("kanban_notification_toggle_$messageId")
+                    .clickable {
+                        MintHaptics.tick(view)
+                        expanded = !expanded
+                    }
+                    .padding(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 11.dp,
+                        bottom = if (expanded) 6.dp else 11.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (!expanded) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Text(
+                            text = collapsedLine1,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = stringResource(R.string.chat_show_details),
+                            tint = colors.inkMuted,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer { rotationZ = chevronRotation },
+                        )
+                    }
+                    if (collapsedMeta.isNotBlank()) {
+                        Text(
+                            text = collapsedMeta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 15.dp),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(statusColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor),
+                            )
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = statusColor,
+                                maxLines = 1,
+                            )
+                        }
+                        if (notification.board.isNotBlank()) {
+                            Text(
+                                text = notification.board,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = stringResource(R.string.chat_hide_details),
+                            tint = colors.inkMuted,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer { rotationZ = chevronRotation },
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = if (reducedMotion) {
+                    EnterTransition.None
+                } else {
+                    expandVertically(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Top,
+                    ) + fadeIn(tween(180))
+                },
+                exit = if (reducedMotion) {
+                    ExitTransition.None
+                } else {
+                    shrinkVertically(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Top,
+                    ) + fadeOut(tween(130))
+                },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 12.dp)
+                        .testTag("kanban_notification_details_$messageId"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colors.ink,
+                    )
+                    if (notification.result.isNotBlank()) {
+                        Text(
+                            text = notification.result,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                lineHeight = 19.sp,
+                            ),
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    if (expandedFooter.isNotBlank()) {
+                        Text(
+                            text = expandedFooter,
+                            style = HermesMonoStyle.copy(fontSize = 11.sp),
+                            color = colors.inkDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

@@ -174,6 +174,7 @@ data class AppUiState(
     val projectSessions: Map<String, List<ProjectSessionSummary>> = emptyMap(),
     val routines: List<HermesRoutine> = emptyList(),
     val isLoadingRoutines: Boolean = false,
+    val isRefreshingHome: Boolean = false,
     val runningRoutineIds: Set<String> = emptySet(),
     val projectKanban: Map<String, ProjectKanbanState> = emptyMap(),
     val kanbanBoards: List<KanbanBoardSummary> = emptyList(),
@@ -1446,9 +1447,44 @@ class HermesRepository(
     // Catalog & Sessions
     // -------------------------------------------------------------------------
 
+    private val homeRefreshInFlight = AtomicBoolean(false)
+
     fun refreshCatalog() {
         scope.launch(ioDispatcher) {
             refreshCatalogInternal()
+        }
+    }
+
+    /**
+     * Explicit user-initiated pull-to-refresh from Home: resyncs conversations, agents,
+     * groups, projects, kanban boards, and routines from the gateway.
+     */
+    fun refreshHome() {
+        if (!homeRefreshInFlight.compareAndSet(false, true)) return
+        scope.launch(ioDispatcher) {
+            _state.update { it.copy(isRefreshingHome = true) }
+            try {
+                val st = _state.value
+                val serverUrl = st.settings.serverUrl.trim()
+                if (st.connectionState !is ConnectionState.Connected && serverUrl.isNotBlank()) {
+                    val token = runCatching { tokenVault.getAuthSession()?.accessToken }.getOrNull()
+                    val cleanUrl = HermesHttpClient.normalizeBaseUrl(serverUrl)
+                    runCatching { gateway.connect(cleanUrl, token) }
+                }
+                refreshCatalogInternal(
+                    changedProfilesFilter = emptySet(),
+                    includeBackgroundExtras = false,
+                )
+                kotlinx.coroutines.coroutineScope {
+                    launch { runCatching { refreshOpenGroupSessionsInternal() } }
+                    launch { runCatching { refreshActiveProjectsInternal() } }
+                    launch { runCatching { refreshRoutinesInternal() } }
+                    launch { runCatching { refreshKanbanBoardsInternal() } }
+                }
+            } finally {
+                _state.update { it.copy(isRefreshingHome = false) }
+                homeRefreshInFlight.set(false)
+            }
         }
     }
 
@@ -1513,6 +1549,7 @@ class HermesRepository(
     private suspend fun refreshCatalogInternal(
         changedProfilesFilter: Set<String>? = null,
         notifyOnDetectedUpdates: Boolean = false,
+        includeBackgroundExtras: Boolean = true,
     ) {
         val currentState = _state.value
         val prevAgentsById = currentState.agents.associateBy { it.id }
@@ -1697,9 +1734,11 @@ class HermesRepository(
         }
 
         // Refresh Routines & available Kanban boards in background without blocking chat catalog
-        scope.launch(ioDispatcher) {
-            refreshRoutinesInternal()
-            refreshKanbanBoardsInternal()
+        if (includeBackgroundExtras) {
+            scope.launch(ioDispatcher) {
+                refreshRoutinesInternal()
+                refreshKanbanBoardsInternal()
+            }
         }
     }
 

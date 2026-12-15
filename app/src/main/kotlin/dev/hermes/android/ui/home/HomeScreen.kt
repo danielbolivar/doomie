@@ -86,6 +86,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -95,6 +96,7 @@ import androidx.compose.material.icons.rounded.ViewKanban
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -253,6 +255,8 @@ fun HomeScreen(
     onTogglePin: (String) -> Unit,
     onMarkAsRead: (String) -> Unit = {},
     onToggleAgentMute: (String) -> Unit = {},
+    isRefreshingHome: Boolean = false,
+    onRefreshHome: (() -> Unit)? = null,
     onRefreshCatalog: () -> Unit = {},
     onPinToHomeScreen: (HomeListItem) -> Unit = {},
     onCreateGroup: (name: String, memberIds: List<String>, context: String?) -> Unit = { _, _, _ -> },
@@ -325,6 +329,17 @@ fun HomeScreen(
     var showCreateRoutineSheet by rememberSaveable { mutableStateOf(false) }
     var dockWidthPx by remember { mutableIntStateOf(0) }
 
+    val triggerHomeRefresh: () -> Unit = {
+        if (!isRefreshingHome) {
+            if (onRefreshHome != null) {
+                onRefreshHome()
+            } else {
+                onRefreshCatalog()
+                onRefreshRoutines()
+            }
+        }
+    }
+
     val homeElasticState = rememberTintaElasticOverscrollState(
         allowTop = true,
         allowBottom = true,
@@ -333,8 +348,7 @@ fun HomeScreen(
         topThresholdDisp = 42.dp,
         onTopThresholdCrossed = { MintHaptics.thresholdPop(view) },
         onTopThresholdRelease = {
-            searchScopeName = (if (activeFilter == HomeFilter.ROUTINES) HomeFilter.ALL else activeFilter).name
-            searchOpen = true
+            triggerHomeRefresh()
         },
     )
 
@@ -488,6 +502,7 @@ fun HomeScreen(
                         runningRoutineIds = runningRoutineIds,
                         onEnterRoutines = onEnterRoutines,
                         onCreateRoutine = { showCreateRoutineSheet = true },
+                        elasticOverscrollState = homeElasticState,
                     )
                     return@HorizontalPager
                 }
@@ -823,13 +838,19 @@ fun HomeScreen(
             }
         }
 
-        // Elastic pull-to-search Spotlight hint pill emerging inside the opened top space
+        // Elastic pull-to-refresh pill emerging inside the opened top space (borderless, zero shadow)
         val topPullPx = homeElasticState.topPullDispPx
         val pullProgress = (topPullPx / homeElasticState.topThresholdDispPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        if (!searchOpen && pullProgress > 0.14f) {
-            val ready = homeElasticState.isTopThresholdReached
-            val pillAlpha = ((pullProgress - 0.14f) / 0.55f).coerceIn(0f, 1f)
-            val pillScale = 0.86f + 0.14f * pullProgress
+        val showRefreshPill = !searchOpen && (isRefreshingHome || pullProgress > 0.14f)
+        if (showRefreshPill) {
+            val ready = !isRefreshingHome && homeElasticState.isTopThresholdReached
+            val pillAlpha = if (isRefreshingHome) 1f else ((pullProgress - 0.14f) / 0.55f).coerceIn(0f, 1f)
+            val pillScale = if (isRefreshingHome) 1f else (0.86f + 0.14f * pullProgress)
+            val pillTranslationY = if (isRefreshingHome) {
+                4f
+            } else {
+                (topPullPx * 0.18f - 6f).coerceIn(-6f, 12f)
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -839,35 +860,44 @@ fun HomeScreen(
                         alpha = pillAlpha
                         scaleX = pillScale
                         scaleY = pillScale
-                        translationY = (topPullPx * 0.18f - 6f).coerceIn(-6f, 12f)
-                    },
+                        translationY = pillTranslationY
+                    }
+                    .testTag("home_pull_refresh_indicator"),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (ready) colors.primary else colors.surfaceElevated,
-                    shadowElevation = 4.dp,
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (ready) colors.primary else colors.surfaceElevated)
+                        .padding(horizontal = 13.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    if (isRefreshingHome) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.8.dp,
+                            color = colors.ink,
+                            trackColor = colors.surface3,
+                        )
+                    } else {
                         Icon(
-                            imageVector = Icons.Rounded.Search,
+                            imageVector = Icons.Rounded.Refresh,
                             contentDescription = null,
                             tint = if (ready) colors.onPrimary else colors.inkSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = if (ready) {
-                                stringResource(R.string.home_release_to_search)
-                            } else {
-                                stringResource(R.string.home_pull_to_search)
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = if (ready) colors.onPrimary else colors.inkSecondary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .graphicsLayer { rotationZ = pullProgress * 180f },
                         )
                     }
+                    Text(
+                        text = when {
+                            isRefreshingHome -> stringResource(R.string.home_refreshing)
+                            ready -> stringResource(R.string.home_release_to_refresh)
+                            else -> stringResource(R.string.home_pull_to_refresh)
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (ready) colors.onPrimary else colors.inkSecondary,
+                    )
                 }
             }
         }

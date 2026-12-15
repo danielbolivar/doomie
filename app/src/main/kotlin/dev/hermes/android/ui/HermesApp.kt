@@ -881,6 +881,8 @@ fun HermesApp(
                         onTogglePin = repository::togglePin,
                         onMarkAsRead = repository::markAsRead,
                         onToggleAgentMute = repository::toggleAgentNotification,
+                        isRefreshingHome = state.isRefreshingHome,
+                        onRefreshHome = repository::refreshHome,
                         onRefreshCatalog = repository::refreshCatalog,
                         onPinToHomeScreen = { item ->
                             DoomieShortcuts.requestPinHomeItemShortcut(

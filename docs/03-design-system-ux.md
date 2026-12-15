@@ -170,7 +170,7 @@ flowchart TD
   - 5 tabs: **`All` · `Agents` · `Groups` · `Projects` · `Routines`**. Only the active tab expands its label on `surfaceElevated`; inactive tabs show icons only.
   - **Active-tab tap:** scrolls smoothly to top; if already at top, jumps to the next unread conversation.
   - **`+` button:** rotates smoothly `0° → 45°` and reveals **Speed-Dial Pills** (`New agent`, `New group`, `New project`, `New routine`) aligned directly above the `+` button, each opening a **full-screen** create view.
-- **Pull-to-Search (iOS Spotlight gesture):** Pulling down from the top of the list crosses a tactile threshold (`MintHaptics.thresholdPop`) and opens `FocusedSearchOverlay` with keyboard ready — keeping Home mounted beneath so tab scroll positions are never lost.
+- **Pull-to-Refresh (elastic Tinta gesture):** Pulling down from the top of any Home tab (All, Agents, Groups, Projects, Routines) crosses a tactile threshold (`MintHaptics.thresholdPop`), reveals a borderless zero-shadow refresh pill, and resyncs conversations, agents, groups, projects, and routines from the gateway. Universal search remains accessible via the top search button (`home_search_button`).
 - **Chronological recency ordering (`All` & tabs):** Pinned items stay on top (ordered by most recent), and all other conversations across agents, groups, and projects sort strictly by **most recent activity first** (`lastActivityEpochMillis`) — never bucketed by entity type.
 
 ### 5.2. Unified Full-Bleed Horizontal Band Spotlight + Finger-Anchored Popover (Home, Routines & Chat)
@@ -244,7 +244,7 @@ All five Android home screen widgets share a single flat `SurfaceCard` (`#141416
 | Switch toggle | Smooth thumb + colour tween (`160 ms`) | `toggle(checked)` (`TOGGLE_ON` / `TOGGLE_OFF` on API 34+, fallback `CLOCK_TICK`) |
 | Segmented control / Dock / S3 stage | Physics-driven sliding spring thumb (`dampingRatio = 0.80f`, `StiffnessMediumLow`, or 1:1 pager-synced in `Chats \| Board`) + `AnimatedContent` description crossfade | `segmentTick()` (`SEGMENT_TICK` on API 34+, fallback `CLOCK_TICK`) |
 | Long-press Spotlight + Popover | Borderless `18 dp` elevated surface, spring `0.91 → 1.0` enter & `120 ms` fade/scale exit (never abrupt unmount) | `longPress()` (`LONG_PRESS`) |
-| Pull-to-Search / Swipe-to-Quote threshold | Rubber-band drag + spring snap back | `thresholdPop()` (`GESTURE_THRESHOLD_ACTIVATE`) |
+| Pull-to-Refresh / Swipe-to-Quote threshold | Rubber-band drag + spring snap back | `thresholdPop()` (`GESTURE_THRESHOLD_ACTIVATE`) |
 | Select overlay & Fullscreen image viewer | `fadeIn + scaleIn(0.96)` / `fadeOut + scaleOut(0.97)`; animated double-tap zoom & swipe-down spring-back | `tap()` / `confirm()` on Copy |
 | Predictive Back cancel | Spring recovery back to `translationX = 0f, scale = 1f` | none |
 | Chevrons & expandable sections | Smooth `rotationZ` (`0° → 90°/180°`) + top-anchored `AnimatedVisibility` (`expandFrom = Alignment.Top`, `shrinkTowards = Alignment.Top`) so closing text never drops downward | `tick()` (`CLOCK_TICK`) |

@@ -82,14 +82,15 @@
     <string name="cd_pinned">Pinned</string>
     <string name="cd_muted">Muted</string>
 
-    <!-- Home, Morph Dock, Spotlight Search & Pull-to-Search -->
+    <!-- Home, Morph Dock, Spotlight Search & Pull-to-Refresh -->
     <string name="home_tab_all">All</string>
     <string name="home_tab_agents">Agents</string>
     <string name="home_tab_groups">Groups</string>
     <string name="home_tab_projects">Projects</string>
     <string name="home_tab_routines">Routines</string>
-    <string name="home_pull_to_search">Pull to search</string>
-    <string name="home_release_to_search">Release to search</string>
+    <string name="home_pull_to_refresh">Pull to refresh</string>
+    <string name="home_release_to_refresh">Release to refresh</string>
+    <string name="home_refreshing">Refreshing…</string>
     <string name="home_offline_banner">Can\'t reach your server. Retrying…</string>
     <string name="home_update_ready">Version %1$s is ready</string>
     <string name="home_empty_title">Nothing here yet.</string>
@@ -197,6 +198,12 @@
     <string name="chat_event_routine_callback">Routine update</string>
     <string name="chat_event_system_note">System note</string>
     <string name="chat_event_completed_count">%1$d completed</string>
+    <string name="chat_kanban_status_completed">Task completed</string>
+    <string name="chat_kanban_status_blocked">Task blocked</string>
+    <string name="chat_kanban_status_failed">Task failed</string>
+    <string name="chat_kanban_status_review">Task in review</string>
+    <string name="chat_kanban_status_updated">Task update</string>
+    <string name="chat_kanban_status_other">Task %1$s</string>
     <string name="chat_tag_urgent">Urgent</string>
     <string name="chat_tag_routine">Routine</string>
     <string name="chat_gallery_you">You</string>

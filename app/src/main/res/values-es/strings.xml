@@ -82,14 +82,15 @@
     <string name="cd_pinned">Fijado</string>
     <string name="cd_muted">Silenciado</string>
 
-    <!-- Inicio, Morph Dock, Búsqueda Spotlight y Pull-to-Search -->
+    <!-- Inicio, Morph Dock, Búsqueda Spotlight y Pull-to-Refresh -->
     <string name="home_tab_all">Todo</string>
     <string name="home_tab_agents">Agentes</string>
     <string name="home_tab_groups">Grupos</string>
     <string name="home_tab_projects">Proyectos</string>
     <string name="home_tab_routines">Rutinas</string>
-    <string name="home_pull_to_search">Desliza para buscar</string>
-    <string name="home_release_to_search">Suelta para buscar</string>
+    <string name="home_pull_to_refresh">Desliza para actualizar</string>
+    <string name="home_release_to_refresh">Suelta para actualizar</string>
+    <string name="home_refreshing">Actualizando…</string>
     <string name="home_offline_banner">No se puede conectar con el servidor. Reintentando…</string>
     <string name="home_update_ready">La versión %1$s está lista</string>
     <string name="home_empty_title">Nada por aquí todavía.</string>
@@ -197,6 +198,12 @@
     <string name="chat_event_routine_callback">Evento de rutina</string>
     <string name="chat_event_system_note">Nota del sistema</string>
     <string name="chat_event_completed_count">%1$d completados</string>
+    <string name="chat_kanban_status_completed">Tarea completada</string>
+    <string name="chat_kanban_status_blocked">Tarea bloqueada</string>
+    <string name="chat_kanban_status_failed">Tarea fallida</string>
+    <string name="chat_kanban_status_review">Tarea en revisión</string>
+    <string name="chat_kanban_status_updated">Actualización de tarea</string>
+    <string name="chat_kanban_status_other">Tarea %1$s</string>
     <string name="chat_tag_urgent">Urgente</string>
     <string name="chat_tag_routine">Rutina</string>
     <string name="chat_gallery_you">Tú</string>

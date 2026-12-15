@@ -206,7 +206,7 @@ class TintaElasticOverscrollState internal constructor(
     val offsetPx: Float
         get() = if (reducedMotion) 0f else offsetAnim.value
 
-    /** Logical downward pull displacement in pixels (always populated even in reduced motion so Pull-to-Search works). */
+    /** Logical downward pull displacement in pixels (always populated even in reduced motion so pull-to-refresh works). */
     val topPullDispPx: Float
         get() = if (offsetAnim.value > 0f) offsetAnim.value else 0f
 
@@ -222,14 +222,18 @@ class TintaElasticOverscrollState internal constructor(
     }
 
     internal fun releaseSpring(triggerAction: Boolean) {
-        val hadDisplacement = rawAccumulatedPx != 0f || abs(offsetAnim.value) > 0.5f
-        val shouldTrigger = triggerAction && topThresholdDispPx > 0f && offsetAnim.value >= topThresholdDispPx
+        val hadRawDrag = rawAccumulatedPx != 0f
+        val hadDisplacement = hadRawDrag || abs(offsetAnim.value) > 0.5f
+        val shouldTrigger = triggerAction &&
+            hadRawDrag &&
+            topThresholdDispPx > 0f &&
+            offsetAnim.value >= topThresholdDispPx
         rawAccumulatedPx = 0f
         crossedTopThreshold = false
         if (shouldTrigger) {
             onTopThresholdReleaseProvider()?.invoke()
         }
-        if (hadDisplacement) {
+        if (hadDisplacement && (hadRawDrag || !offsetAnim.isRunning)) {
             scope.launch {
                 offsetAnim.animateTo(
                     targetValue = 0f,
