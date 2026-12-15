@@ -691,10 +691,15 @@ fun ChatScreen(
     }
     var unreadWhileScrolledUp by remember(session.id) { mutableIntStateOf(0) }
     var forceScrollNextUpdate by remember(session.id) { mutableStateOf(false) }
+    var sendScrollNonce by remember(session.id) { mutableIntStateOf(0) }
     val hasPendingInitialFocus = !initialSearchFocusHandled
     var stickToBottom by remember(session.id) {
         mutableStateOf(savedScrollPosition == null && !hasPendingInitialFocus)
     }
+    var userScrolledUp by remember(session.id) {
+        mutableStateOf(savedScrollPosition != null)
+    }
+    var isProgrammaticAutoScroll by remember(session.id) { mutableStateOf(false) }
     var initialPositioned by remember(session.id) { mutableStateOf(savedScrollPosition != null) }
 
     val canScrollForward by remember {
@@ -707,38 +712,91 @@ fun ChatScreen(
         derivedStateOf { listState.layoutInfo.totalItemsCount > 0 }
     }
     val isAtBottom = !canScrollForward
+    val nearBottomThresholdPx = remember(density) { with(density) { 96.dp.roundToPx() } }
+
+    suspend fun scrollToChatBottom(smooth: Boolean, waitForFrame: Boolean = true) {
+        isProgrammaticAutoScroll = true
+        try {
+            if (waitForFrame) {
+                withFrameNanos { }
+            }
+            if (userScrolledUp || isDictating) return
+            val targetIdx = maxOf(
+                totalListItems - 1,
+                listState.layoutInfo.totalItemsCount - 1,
+            ).coerceAtLeast(0)
+            val targetOffset = if (session.pendingClarify != null) 0 else 100_000
+            if (session.pendingClarify != null) {
+                if (smooth) {
+                    listState.animateScrollToItem(targetIdx, 0)
+                } else {
+                    listState.scrollToItem(targetIdx, 0)
+                }
+            } else if (!smooth) {
+                listState.scrollToItem(targetIdx, targetOffset)
+            } else {
+                val smoothSpec = tween<Float>(
+                    durationMillis = 220,
+                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                )
+                val tailVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == targetIdx }
+                if (tailVisible != null) {
+                    val targetBottom = tailVisible.offset + tailVisible.size + listState.layoutInfo.afterContentPadding
+                    val delta = (targetBottom - listState.layoutInfo.viewportEndOffset).toFloat()
+                    if (delta > 1f) {
+                        listState.animateScrollBy(delta, animationSpec = smoothSpec)
+                    }
+                } else {
+                    listState.animateScrollToItem(targetIdx, 0)
+                    val settledTail = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == targetIdx }
+                    if (settledTail != null) {
+                        val targetBottom = settledTail.offset + settledTail.size + listState.layoutInfo.afterContentPadding
+                        val remaining = (targetBottom - listState.layoutInfo.viewportEndOffset).toFloat()
+                        if (remaining > 1f) {
+                            listState.animateScrollBy(
+                                remaining,
+                                animationSpec = tween(
+                                    durationMillis = 180,
+                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            // Second-frame settle: ensure newly measured Markdown, media, or GroupLiveChorusIndicator
+            // stays flush at the bottom unless the user began scrolling up.
+            withFrameNanos { }
+            if (listState.canScrollForward && stickToBottom && !userScrolledUp && !isDictating) {
+                val settledLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                listState.scrollToItem(settledLastIdx, targetOffset)
+            }
+        } finally {
+            isProgrammaticAutoScroll = false
+        }
+    }
 
     // Ensure first open without a saved position or search focus lands cleanly at the absolute bottom
     LaunchedEffect(session.id) {
         if (savedScrollPosition == null && !hasPendingInitialFocus && totalListItems > 0) {
-            val targetOffset = if (session.pendingClarify != null) 0 else 100_000
-            listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
+            scrollToChatBottom(smooth = false, waitForFrame = false)
         }
         initialPositioned = true
     }
 
-    var wasStreaming by remember(session.id) { mutableStateOf(session.isStreaming) }
-    LaunchedEffect(session.isStreaming) {
-        if (wasStreaming && !session.isStreaming) {
+    val isLiveTurnActive = session.isStreaming || showGroupLiveChorus
+    var wasTurnActive by remember(session.id) { mutableStateOf(isLiveTurnActive) }
+    LaunchedEffect(isLiveTurnActive) {
+        if (wasTurnActive && !isLiveTurnActive) {
             if (session.messages.lastOrNull()?.author == MessageAuthor.AGENT) {
                 MintHaptics.tick(view)
             }
-            if (stickToBottom && !isDictating && !listState.isScrollInProgress && totalListItems > 0) {
-                // Wait one layout frame so final markdown/collapsed tools finish measuring before scrolling
-                withFrameNanos { }
-                if (listState.isScrollInProgress || isDictating) {
-                    wasStreaming = session.isStreaming
-                    return@LaunchedEffect
-                }
-                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                val targetOffset = if (session.pendingClarify != null) 0 else 100_000
-                listState.animateScrollToItem(lastIdx, targetOffset)
-                if (listState.canScrollForward && !listState.isScrollInProgress && !isDictating) {
-                    listState.scrollToItem(lastIdx, targetOffset)
-                }
+            val isUserScrolling = listState.isScrollInProgress && !isProgrammaticAutoScroll
+            if (stickToBottom && !userScrolledUp && !isDictating && !isUserScrolling && totalListItems > 0) {
+                scrollToChatBottom(smooth = true, waitForFrame = true)
             }
         }
-        wasStreaming = session.isStreaming
+        wasTurnActive = isLiveTurnActive
     }
 
     LaunchedEffect(isAtBottom) {
@@ -803,11 +861,12 @@ fun ChatScreen(
 
     // Persist exact reading position when scrolled up, or clear (-1) when at the bottom
     LaunchedEffect(listState.isScrollInProgress, initialPositioned) {
-        if (initialPositioned && !listState.isScrollInProgress && listState.layoutInfo.totalItemsCount > 0) {
+        if (initialPositioned && !listState.isScrollInProgress && !isProgrammaticAutoScroll && listState.layoutInfo.totalItemsCount > 0) {
             if (!listState.canScrollForward) {
                 stickToBottom = true
+                userScrolledUp = false
                 onSaveScrollPosition(-1, 0)
-            } else {
+            } else if (!stickToBottom) {
                 onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
             }
         }
@@ -818,7 +877,7 @@ fun ChatScreen(
                 onDraftChanged(latestDraft)
             }
             if (initialPositioned && listState.layoutInfo.totalItemsCount > 0) {
-                if (!listState.canScrollForward) {
+                if (!listState.canScrollForward || stickToBottom) {
                     onSaveScrollPosition(-1, 0)
                 } else {
                     onSaveScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
@@ -828,7 +887,7 @@ fun ChatScreen(
     }
 
     // Swipe-down to smoothly dismiss keyboard and yield auto-scroll when user scrolls up
-    val dismissKeyboardConnection = remember(keyboardController) {
+    val dismissKeyboardConnection = remember(session.id, keyboardController) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
@@ -837,6 +896,7 @@ fun ChatScreen(
                     }
                     if (available.y > 4f) {
                         stickToBottom = false
+                        userScrolledUp = true
                     }
                 }
                 return Offset.Zero
@@ -860,8 +920,10 @@ fun ChatScreen(
             MintHaptics.voiceSend(view)
             isDictating = false
             isVoiceLocked = true
+            userScrolledUp = false
             stickToBottom = true
             forceScrollNextUpdate = true
+            sendScrollNonce += 1
             onSendVoiceNote()
         } else {
             MintHaptics.confirm(view)
@@ -992,33 +1054,84 @@ fun ChatScreen(
     }
 
     var previousTotalItems by remember(session.id) { mutableIntStateOf(totalListItems) }
+    var previousTailKey by remember(session.id) { mutableStateOf(timelineItems.lastOrNull()?.itemKey) }
+    var previousLastMsgId by remember(session.id) { mutableStateOf(lastMessage?.id) }
+    var previousLastMsgLen by remember(session.id) { mutableIntStateOf(lastMessage?.text?.length ?: 0) }
+    val tailItemKey = timelineItems.lastOrNull()?.itemKey
     val lastMsgId = lastMessage?.id
     val lastMsgLen = lastMessage?.text?.length ?: 0
+    val lastMsgThinkingLen = lastMessage?.thinkingText?.length ?: 0
     val lastMsgToolsCount = lastMessage?.toolSteps?.size ?: 0
+    val lastMsgAttachmentsCount = lastMessage?.attachments?.size ?: 0
+    val groupChorusSignature = remember(showGroupLiveChorus, activeGroupMembers, session.activeToolLabel) {
+        buildGroupAutoScrollSignature(
+            showGroupLiveChorus = showGroupLiveChorus,
+            activeGroupMembers = activeGroupMembers,
+            activeToolLabel = session.activeToolLabel,
+        )
+    }
     LaunchedEffect(
         totalListItems,
+        tailItemKey,
         lastMsgId,
         lastMsgLen,
+        lastMsgThinkingLen,
         lastMsgToolsCount,
+        lastMsgAttachmentsCount,
         session.isStreaming,
+        groupChorusSignature,
         session.pendingApproval?.requestId,
         session.pendingClarify?.requestId,
+        sendScrollNonce,
     ) {
         val delta = totalListItems - previousTotalItems
         val wasEmpty = previousTotalItems == 0
+        val tailChanged = tailItemKey != previousTailKey || lastMsgId != previousLastMsgId
+        val isLiveStreamingGrowth = !tailChanged &&
+            lastMsgId != null &&
+            lastMsgId == previousLastMsgId &&
+            (lastMsgLen > previousLastMsgLen || lastMessage?.isStreaming == true)
         previousTotalItems = totalListItems
-        if (totalListItems > 0) {
-            val allowAutoScroll = forceScrollNextUpdate ||
-                ((stickToBottom || (wasEmpty && savedScrollPosition == null)) &&
-                    !listState.isScrollInProgress &&
-                    !isDictating)
-            if (allowAutoScroll) {
+        previousTailKey = tailItemKey
+        previousLastMsgId = lastMsgId
+        previousLastMsgLen = lastMsgLen
+
+        val isUserScrolling = listState.isScrollInProgress && !isProgrammaticAutoScroll
+        val decision = computeChatAutoScrollDecision(
+            totalListItems = totalListItems,
+            deltaItems = delta,
+            wasEmpty = wasEmpty,
+            hasSavedScrollPosition = savedScrollPosition != null,
+            forceScroll = forceScrollNextUpdate,
+            stickToBottom = stickToBottom,
+            userScrolledUp = userScrolledUp,
+            isNearBottom = isLazyListNearBottom(listState, nearBottomThresholdPx),
+            isUserScrollInProgress = isUserScrolling,
+            isDictating = isDictating,
+            isGroupChat = session.kind == HomeItemKind.GROUP,
+            tailChanged = tailChanged,
+            isLiveStreamingGrowth = isLiveStreamingGrowth,
+        )
+        when (decision.mode) {
+            ChatAutoScrollMode.INSTANT -> {
                 forceScrollNextUpdate = false
+                userScrolledUp = false
                 stickToBottom = true
-                val targetOffset = if (session.pendingClarify != null) 0 else 100_000
-                listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
-            } else if (delta > 0) {
-                unreadWhileScrolledUp += delta
+                scrollToChatBottom(
+                    smooth = false,
+                    waitForFrame = delta != 0 || tailChanged || wasEmpty || session.kind == HomeItemKind.GROUP,
+                )
+            }
+            ChatAutoScrollMode.SMOOTH -> {
+                forceScrollNextUpdate = false
+                userScrolledUp = false
+                stickToBottom = true
+                scrollToChatBottom(smooth = true, waitForFrame = true)
+            }
+            ChatAutoScrollMode.NONE -> {
+                if (decision.incrementUnreadBy > 0) {
+                    unreadWhileScrolledUp += decision.incrementUnreadBy
+                }
             }
         }
     }
@@ -1302,6 +1415,7 @@ fun ChatScreen(
         )
         if (exactLazyIndex < 0) return false
         stickToBottom = false
+        userScrolledUp = true
         activeActionMessageId = null
 
         val viewportHeight = listState.layoutInfo.viewportSize.height
@@ -1337,9 +1451,9 @@ fun ChatScreen(
             // Matched conversation title rather than message text: clear highlight and land normally at bottom
             activeHighlightQuery = ""
             stickToBottom = true
+            userScrolledUp = false
             if (totalListItems > 0) {
-                val targetOffset = if (session.pendingClarify != null) 0 else 100_000
-                listState.scrollToItem((totalListItems - 1).coerceAtLeast(0), targetOffset)
+                scrollToChatBottom(smooth = false, waitForFrame = false)
             }
         }
     }
@@ -1375,6 +1489,7 @@ fun ChatScreen(
             )
             if (idx >= 0) {
                 stickToBottom = false
+                userScrolledUp = true
                 highlightedMessageId = firstMatchId
                 highlightPulseTick++
                 listState.animateScrollToItem(idx)
@@ -1398,6 +1513,7 @@ fun ChatScreen(
         if (lazyIdx >= 0) {
             MintHaptics.tick(view)
             stickToBottom = false
+            userScrolledUp = true
             highlightedMessageId = targetId
             highlightPulseTick++
             scope.launch { listState.animateScrollToItem(lazyIdx) }
@@ -1409,8 +1525,10 @@ fun ChatScreen(
         val hasAttachmentsOrKanban = session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
         if (currentDraft.isBlank() && !hasAttachmentsOrKanban) return
         MintHaptics.tick(view)
+        userScrolledUp = false
         stickToBottom = true
         forceScrollNextUpdate = true
+        sendScrollNonce += 1
         if (session.kind == HomeItemKind.GROUP) {
             val resolvedMentions = resolveGroupMentions(currentDraft, session.groupMembers)
             onSendMessage(currentDraft, resolvedMentions)
@@ -1490,8 +1608,10 @@ fun ChatScreen(
             activeHighlightQuery = ""
             searchFocusedMessageId = null
             trackedMentions.clear()
+            userScrolledUp = false
             stickToBottom = true
             forceScrollNextUpdate = true
+            sendScrollNonce += 1
             onSendMessage(payload, resolvedMentions)
         }
     }
@@ -3597,6 +3717,7 @@ fun ChatScreen(
                         .clickable(interactionSource = jumpInteraction, indication = null) {
                             MintHaptics.tap(view)
                             unreadWhileScrolledUp = 0
+                            userScrolledUp = false
                             stickToBottom = true
                             scope.launch {
                                 val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
@@ -10103,6 +10224,104 @@ internal fun shouldAutoScrollOnViewportShrink(
     } else {
         ViewportShrinkScrollAction.COMPENSATE_BY_DELTA
     }
+}
+
+internal enum class ChatAutoScrollMode {
+    NONE,
+    INSTANT,
+    SMOOTH,
+}
+
+internal data class ChatAutoScrollDecision(
+    val mode: ChatAutoScrollMode,
+    val incrementUnreadBy: Int = 0,
+)
+
+/**
+ * Stable signature for group live-chorus / member streaming activity so the Chat auto-scroll
+ * effect also triggers when group agents begin thinking, writing, or running tools.
+ */
+internal fun buildGroupAutoScrollSignature(
+    showGroupLiveChorus: Boolean,
+    activeGroupMembers: List<GroupMemberStatus>,
+    activeToolLabel: String?,
+): String {
+    if (!showGroupLiveChorus) return "idle"
+    val membersPart = activeGroupMembers.joinToString(",") { "${it.agentId}:${it.mood.name}" }
+    return "live|$membersPart|${activeToolLabel.orEmpty()}"
+}
+
+/**
+ * Returns true when the LazyColumn is at or within [thresholdPx] of its bottom edge.
+ */
+internal fun isLazyListNearBottom(
+    listState: LazyListState,
+    thresholdPx: Int,
+): Boolean {
+    if (!listState.canScrollForward) return true
+    val layoutInfo = listState.layoutInfo
+    val totalCount = layoutInfo.totalItemsCount
+    if (totalCount <= 0) return true
+    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull() ?: return false
+    if (lastVisible.index < totalCount - 1) return false
+    val tailBottom = lastVisible.offset + lastVisible.size + layoutInfo.afterContentPadding
+    val remainingPx = tailBottom - layoutInfo.viewportEndOffset
+    return remainingPx <= thresholdPx
+}
+
+/**
+ * Pure auto-scroll decision for both 1:1 and Group chats:
+ * - User send (`forceScroll`) always scrolls immediately to the bottom.
+ * - Active user scrolling or voice dictation is never interrupted.
+ * - When following the bottom (or near bottom without having scrolled up), 1:1 token streaming
+ *   tracks at 120Hz via INSTANT scroll while Group turns / new replies follow via SMOOTH scroll.
+ */
+internal fun computeChatAutoScrollDecision(
+    totalListItems: Int,
+    deltaItems: Int,
+    wasEmpty: Boolean,
+    hasSavedScrollPosition: Boolean,
+    forceScroll: Boolean,
+    stickToBottom: Boolean,
+    userScrolledUp: Boolean,
+    isNearBottom: Boolean,
+    isUserScrollInProgress: Boolean,
+    isDictating: Boolean,
+    isGroupChat: Boolean,
+    tailChanged: Boolean,
+    isLiveStreamingGrowth: Boolean,
+): ChatAutoScrollDecision {
+    if (totalListItems <= 0) {
+        return ChatAutoScrollDecision(ChatAutoScrollMode.NONE)
+    }
+    if (forceScroll) {
+        return ChatAutoScrollDecision(ChatAutoScrollMode.INSTANT)
+    }
+    if (isUserScrollInProgress || isDictating) {
+        return ChatAutoScrollDecision(
+            mode = ChatAutoScrollMode.NONE,
+            incrementUnreadBy = deltaItems.coerceAtLeast(0),
+        )
+    }
+    val shouldFollowBottom = stickToBottom ||
+        (!userScrolledUp && isNearBottom) ||
+        (wasEmpty && !hasSavedScrollPosition)
+    if (!shouldFollowBottom) {
+        return ChatAutoScrollDecision(
+            mode = ChatAutoScrollMode.NONE,
+            incrementUnreadBy = deltaItems.coerceAtLeast(0),
+        )
+    }
+    if (wasEmpty) {
+        return ChatAutoScrollDecision(ChatAutoScrollMode.INSTANT)
+    }
+    if (isLiveStreamingGrowth && deltaItems == 0 && !tailChanged) {
+        return ChatAutoScrollDecision(ChatAutoScrollMode.INSTANT)
+    }
+    if (isGroupChat || deltaItems > 0 || tailChanged) {
+        return ChatAutoScrollDecision(ChatAutoScrollMode.SMOOTH)
+    }
+    return ChatAutoScrollDecision(ChatAutoScrollMode.INSTANT)
 }
 
 /**
