@@ -166,7 +166,7 @@ flowchart TD
 
 ### 5.1. Home & D5-D Morph Dock (`HomeScreen`)
 - **Top bar:** `"Doomie"` title left; Search & Settings icons right.
-- **D5-D Morph Dock (centered, borderless `surface` capsule):**
+- **D5-D Morph Dock (centered floating `surface` capsule with hairline border & subtle elevation shadow, zero bottom scrim):**
   - 5 tabs: **`All` · `Agents` · `Groups` · `Projects` · `Routines`**. Only the active tab expands its label on `surfaceElevated`; inactive tabs show icons only.
   - **Active-tab tap:** scrolls smoothly to top; if already at top, jumps to the next unread conversation.
   - **`+` button:** rotates smoothly `0° → 45°` and reveals **Speed-Dial Pills** (`New agent`, `New group`, `New project`, `New routine`) aligned directly above the `+` button, each opening a **full-screen** create view.
@@ -194,7 +194,7 @@ flowchart TD
   - **Session History active band:** Inside the agent session history sheet, sessions render as flat edge-to-edge rows separated by `0.75 dp` hairlines with the active session marked by a full-bleed translucent `accent` band.
   - **Synthetic internal events (`Option A`) & Inter-Agent Handoffs (`Option 4`):** Machine-authored callbacks (`[ASYNC DELEGATION ...]`, `[IMPORTANT: Background ...]`, `[CONTEXT COMPACTION ...]`, etc.) and inter-agent relays (`Message from 🤖 Chief of Staff (@hermes): [no reply needed] ...`) **never** render as user bubbles. Both collapse into quiet 1-line rows (`Used memory ›` family); inter-agent handoffs display the sender's mini plush Buddy, strip raw wire prefixes, and expand 1 flat level with a `2 dp` sender-accent left rail and full `RichMarkdown`. Silent acknowledgements (`Acknowledged silently` / `X · silent`) are hidden by default (toggleable in **Settings → Appearance → Show silent replies**) and never bump Home recency timestamps.
   - **Sticky Date Pill:** Appears discreetly at top-center while scrolling long chats (`Today`, `Yesterday`, `Dec 11`) and fades out 800 ms after scroll settles.
-  - **Jump-to-bottom (`↓`), reactive bottom fade & auto-scroll:** `LazyColumn` carries `28 dp` bottom padding; the bottom `EdgeFadeOverlay` (`24 dp`) animates to `alpha = 0f` whenever at the bottom (`!listState.canScrollForward`) so the last message's timestamp is never dimmed, fading in only when messages extend below. `stickToBottom` tracks streaming chunks, tool steps, keyboard viewport shrink, and final completion frame (`withFrameNanos`) without ever fighting manual upward scrolling.
+  - **Jump-to-bottom (`↓`) & auto-scroll:** `LazyColumn` carries `28 dp` bottom padding with zero bottom fade/scrim so message timestamps and scrolling lists stay at full contrast all the way to the viewport edge. `stickToBottom` tracks streaming chunks, tool steps, keyboard viewport shrink, and final completion frame (`withFrameNanos`) without ever fighting manual upward scrolling.
 - **Human-in-the-Loop (Sin caja):**
   - **`ApprovalCard`:** Borderless conversational ask directly on `bg`, tonal command line with expandable details, 1-tap `Yes, this once` / `No` (high-risk guardrail hides `This session` / `Always`).
   - **`ClarifyCard` (Opción 1 · Editorial Radio, Monochrome):** Borderless question directly on `bg`, clean text rows separated by `0.75 dp` hairlines, monochrome contrast indicators (`primary`: white in Dark, black in Light) for radio dot / multi-select check, inline `"Other…"` bottom-hairline field, and slim monochrome `Send` pill.

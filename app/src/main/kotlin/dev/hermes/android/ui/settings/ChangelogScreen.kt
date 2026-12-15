@@ -75,7 +75,6 @@ import dev.hermes.android.core.model.TimestampFormat
 import dev.hermes.android.core.updater.ReleaseChangelogEntry
 import dev.hermes.android.core.updater.ReleaseInfo
 import dev.hermes.android.core.updater.SemVer
-import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.tintaMinTouchTarget
 import dev.hermes.android.ui.theme.LocalUse24HourClock
@@ -550,13 +549,6 @@ fun ChangelogScreen(
                             )
                         }
                     }
-                    EdgeFadeOverlay(
-                        color = colors.bg,
-                        fromBottom = true,
-                        height = 36.dp,
-                        includeNavigationBar = true,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
                 }
             }
         }

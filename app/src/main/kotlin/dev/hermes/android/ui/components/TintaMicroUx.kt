@@ -12,17 +12,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalOverscrollFactory
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -120,81 +114,6 @@ fun RollingCounterText(
             }
         }
     }
-}
-
-/**
- * Subtle vertical dissolve gradient so scrolling lists melt cleanly behind the floating dock,
- * chat composer, or system gesture bar instead of clipping abruptly.
- */
-@Composable
-fun EdgeFadeOverlay(
-    modifier: Modifier = Modifier,
-    height: Dp = 26.dp,
-    fromBottom: Boolean = true,
-    color: Color = Tinta.colors.bg,
-    includeNavigationBar: Boolean = false,
-) {
-    val navBottom = if (includeNavigationBar && fromBottom) {
-        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    } else {
-        0.dp
-    }
-    val totalHeight = height + navBottom
-    val brush = if (fromBottom) {
-        if (navBottom > 0.dp) {
-            val fadeRatio = (height.value / totalHeight.value).coerceIn(0.25f, 0.95f)
-            Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                (fadeRatio * 0.65f) to color.copy(alpha = 0.80f),
-                fadeRatio to color,
-                1.0f to color,
-            )
-        } else {
-            Brush.verticalGradient(listOf(Color.Transparent, color.copy(alpha = 0.88f), color))
-        }
-    } else {
-        Brush.verticalGradient(listOf(color, color.copy(alpha = 0.88f), Color.Transparent))
-    }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(totalHeight)
-            .background(brush),
-    )
-}
-
-/**
- * Full-bleed bottom scrim starting well above the floating Morph Dock and dissolving smoothly
- * into 100% opaque [color] well ABOVE the dock's top edge (8dp clearance above the 70dp dock
- * top) down through the system navigation/gesture bar.
- * Never wrap with navigationBarsPadding() so zero ghost strip leaks underneath (UX-03 / REM-03).
- */
-@Composable
-fun DockScrimOverlay(
-    modifier: Modifier = Modifier,
-    aboveNavBarHeight: Dp = 152.dp,
-    solidFromBottomAboveNav: Dp = 78.dp,
-    color: Color = Tinta.colors.bg,
-) {
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val totalHeight = aboveNavBarHeight + navBottom
-    val fadeHeight = (aboveNavBarHeight - solidFromBottomAboveNav).coerceAtLeast(24.dp)
-    val solidStop = (fadeHeight.value / totalHeight.value).coerceIn(0.28f, 0.72f)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(totalHeight)
-            .background(
-                Brush.verticalGradient(
-                    0.0f to Color.Transparent,
-                    (solidStop * 0.34f) to color.copy(alpha = 0.38f),
-                    (solidStop * 0.68f) to color.copy(alpha = 0.82f),
-                    (solidStop * 0.90f) to color.copy(alpha = 0.97f),
-                    solidStop to color,
-                    1.0f to color,
-                ),
-            ),
-    )
 }
 
 /**

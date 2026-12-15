@@ -130,7 +130,6 @@ import dev.hermes.android.core.model.RoutineStatus
 import dev.hermes.android.core.model.TimestampFormat
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AgentPickerFieldRow
-import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.HorizontalEdgeFadeBox
 import dev.hermes.android.ui.components.RichMarkdown
 import dev.hermes.android.ui.components.SingleAgentPickerSheet
@@ -1619,13 +1618,6 @@ fun RoutineDetailScreen(
 
             Spacer(modifier = Modifier.height(48.dp))
             }
-            EdgeFadeOverlay(
-                color = colors.bg,
-                fromBottom = true,
-                height = 36.dp,
-                includeNavigationBar = true,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 
@@ -2108,13 +2100,6 @@ fun RoutineRunDetailScreen(
 
             Spacer(modifier = Modifier.height(48.dp))
             }
-            EdgeFadeOverlay(
-                color = colors.bg,
-                fromBottom = true,
-                height = 36.dp,
-                includeNavigationBar = true,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 }
