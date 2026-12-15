@@ -1,5 +1,6 @@
 package dev.hermes.android.ui.chat
 
+import androidx.compose.runtime.Immutable
 import dev.hermes.android.core.model.KanbanStage
 
 /**
@@ -7,6 +8,7 @@ import dev.hermes.android.core.model.KanbanStage
  * Held per session key in [dev.hermes.android.data.AppUiState.stagedKanbanTasksBySession] so
  * it never auto-sends and survives screen transitions cleanly.
  */
+@Immutable
 data class StagedKanbanTask(
     val projectId: String,
     val projectLabel: String,
@@ -17,6 +19,7 @@ data class StagedKanbanTask(
     val description: String = "",
 )
 
+@Immutable
 data class ParsedKanbanCard(
     val projectId: String,
     val taskId: String,
@@ -27,6 +30,7 @@ data class ParsedKanbanCard(
     val description: String = "",
 )
 
+@Immutable
 data class ParsedKanbanMessage(
     val cards: List<ParsedKanbanCard>,
     val bodyText: String,

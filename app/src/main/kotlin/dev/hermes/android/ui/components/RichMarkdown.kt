@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -151,6 +152,15 @@ internal fun computeVisibleInlineCodeLineSlices(
     return slices
 }
 
+@Immutable
+data class ImmutableInlineContent(
+    val content: Map<String, InlineTextContent> = emptyMap(),
+) {
+    companion object {
+        val Empty = ImmutableInlineContent(emptyMap())
+    }
+}
+
 @Composable
 private fun InlineCodeAwareText(
     text: AnnotatedString,
@@ -158,13 +168,13 @@ private fun InlineCodeAwareText(
     color: Color,
     codeBackground: Color,
     modifier: Modifier = Modifier,
-    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    inlineContent: ImmutableInlineContent = ImmutableInlineContent.Empty,
 ) {
     val codeRanges = remember(text) { text.getStringAnnotations(INLINE_CODE_BG_TAG, 0, text.length) }
     if (codeRanges.isEmpty()) {
         Text(
             text = text,
-            inlineContent = inlineContent,
+            inlineContent = inlineContent.content,
             style = style,
             color = color,
             modifier = modifier,
@@ -176,7 +186,7 @@ private fun InlineCodeAwareText(
     }
     Text(
         text = text,
-        inlineContent = inlineContent,
+        inlineContent = inlineContent.content,
         style = style,
         color = color,
         onTextLayout = { layout ->
@@ -256,7 +266,11 @@ fun RichMarkdown(
     inlineContent: Map<String, InlineTextContent> = emptyMap(),
     inlineAttachmentCount: Int = 0,
     isStreaming: Boolean = false,
+    cacheMessageId: String? = null,
 ) {
+    val stableInlineContent = remember(inlineContent) {
+        if (inlineContent.isEmpty()) ImmutableInlineContent.Empty else ImmutableInlineContent(inlineContent)
+    }
     val spacing = if (compactBlockSpacing) 7.dp else 10.dp
     if (isStreaming) {
         val incrementalParser = remember { IncrementalMarkdownParser() }
@@ -286,7 +300,7 @@ fun RichMarkdown(
                     dividerColor = dividerColor,
                     autoLinkUrls = autoLinkUrls,
                     compactBlockSpacing = compactBlockSpacing,
-                    inlineContent = inlineContent,
+                    inlineContent = stableInlineContent,
                     inlineAttachmentCount = inlineAttachmentCount,
                 )
             }
@@ -305,7 +319,7 @@ fun RichMarkdown(
                     dividerColor = dividerColor,
                     autoLinkUrls = autoLinkUrls,
                     compactBlockSpacing = compactBlockSpacing,
-                    inlineContent = inlineContent,
+                    inlineContent = stableInlineContent,
                     inlineAttachmentCount = inlineAttachmentCount,
                 )
             }
@@ -313,7 +327,9 @@ fun RichMarkdown(
         return
     }
 
-    val blocks = remember(markdown) { ImmutableMarkdownBlocks(MarkdownParser.parse(markdown)) }
+    val blocks = remember(cacheMessageId, markdown) {
+        MarkdownParser.parseImmutable(markdown = markdown, messageId = cacheMessageId)
+    }
     if (blocks.blocks.isEmpty()) return
 
     MarkdownBlocksColumn(
@@ -331,7 +347,7 @@ fun RichMarkdown(
         dividerColor = dividerColor,
         autoLinkUrls = autoLinkUrls,
         compactBlockSpacing = compactBlockSpacing,
-        inlineContent = inlineContent,
+        inlineContent = stableInlineContent,
         inlineAttachmentCount = inlineAttachmentCount,
     )
 }
@@ -352,7 +368,7 @@ private fun MarkdownBlocksColumn(
     dividerColor: Color = Tinta.colors.hairlineStrong,
     autoLinkUrls: Boolean = false,
     compactBlockSpacing: Boolean = false,
-    inlineContent: Map<String, InlineTextContent> = emptyMap(),
+    inlineContent: ImmutableInlineContent = ImmutableInlineContent.Empty,
     inlineAttachmentCount: Int = 0,
 ) {
     val colors = Tinta.colors
@@ -1472,6 +1488,7 @@ fun buildMentionAnnotatedString(
 
 private val INLINE_ATTACHMENT_MARKER_REGEX = Regex("""⟦\d+⟧""")
 
+@Immutable
 class MentionHighlightTransformation(
     private val mentionAccents: Map<String, Color>,
     private val defaultAccent: Color,

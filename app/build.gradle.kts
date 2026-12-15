@@ -164,6 +164,10 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+}
+
 androidComponents {
     beforeVariants { variantBuilder ->
         variantBuilder.androidTest.enable = false

@@ -916,6 +916,7 @@ internal fun UserBubbleTextWithInlineAttachments(
     attachments: List<ChatAttachment>,
     userBubbleLinkColor: Color,
     onImageClick: (String) -> Unit,
+    messageId: String? = null,
 ) {
     val colors = Tinta.colors
     val parsedTagHeader = remember(text) { SystemTagParser.parse(text) }
@@ -982,6 +983,7 @@ internal fun UserBubbleTextWithInlineAttachments(
             compactBlockSpacing = true,
             inlineContent = inlineContent,
             inlineAttachmentCount = if (hasInlineTokens) attachments.size else 0,
+            cacheMessageId = messageId,
         )
     }
 }

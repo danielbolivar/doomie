@@ -1220,57 +1220,177 @@ fun HermesApp(
                                 },
                             )
                         }
+                        val sessionKey = route.sessionKey
+                        val onOpenAgentChatStable = remember(repository, sessionKey) {
+                            { targetAgentId: String ->
+                                val matched = repository.state.value.agents.firstOrNull {
+                                    it.id.equals(targetAgentId, ignoreCase = true)
+                                }
+                                if (matched != null) {
+                                    val targetKey = PinnedEntry.keyFor(HomeItemKind.AGENT, matched.id)
+                                    if (targetKey != sessionKey) {
+                                        repository.openAgentSession(matched.id)
+                                        pushRoute(ScreenRoute.Chat(targetKey))
+                                    }
+                                }
+                            }
+                        }
+                        val onNewSessionStable = remember(repository, sessionKey) {
+                            { repository.createNewSession(sessionKey) }
+                        }
+                        val onSendMessageStable = remember(repository, sessionKey) {
+                            { text: String, mentions: List<String> ->
+                                repository.sendMessage(sessionKey, text, mentions)
+                            }
+                        }
+                        val onSteerStable = remember(repository, sessionKey) {
+                            { text: String -> repository.steerSession(sessionKey, text) }
+                        }
+                        val onStopStable = remember(repository, sessionKey) {
+                            { repository.stopStreaming(sessionKey) }
+                        }
+                        val onRespondApprovalStable = remember(repository, sessionKey) {
+                            { choice: dev.hermes.android.core.model.ApprovalChoice ->
+                                repository.respondApproval(sessionKey, choice)
+                            }
+                        }
+                        val onLockClarifyStable = remember(repository, sessionKey) {
+                            { reqId: String, qId: String, ans: String ->
+                                repository.lockClarifyAnswer(sessionKey, reqId, qId, ans)
+                            }
+                        }
+                        val onRespondClarifyStable = remember(repository, sessionKey) {
+                            { reqId: String, answers: Map<String, String> ->
+                                repository.respondClarify(sessionKey, reqId, answers)
+                            }
+                        }
+                        val onRespondSensitiveStable = remember(repository, sessionKey) {
+                            { reqId: String, value: String, cancelled: Boolean ->
+                                repository.respondSensitivePrompt(sessionKey, reqId, value, cancelled)
+                            }
+                        }
+                        val onStageImageStable = remember(repository, sessionKey) {
+                            { name: String, mime: String, bytes: ByteArray, previewUri: String? ->
+                                repository.stageImageAttachment(sessionKey, name, mime, bytes, previewUri)
+                            }
+                        }
+                        val onStageFileStable = remember(repository, sessionKey) {
+                            { name: String, mime: String, bytes: ByteArray, previewUri: String? ->
+                                repository.stageFileAttachment(sessionKey, name, mime, bytes, previewUri)
+                            }
+                        }
+                        val onRemoveStagedAttStable = remember(repository, sessionKey) {
+                            { attId: String -> repository.removeStagedAttachment(sessionKey, attId) }
+                        }
+                        val onUploadAgentAvatarStable = remember(repository) {
+                            { pid: String, dataUrl: String ->
+                                repository.updateAgentAvatar(pid, dataUrl = dataUrl, clear = false)
+                            }
+                        }
+                        val onClearAgentAvatarStable = remember(repository) {
+                            { pid: String ->
+                                repository.updateAgentAvatar(pid, dataUrl = null, clear = true)
+                            }
+                        }
+                        val onRefreshStaleStable = remember(repository, sessionKey) {
+                            { repository.refreshSessionIfStale(sessionKey) }
+                        }
+                        val onRetryOutboxStable = remember(repository, sessionKey) {
+                            { messageId: String -> repository.retryOutboxMessage(sessionKey, messageId) }
+                        }
+                        val onEditOutboxStable = remember(repository, sessionKey) {
+                            { messageId: String -> repository.editFailedOutboxMessage(sessionKey, messageId) }
+                        }
+                        val onCancelOutboxStable = remember(repository, sessionKey) {
+                            { messageId: String -> repository.cancelOutboxMessage(sessionKey, messageId) }
+                        }
+                        val onEditQueuedSteerStable = remember(repository, sessionKey) {
+                            { messageId: String -> repository.editQueuedSteer(sessionKey, messageId) }
+                        }
+                        val onCancelQueuedSteerStable = remember(repository, sessionKey) {
+                            { messageId: String -> repository.cancelQueuedSteer(sessionKey, messageId) }
+                        }
+                        val onSendQueuedSteerNowStable = remember(repository, sessionKey) {
+                            { messageId: String -> repository.sendQueuedSteerNow(sessionKey, messageId) }
+                        }
+                        val onQueueFollowUpStable = remember(repository, sessionKey) {
+                            { text: String, mentions: List<String> ->
+                                repository.enqueueFollowUp(sessionKey, text, mentions)
+                            }
+                        }
+                        val onEditQueuedFollowUpStable = remember(repository, sessionKey) {
+                            { followUpId: String -> repository.editQueuedFollowUp(sessionKey, followUpId) }
+                        }
+                        val onRemoveQueuedFollowUpStable = remember(repository, sessionKey) {
+                            { followUpId: String -> repository.removeQueuedFollowUp(sessionKey, followUpId) }
+                        }
+                        val onSendQueuedFollowUpNowStable = remember(repository, sessionKey) {
+                            { followUpId: String -> repository.sendQueuedFollowUpNow(sessionKey, followUpId) }
+                        }
+                        val onStartDictationStable = remember(repository, session.agentProfileId) {
+                            { repository.startChatDictation(session.agentProfileId) }
+                        }
+                        val onFinishDictationStable = remember(repository) {
+                            { onTranscript: (String) -> Unit -> repository.finishChatDictation(onTranscript) }
+                        }
+                        val onSendVoiceNoteStable = remember(repository, sessionKey) {
+                            { repository.sendVoiceNote(sessionKey) }
+                        }
+                        val onDraftChangedStable = remember(repository, sessionKey) {
+                            { text: String -> repository.saveDraft(sessionKey, text) }
+                        }
+                        val onSaveScrollPositionStable = remember(repository, sessionKey) {
+                            { index: Int, offset: Int ->
+                                repository.saveChatScrollPosition(sessionKey, index, offset)
+                            }
+                        }
+                        val onLoadAgentSessionsStable = remember(repository, session.agentProfileId) {
+                            { repository.loadAgentSessions(session.agentProfileId) }
+                        }
+                        val onSelectAgentSessionStable = remember(repository, session.agentProfileId) {
+                            { summary: dev.hermes.android.core.model.AgentSessionSummary ->
+                                repository.openAgentHistoricalSession(session.agentProfileId, summary)
+                            }
+                        }
+                        val onOpenKanbanPickerStable = remember(sessionKey, state.settings.showKanban) {
+                            if (state.settings.showKanban) {
+                                { pushRoute(ScreenRoute.KanbanPicker(sessionKey)) }
+                            } else {
+                                null
+                            }
+                        }
+                        val onRemoveStagedKanbanStable = remember(repository, sessionKey) {
+                            { taskId: String -> repository.removeStagedKanbanTask(sessionKey, taskId) }
+                        }
+                        val onOpenKanbanTaskStable = remember(repository) {
+                            { projectId: String, taskId: String ->
+                                if (repository.state.value.projectKanban[projectId] == null) {
+                                    repository.refreshProjectKanban(projectId)
+                                }
+                                pushRoute(ScreenRoute.KanbanTaskDetail(projectId, taskId))
+                            }
+                        }
+                        val resolvedInitialDraft = state.settings.sessionDrafts[sessionKey]
+                            ?.takeIf { it.isNotBlank() }
+                            ?: remember(sessionKey) { repository.getSessionDraft(sessionKey) }
                         CompositionLocalProvider(LocalServerMediaBridge provides serverMediaBridge) {
-                            key(route.sessionKey) {
+                            key(sessionKey) {
                                 ChatScreen(
                                     session = session,
                                     allAgents = state.agents,
                                     onBack = ::popRoute,
-                                    onOpenAgentChat = { targetAgentId ->
-                                        val matched = state.agents.firstOrNull {
-                                            it.id.equals(targetAgentId, ignoreCase = true)
-                                        }
-                                        if (matched != null) {
-                                            val targetKey = PinnedEntry.keyFor(HomeItemKind.AGENT, matched.id)
-                                            if (targetKey != route.sessionKey) {
-                                                repository.openAgentSession(matched.id)
-                                                pushRoute(ScreenRoute.Chat(targetKey))
-                                            }
-                                        }
-                                    },
-                                    onNewSession = {
-                                        repository.createNewSession(route.sessionKey)
-                                    },
-                                    onSendMessage = { text, mentions ->
-                                        repository.sendMessage(route.sessionKey, text, mentions)
-                                    },
-                                    onSteer = { text ->
-                                        repository.steerSession(route.sessionKey, text)
-                                    },
-                                    onStop = {
-                                        repository.stopStreaming(route.sessionKey)
-                                    },
-                                    onRespondApproval = { choice ->
-                                        repository.respondApproval(route.sessionKey, choice)
-                                    },
-                                    onLockClarifyAnswer = { reqId, qId, ans ->
-                                        repository.lockClarifyAnswer(route.sessionKey, reqId, qId, ans)
-                                    },
-                                    onRespondClarify = { reqId, answers ->
-                                        repository.respondClarify(route.sessionKey, reqId, answers)
-                                    },
-                                    onRespondSensitivePrompt = { reqId, value, cancelled ->
-                                        repository.respondSensitivePrompt(route.sessionKey, reqId, value, cancelled)
-                                    },
-                                    onStageImage = { name, mime, bytes, previewUri ->
-                                        repository.stageImageAttachment(route.sessionKey, name, mime, bytes, previewUri)
-                                    },
-                                    onStageFile = { name, mime, bytes, previewUri ->
-                                        repository.stageFileAttachment(route.sessionKey, name, mime, bytes, previewUri)
-                                    },
-                                    onRemoveStagedAttachment = { attId ->
-                                        repository.removeStagedAttachment(route.sessionKey, attId)
-                                    },
+                                    onOpenAgentChat = onOpenAgentChatStable,
+                                    onNewSession = onNewSessionStable,
+                                    onSendMessage = onSendMessageStable,
+                                    onSteer = onSteerStable,
+                                    onStop = onStopStable,
+                                    onRespondApproval = onRespondApprovalStable,
+                                    onLockClarifyAnswer = onLockClarifyStable,
+                                    onRespondClarify = onRespondClarifyStable,
+                                    onRespondSensitivePrompt = onRespondSensitiveStable,
+                                    onStageImage = onStageImageStable,
+                                    onStageFile = onStageFileStable,
+                                    onRemoveStagedAttachment = onRemoveStagedAttStable,
                                     onRenameGroup = repository::renameGroup,
                                     onUpdateGroupMembers = repository::updateGroupMembers,
                                     onStopGroup = repository::stopGroup,
@@ -1281,46 +1401,20 @@ fun HermesApp(
                                     profileSaveCounter = state.profileSaveCounter,
                                     onLoadProfileDetails = repository::loadAgentProfileDetails,
                                     onUpdateAgentProfile = repository::updateAgentProfile,
-                                    onUploadAgentAvatar = { pid, dataUrl ->
-                                        repository.updateAgentAvatar(pid, dataUrl = dataUrl, clear = false)
-                                    },
-                                    onClearAgentAvatar = { pid ->
-                                        repository.updateAgentAvatar(pid, dataUrl = null, clear = true)
-                                    },
-                                    onRefreshSessionIfStale = {
-                                        repository.refreshSessionIfStale(route.sessionKey)
-                                    },
-                                    onRetryOutbox = { messageId ->
-                                        repository.retryOutboxMessage(route.sessionKey, messageId)
-                                    },
-                                    onEditOutbox = { messageId ->
-                                        repository.editFailedOutboxMessage(route.sessionKey, messageId)
-                                    },
-                                    onCancelOutbox = { messageId ->
-                                        repository.cancelOutboxMessage(route.sessionKey, messageId)
-                                    },
-                                    onEditQueuedSteer = { messageId ->
-                                        repository.editQueuedSteer(route.sessionKey, messageId)
-                                    },
-                                    onCancelQueuedSteer = { messageId ->
-                                        repository.cancelQueuedSteer(route.sessionKey, messageId)
-                                    },
-                                    onSendQueuedSteerNow = { messageId ->
-                                        repository.sendQueuedSteerNow(route.sessionKey, messageId)
-                                    },
+                                    onUploadAgentAvatar = onUploadAgentAvatarStable,
+                                    onClearAgentAvatar = onClearAgentAvatarStable,
+                                    onRefreshSessionIfStale = onRefreshStaleStable,
+                                    onRetryOutbox = onRetryOutboxStable,
+                                    onEditOutbox = onEditOutboxStable,
+                                    onCancelOutbox = onCancelOutboxStable,
+                                    onEditQueuedSteer = onEditQueuedSteerStable,
+                                    onCancelQueuedSteer = onCancelQueuedSteerStable,
+                                    onSendQueuedSteerNow = onSendQueuedSteerNowStable,
                                     busySendBehavior = state.settings.busySendBehavior,
-                                    onQueueFollowUp = { text, mentions ->
-                                        repository.enqueueFollowUp(route.sessionKey, text, mentions)
-                                    },
-                                    onEditQueuedFollowUp = { followUpId ->
-                                        repository.editQueuedFollowUp(route.sessionKey, followUpId)
-                                    },
-                                    onRemoveQueuedFollowUp = { followUpId ->
-                                        repository.removeQueuedFollowUp(route.sessionKey, followUpId)
-                                    },
-                                    onSendQueuedFollowUpNow = { followUpId ->
-                                        repository.sendQueuedFollowUpNow(route.sessionKey, followUpId)
-                                    },
+                                    onQueueFollowUp = onQueueFollowUpStable,
+                                    onEditQueuedFollowUp = onEditQueuedFollowUpStable,
+                                    onRemoveQueuedFollowUp = onRemoveQueuedFollowUpStable,
+                                    onSendQueuedFollowUpNow = onSendQueuedFollowUpNowStable,
                                     showUsageMetrics = state.settings.showUsageMetrics,
                                     streamRepliesLive = state.settings.streamRepliesLive,
                                     showSilentAcknowledgements = state.settings.showSilentAcknowledgements,
@@ -1329,56 +1423,31 @@ fun HermesApp(
                                     voiceState = state.voiceState,
                                     voiceMeterState = repository.voiceMeterState,
                                     liveStreams = repository.liveStreams,
-                                    onStartDictation = {
-                                        repository.startChatDictation(session.agentProfileId)
-                                    },
-                                    onFinishDictation = { onTranscript ->
-                                        repository.finishChatDictation(onTranscript)
-                                    },
-                                    onSendVoiceNote = {
-                                        repository.sendVoiceNote(route.sessionKey)
-                                    },
+                                    onStartDictation = onStartDictationStable,
+                                    onFinishDictation = onFinishDictationStable,
+                                    onSendVoiceNote = onSendVoiceNoteStable,
                                     onCancelDictation = repository::cancelChatDictation,
                                     voicePlaybackState = voicePlaybackState,
                                     onToggleVoiceNotePlay = voiceNotePlayer::togglePlay,
                                     onSeekVoiceNote = voiceNotePlayer::seekToFraction,
                                     onCycleVoiceNoteSpeed = voiceNotePlayer::cycleSpeed,
-                                    initialDraft = state.settings.sessionDrafts[route.sessionKey].orEmpty(),
-                                    onDraftChanged = { text ->
-                                        repository.saveDraft(route.sessionKey, text)
+                                    initialDraft = resolvedInitialDraft,
+                                    onDraftChanged = onDraftChangedStable,
+                                    savedScrollPosition = remember(sessionKey) {
+                                        repository.getChatScrollPosition(sessionKey)
                                     },
-                                    savedScrollPosition = remember(route.sessionKey) {
-                                        repository.getChatScrollPosition(route.sessionKey)
-                                    },
-                                    onSaveScrollPosition = { index, offset ->
-                                        repository.saveChatScrollPosition(route.sessionKey, index, offset)
-                                    },
+                                    onSaveScrollPosition = onSaveScrollPositionStable,
                                     isReconnecting = state.connectionState is ConnectionState.Connecting || state.isReconnecting,
                                     agentSessions = state.agentSessions[session.agentProfileId].orEmpty(),
                                     isLoadingAgentSessions = state.isLoadingAgentSessions,
-                                    onLoadAgentSessions = {
-                                        repository.loadAgentSessions(session.agentProfileId)
-                                    },
-                                    onSelectAgentSession = { summary ->
-                                        repository.openAgentHistoricalSession(session.agentProfileId, summary)
-                                    },
+                                    onLoadAgentSessions = onLoadAgentSessionsStable,
+                                    onSelectAgentSession = onSelectAgentSessionStable,
                                     showAgentTechnicalTags = state.settings.showAgentTechnicalTags,
-                                    stagedKanbanTasks = state.stagedKanbanTasksBySession[route.sessionKey].orEmpty(),
+                                    stagedKanbanTasks = state.stagedKanbanTasksBySession[sessionKey].orEmpty(),
                                     showKanbanInAttachMenu = state.settings.showKanbanInAttachMenu,
-                                    onOpenKanbanPicker = if (state.settings.showKanban) {
-                                        { pushRoute(ScreenRoute.KanbanPicker(route.sessionKey)) }
-                                    } else {
-                                        null
-                                    },
-                                    onRemoveStagedKanbanTask = { taskId ->
-                                        repository.removeStagedKanbanTask(route.sessionKey, taskId)
-                                    },
-                                    onOpenKanbanTask = { projectId, taskId ->
-                                        if (state.projectKanban[projectId] == null) {
-                                            repository.refreshProjectKanban(projectId)
-                                        }
-                                        pushRoute(ScreenRoute.KanbanTaskDetail(projectId, taskId))
-                                    },
+                                    onOpenKanbanPicker = onOpenKanbanPickerStable,
+                                    onRemoveStagedKanbanTask = onRemoveStagedKanbanStable,
+                                    onOpenKanbanTask = onOpenKanbanTaskStable,
                                 )
                             }
                         }
@@ -1516,51 +1585,52 @@ fun HermesApp(
                 ),
         ) {
             if (showFullScreenSinglePane) {
-                SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-                    AnimatedContent(
-                        targetState = currentRoute,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val p = backSwipeAnim.value
-                                if (p > 0f) {
-                                    translationX = p * size.width * 0.12f
-                                    val scale = 1f - (p * 0.04f)
-                                    scaleX = scale
-                                    scaleY = scale
-                                }
-                            },
-                        transitionSpec = {
-                            val easing = MintMotion.SheetEasing
-                            when {
-                                skipDoublePopAnim -> {
-                                    fadeIn(tween(60)) togetherWith fadeOut(tween(60))
-                                }
-                                reducedMotion -> {
-                                    fadeIn(tween(150)) togetherWith fadeOut(tween(150))
-                                }
-                                isPop -> {
-                                    (scaleIn(tween(300, easing = easing), initialScale = 0.96f) +
-                                        slideInHorizontally(tween(300, easing = easing)) { -it / 10 } +
-                                        fadeIn(tween(220))) togetherWith
-                                        (slideOutHorizontally(tween(300, easing = easing)) { it / 3 } + fadeOut(tween(180)))
-                                }
-                                else -> {
-                                    (slideInHorizontally(tween(320, easing = easing)) { it / 3 } + fadeIn(tween(220))) togetherWith
-                                        (scaleOut(tween(320, easing = easing), targetScale = 0.96f) +
-                                            slideOutHorizontally(tween(320, easing = easing)) { -it / 10 } +
-                                            fadeOut(tween(200)))
-                                }
+                // Avoid wrapping the entire single-pane app in SharedTransitionLayout (LookaheadScope),
+                // which forces a 2x full-tree measure/placement pass on every 120Hz IME animation frame
+                // and every BasicTextField keystroke across all screens.
+                AnimatedContent(
+                    targetState = currentRoute,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = backSwipeAnim.value
+                            if (p > 0f) {
+                                translationX = p * size.width * 0.12f
+                                val scale = 1f - (p * 0.04f)
+                                scaleX = scale
+                                scaleY = scale
                             }
                         },
-                        label = "hermesRouteTransition",
-                    ) { route ->
-                        CompositionLocalProvider(
-                            LocalSharedTransitionScope provides this@SharedTransitionLayout,
-                            LocalAnimatedVisibilityScope provides this@AnimatedContent,
-                        ) {
-                            renderRoute(route)
+                    transitionSpec = {
+                        val easing = MintMotion.SheetEasing
+                        when {
+                            skipDoublePopAnim -> {
+                                fadeIn(tween(60)) togetherWith fadeOut(tween(60))
+                            }
+                            reducedMotion -> {
+                                fadeIn(tween(150)) togetherWith fadeOut(tween(150))
+                            }
+                            isPop -> {
+                                (scaleIn(tween(300, easing = easing), initialScale = 0.96f) +
+                                    slideInHorizontally(tween(300, easing = easing)) { -it / 10 } +
+                                    fadeIn(tween(220))) togetherWith
+                                    (slideOutHorizontally(tween(300, easing = easing)) { it / 3 } + fadeOut(tween(180)))
+                            }
+                            else -> {
+                                (slideInHorizontally(tween(320, easing = easing)) { it / 3 } + fadeIn(tween(220))) togetherWith
+                                    (scaleOut(tween(320, easing = easing), targetScale = 0.96f) +
+                                        slideOutHorizontally(tween(320, easing = easing)) { -it / 10 } +
+                                        fadeOut(tween(200)))
+                            }
                         }
+                    },
+                    label = "hermesRouteTransition",
+                ) { route ->
+                    CompositionLocalProvider(
+                        LocalSharedTransitionScope provides null,
+                        LocalAnimatedVisibilityScope provides this@AnimatedContent,
+                    ) {
+                        renderRoute(route)
                     }
                 }
             } else {
@@ -1648,16 +1718,18 @@ fun HermesApp(
                 visible = !toast.isNullOrBlank(),
                 enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 2 },
                 exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 24.dp, vertical = 92.dp),
+                modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 val isError = isErrorToast(renderedToast)
                 val containerColor = if (isError) colors.surfaceElevated else colors.primary
                 val contentColor = if (isError) colors.ink else colors.onPrimary
                 val iconTint = if (isError) colors.amber else colors.onPrimary
+                Box(
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 24.dp, vertical = 92.dp),
+                ) {
                 Surface(
                     shape = CircleShape,
                     color = containerColor,
@@ -1681,6 +1753,7 @@ fun HermesApp(
                             color = contentColor,
                         )
                     }
+                }
                 }
             }
 

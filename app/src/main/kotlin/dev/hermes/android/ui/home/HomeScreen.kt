@@ -48,7 +48,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
@@ -387,7 +389,9 @@ fun HomeScreen(
         Scaffold(
             modifier = if (hasFullScreenOverlay) Modifier.clearAndSetSemantics {} else Modifier,
             containerColor = colors.bg,
-            contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+            contentWindowInsets = WindowInsets.systemBars
+                .union(WindowInsets.displayCutout)
+                .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
             topBar = {
                 Column(
                     modifier = Modifier
@@ -1859,8 +1863,11 @@ private fun FullScreenCreateScaffold(
                     WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 ),
             )
-            .navigationBarsPadding()
-            .imePadding()
+            .windowInsetsPadding(
+                WindowInsets.navigationBars
+                    .union(WindowInsets.ime)
+                    .only(WindowInsetsSides.Bottom),
+            )
             .testTag(testTag),
     ) {
         Row(
@@ -2569,8 +2576,11 @@ private fun FocusedSearchOverlay(
                     WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 ),
             )
-            .navigationBarsPadding()
-            .imePadding()
+            .windowInsetsPadding(
+                WindowInsets.navigationBars
+                    .union(WindowInsets.ime)
+                    .only(WindowInsetsSides.Bottom),
+            )
             .testTag("focused_search_overlay"),
     ) {
         // Sleek focused search header

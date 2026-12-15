@@ -79,7 +79,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
@@ -164,8 +164,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -303,7 +305,6 @@ import dev.hermes.android.core.model.VoiceNoteData
 import dev.hermes.android.data.LiveStreamSnapshot
 import dev.hermes.android.ui.components.AgentAvatar
 import dev.hermes.android.ui.components.AudioWaveformBar
-import dev.hermes.android.ui.components.EdgeFadeOverlay
 import dev.hermes.android.ui.components.GroupDuoBuddy
 import dev.hermes.android.ui.components.LocalMentionAccents
 import dev.hermes.android.ui.components.LocalMentionAgentIds
@@ -338,7 +339,9 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -348,6 +351,175 @@ import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private class CoordRef(
+    var value: LayoutCoordinates? = null,
+)
+
+@Immutable
+internal data class ImmutableChatTimeline(
+    val items: List<ChatTimelineItem> = emptyList(),
+)
+
+@Immutable
+internal data class ImmutableAgentList(
+    val agents: List<AgentProfile> = emptyList(),
+)
+
+@Immutable
+internal data class ImmutableGroupMemberList(
+    val members: List<GroupMemberStatus> = emptyList(),
+)
+
+@Immutable
+internal data class ImmutableAttachmentList(
+    val attachments: List<ChatAttachment> = emptyList(),
+)
+
+@Immutable
+internal data class ImmutableKanbanTaskList(
+    val tasks: List<StagedKanbanTask> = emptyList(),
+)
+
+@Immutable
+private data class ImmutableSilentAgentEntries(
+    val entries: List<SilentAgentEntry> = emptyList(),
+)
+
+@Immutable
+internal data class ChatMessagesDerivedState(
+    val timeline: ImmutableChatTimeline,
+    val dayLabels: List<String?>,
+    val dayGroupStarts: IntArray,
+    val showDayDividerAt: BooleanArray,
+    val isFirstInAgentRunAt: BooleanArray,
+    val hasStreamingAgentMessage: Boolean,
+    val queuedSteers: List<ChatMessage>,
+    val lastMessage: ChatMessage?,
+    val messageIndexById: Map<String, Int>,
+    val timelineIndexByMessageId: Map<String, Int>,
+)
+
+/**
+ * Single-pass O(N) precomputation of all conversation-level derived data whenever `messages`
+ * changes. Memoized strictly on message-list inputs so composer keystrokes, focus changes,
+ * popovers, and 120Hz IME animations perform ZERO scans over 300–1000+ message threads.
+ */
+internal fun computeChatMessagesDerivedState(
+    messages: List<ChatMessage>,
+    includeSilentReceipts: Boolean,
+    todayDateLabel: String,
+    yesterdayDateLabel: String,
+    sessionKind: HomeItemKind,
+    agentProfileId: String,
+): ChatMessagesDerivedState {
+    val timelineList = buildChatTimelineItems(
+        messages = messages,
+        includeSilentReceipts = includeSilentReceipts,
+    )
+    val timelineSize = timelineList.size
+    val dayLabels = ArrayList<String?>(timelineSize)
+    val dayGroupStarts = IntArray(timelineSize)
+    val showDayDividerAt = BooleanArray(timelineSize)
+    val isFirstInAgentRunAt = BooleanArray(timelineSize)
+    val timelineIndexByMessageId = HashMap<String, Int>(messages.size * 2)
+
+    var lastLabel: String? = null
+    var lastStart = 0
+    for (tIdx in 0 until timelineSize) {
+        val item = timelineList[tIdx]
+        val lbl = extractDayDividerLabel(
+            item.primaryTimestampLabel,
+            todayDateLabel,
+            yesterdayDateLabel,
+        )
+        dayLabels.add(lbl)
+        if (tIdx == 0 || lbl != lastLabel) {
+            lastLabel = lbl
+            lastStart = tIdx
+        }
+        dayGroupStarts[tIdx] = lastStart
+
+        when (item) {
+            is ChatTimelineItem.SilentReceiptGroup -> {
+                val prev = messages.getOrNull(item.firstMessageIndex - 1)
+                val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
+                showDayDividerAt[tIdx] = lbl != null && (prev == null || (prevDay != null && prevDay != lbl))
+                item.messages.forEach { silentMsg ->
+                    timelineIndexByMessageId[silentMsg.id] = tIdx
+                }
+            }
+            is ChatTimelineItem.MessageItem -> {
+                val msg = item.message
+                timelineIndexByMessageId[msg.id] = tIdx
+                val prev = messages.getOrNull(item.messageIndex - 1)
+                val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
+                val showDivider = lbl != null && (prev == null || (prevDay != null && prevDay != lbl))
+                showDayDividerAt[tIdx] = showDivider
+                val currentSpeakerKey = msg.senderId.ifBlank { msg.senderName.ifBlank { agentProfileId } }
+                val prevSpeakerKey = prev?.let { it.senderId.ifBlank { it.senderName.ifBlank { agentProfileId } } }
+                isFirstInAgentRunAt[tIdx] = msg.author == MessageAuthor.AGENT && (
+                    prev == null ||
+                        prev.author != MessageAuthor.AGENT ||
+                        isSilentReply(prev) ||
+                        showDivider ||
+                        (sessionKind == HomeItemKind.GROUP && currentSpeakerKey != prevSpeakerKey)
+                    )
+            }
+        }
+    }
+
+    var hasStreamingAgent = false
+    val queuedSteers = ArrayList<ChatMessage>()
+    val messageIndexById = HashMap<String, Int>(messages.size * 2)
+    for (idx in messages.indices) {
+        val msg = messages[idx]
+        messageIndexById[msg.id] = idx
+        if (!hasStreamingAgent && msg.author == MessageAuthor.AGENT && msg.isStreaming) {
+            hasStreamingAgent = true
+        }
+        if (msg.isSteer && msg.isPendingSend) {
+            queuedSteers.add(msg)
+        }
+    }
+
+    return ChatMessagesDerivedState(
+        timeline = ImmutableChatTimeline(timelineList),
+        dayLabels = dayLabels,
+        dayGroupStarts = dayGroupStarts,
+        showDayDividerAt = showDayDividerAt,
+        isFirstInAgentRunAt = isFirstInAgentRunAt,
+        hasStreamingAgentMessage = hasStreamingAgent,
+        queuedSteers = queuedSteers,
+        lastMessage = messages.lastOrNull(),
+        messageIndexById = messageIndexById,
+        timelineIndexByMessageId = timelineIndexByMessageId,
+    )
+}
+
+@Stable
+private class ChatMessageRowActions(
+    val onSendEntranceFinished: (messageId: String) -> Unit,
+    val onSpeakerHeaderClick: ((msg: ChatMessage, speaker: ResolvedSpeaker) -> Unit)?,
+    val onOpenOutboxMenu: (messageId: String) -> Unit,
+    val onDismissOutboxMenu: (messageId: String) -> Unit,
+    val onRetryOutbox: (messageId: String) -> Unit,
+    val onEditOutbox: (messageId: String) -> Unit,
+    val onCancelOutbox: (messageId: String) -> Unit,
+    val onJumpToQuotedText: (msg: ChatMessage, messageIndex: Int, quotedSnippet: String) -> Unit,
+    val onOpenActionMenu: (messageId: String) -> Unit,
+    val onDismissActionMenu: (messageId: String) -> Unit,
+    val onCopyLink: (url: String) -> Unit,
+    val onCopyMessage: (copyableText: String) -> Unit,
+    val onSelectMessage: (msg: ChatMessage, copyableText: String) -> Unit,
+    val onQuoteMessage: (msg: ChatMessage, copyableText: String) -> Unit,
+    val onShareMessage: (copyableText: String) -> Unit,
+    val onImageClick: (model: String) -> Unit,
+    val onToggleVoiceNotePlay: (messageId: String, audioPath: String) -> Unit,
+    val onSeekVoiceNote: (messageId: String, audioPath: String, fraction: Float) -> Unit,
+    val onCycleVoiceNoteSpeed: () -> Unit,
+    val onOpenKanbanTask: ((projectId: String, taskId: String) -> Unit)?,
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -476,13 +648,31 @@ fun ChatScreen(
         onRefreshSessionIfStale()
     }
 
-    val lastMessage = session.messages.lastOrNull()
-    val timelineItems = remember(session.messages, showSilentAcknowledgements) {
-        buildChatTimelineItems(
+    val todayDateLabel = stringResource(R.string.chat_date_today)
+    val yesterdayDateLabel = stringResource(R.string.chat_date_yesterday)
+    val derivedMessages = remember(
+        session.messages,
+        showSilentAcknowledgements,
+        todayDateLabel,
+        yesterdayDateLabel,
+        session.kind,
+        session.agentProfileId,
+    ) {
+        computeChatMessagesDerivedState(
             messages = session.messages,
             includeSilentReceipts = showSilentAcknowledgements,
+            todayDateLabel = todayDateLabel,
+            yesterdayDateLabel = yesterdayDateLabel,
+            sessionKind = session.kind,
+            agentProfileId = session.agentProfileId,
         )
     }
+    val lastMessage = derivedMessages.lastMessage
+    val timelineItems = derivedMessages.timeline.items
+    val stableAllAgents = remember(allAgents) { ImmutableAgentList(allAgents) }
+    val stableGroupMembers = remember(session.groupMembers) { ImmutableGroupMemberList(session.groupMembers) }
+    val stableStagedAttachments = remember(session.stagedAttachments) { ImmutableAttachmentList(session.stagedAttachments) }
+    val stableStagedKanbanTasks = remember(stagedKanbanTasks) { ImmutableKanbanTaskList(stagedKanbanTasks) }
     val activeGroupMembers = remember(session.kind, session.groupMembers) {
         if (session.kind == HomeItemKind.GROUP) {
             session.groupMembers.filter {
@@ -500,7 +690,7 @@ fun ChatScreen(
         session.isStreaming &&
         session.pendingApproval == null &&
         session.pendingClarify == null &&
-        session.messages.none { it.author == MessageAuthor.AGENT && it.isStreaming }
+        !derivedMessages.hasStreamingAgentMessage
     val totalListItems = timelineItems.size +
         (if (showGroupLiveChorus || showStandaloneThinking) 1 else 0) +
         (if (session.pendingApproval != null) 1 else 0) +
@@ -530,9 +720,7 @@ fun ChatScreen(
     var showGroupManageSheet by remember { mutableStateOf(false) }
     var showSteerQueueSheet by rememberSaveable(session.id) { mutableStateOf(false) }
     val queuedFollowUps = session.queuedMessages
-    val queuedSteers = remember(session.messages) {
-        session.messages.filter { it.isSteer && it.isPendingSend }
-    }
+    val queuedSteers = derivedMessages.queuedSteers
     val totalQueuedCount = queuedFollowUps.size + queuedSteers.size
     LaunchedEffect(totalQueuedCount == 0) {
         if (totalQueuedCount == 0) {
@@ -613,32 +801,10 @@ fun ChatScreen(
         }
     }
     var showFloatingDatePill by remember(session.id) { mutableStateOf(false) }
-    val todayDateLabel = stringResource(R.string.chat_date_today)
-    val yesterdayDateLabel = stringResource(R.string.chat_date_yesterday)
-    // Precompute day divider labels & group start indices once per timeline change (O(1) during 120Hz scroll)
-    val timelineDayIndex = remember(timelineItems, todayDateLabel, yesterdayDateLabel) {
-        val labels = ArrayList<String?>(timelineItems.size)
-        val groupStarts = IntArray(timelineItems.size)
-        var lastLabel: String? = null
-        var lastStart = 0
-        for (idx in timelineItems.indices) {
-            val lbl = extractDayDividerLabel(
-                timelineItems[idx].primaryTimestampLabel,
-                todayDateLabel,
-                yesterdayDateLabel,
-            )
-            labels.add(lbl)
-            if (idx == 0 || lbl != lastLabel) {
-                lastLabel = lbl
-                lastStart = idx
-            }
-            groupStarts[idx] = lastStart
-        }
-        labels to groupStarts
-    }
-    val floatingDateState by remember(timelineDayIndex) {
+    val floatingDateState by remember(derivedMessages) {
         derivedStateOf {
-            val (labels, groupStarts) = timelineDayIndex
+            val labels = derivedMessages.dayLabels
+            val groupStarts = derivedMessages.dayGroupStarts
             if (labels.size < 4 || !listState.canScrollBackward) {
                 return@derivedStateOf Pair<String?, Boolean>(null, false)
             }
@@ -672,22 +838,39 @@ fun ChatScreen(
         session.messages.filter { it.author == MessageAuthor.USER }.mapTo(HashSet()) { it.id }
     }
     val animatingSentUserIds = remember(session.id) { mutableStateListOf<String>() }
-    SideEffect {
-        if (sendAnimArmed) {
-            val newlySent = session.messages.lastOrNull {
-                it.author == MessageAuthor.USER && it.id !in seenUserMessageIds
-            }
-            if (newlySent != null) {
-                if (newlySent.id !in animatingSentUserIds) {
-                    animatingSentUserIds.add(newlySent.id)
-                }
-                sendAnimArmed = false
-            }
+    val lastTrackedMessagesRef = remember(session.id) {
+        object {
+            var ref: List<ChatMessage>? = session.messages
+            var size: Int = session.messages.size
         }
-        session.messages.forEach { msg ->
-            if (msg.author == MessageAuthor.USER) {
-                seenUserMessageIds.add(msg.id)
+    }
+    SideEffect {
+        val msgs = session.messages
+        if (msgs !== lastTrackedMessagesRef.ref) {
+            if (sendAnimArmed) {
+                val newlySent = msgs.lastOrNull {
+                    it.author == MessageAuthor.USER && it.id !in seenUserMessageIds
+                }
+                if (newlySent != null) {
+                    if (newlySent.id !in animatingSentUserIds) {
+                        animatingSentUserIds.add(newlySent.id)
+                    }
+                    sendAnimArmed = false
+                }
             }
+            val startIdx = if (msgs.size >= lastTrackedMessagesRef.size) {
+                (lastTrackedMessagesRef.size - 4).coerceAtLeast(0)
+            } else {
+                0
+            }
+            for (idx in startIdx until msgs.size) {
+                val msg = msgs[idx]
+                if (msg.author == MessageAuthor.USER) {
+                    seenUserMessageIds.add(msg.id)
+                }
+            }
+            lastTrackedMessagesRef.ref = msgs
+            lastTrackedMessagesRef.size = msgs.size
         }
     }
     val chatReducedMotion = LocalReducedMotion.current
@@ -703,9 +886,6 @@ fun ChatScreen(
 
     val canScrollForward by remember {
         derivedStateOf { listState.canScrollForward }
-    }
-    val canScrollBackward by remember {
-        derivedStateOf { listState.canScrollBackward }
     }
     val hasAnyListItems by remember {
         derivedStateOf { listState.layoutInfo.totalItemsCount > 0 }
@@ -830,7 +1010,8 @@ fun ChatScreen(
                 }
             }
     }
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    // Track viewport shrinks purely from LazyList layoutInfo (layout-phase IME/composer resize)
+    // WITHOUT reading WindowInsets.ime.getBottom(density) in composition!
     LaunchedEffect(session.id) {
         var prevViewportHeight = 0
         snapshotFlow {
@@ -851,8 +1032,18 @@ fun ChatScreen(
                     )
                 ) {
                     ViewportShrinkScrollAction.SCROLL_TO_BOTTOM -> {
-                        // Always scroll to bottom on IME open or composer growth so 2+ images stay above keyboard
-                        listState.scrollToItem((itemCount - 1).coerceAtLeast(0), 100_000)
+                        val lastIdx = (itemCount - 1).coerceAtLeast(0)
+                        val layoutInfo = listState.layoutInfo
+                        val tailVisible = layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+                        if (tailVisible != null) {
+                            val tailBottom = tailVisible.offset + tailVisible.size + layoutInfo.afterContentPadding
+                            val remaining = (tailBottom - layoutInfo.viewportEndOffset).toFloat()
+                            if (remaining > 0.5f) {
+                                listState.scrollBy(remaining)
+                            }
+                        } else {
+                            listState.scrollToItem(lastIdx, 100_000)
+                        }
                     }
                     ViewportShrinkScrollAction.COMPENSATE_BY_DELTA -> {
                         listState.scrollBy(shrinkPx.toFloat())
@@ -863,8 +1054,8 @@ fun ChatScreen(
             prevViewportHeight = viewportHeight
         }
     }
-    LaunchedEffect(imeBottomPx, session.stagedAttachments.size) {
-        if ((imeBottomPx > 0 || session.stagedAttachments.isNotEmpty()) &&
+    LaunchedEffect(session.stagedAttachments.size) {
+        if (session.stagedAttachments.isNotEmpty() &&
             latestStickToBottom &&
             !latestIsDictating &&
             !listState.isScrollInProgress
@@ -1331,6 +1522,7 @@ fun ChatScreen(
             hasEmptyHeaderItem = session.messages.isEmpty() &&
                 session.pendingApproval == null &&
                 session.pendingClarify == null,
+            timelineIndexByMessageId = derivedMessages.timelineIndexByMessageId,
         )
         if (exactLazyIndex < 0) return false
         stickToBottom = false
@@ -1405,6 +1597,7 @@ fun ChatScreen(
                 hasEmptyHeaderItem = session.messages.isEmpty() &&
                     session.pendingApproval == null &&
                     session.pendingClarify == null,
+                timelineIndexByMessageId = derivedMessages.timelineIndexByMessageId,
             )
             if (idx >= 0) {
                 stickToBottom = false
@@ -1428,6 +1621,7 @@ fun ChatScreen(
             hasEmptyHeaderItem = session.messages.isEmpty() &&
                 session.pendingApproval == null &&
                 session.pendingClarify == null,
+            timelineIndexByMessageId = derivedMessages.timelineIndexByMessageId,
         )
         if (lazyIdx >= 0) {
             MintHaptics.tick(view)
@@ -1525,6 +1719,163 @@ fun ChatScreen(
         }
     }
 
+    val latestSessionForActions by rememberUpdatedState(session)
+    val latestDerivedMessagesForActions by rememberUpdatedState(derivedMessages)
+    val latestOnRetryOutbox by rememberUpdatedState(onRetryOutbox)
+    val latestOnEditOutbox by rememberUpdatedState(onEditOutbox)
+    val latestOnCancelOutbox by rememberUpdatedState(onCancelOutbox)
+    val latestOnDraftChanged by rememberUpdatedState(onDraftChanged)
+    val latestOnToggleVoiceNotePlay by rememberUpdatedState(onToggleVoiceNotePlay)
+    val latestOnSeekVoiceNote by rememberUpdatedState(onSeekVoiceNote)
+    val latestOnCycleVoiceNoteSpeed by rememberUpdatedState(onCycleVoiceNoteSpeed)
+    val latestOnOpenKanbanTask by rememberUpdatedState(onOpenKanbanTask)
+    val rowActions = remember(session.id, session.kind, view, context, resources, clipboardManager) {
+        ChatMessageRowActions(
+            onSendEntranceFinished = { msgId -> animatingSentUserIds.remove(msgId) },
+            onSpeakerHeaderClick = if (session.kind == HomeItemKind.GROUP) {
+                { msg, speaker ->
+                    val matchedMember = latestSessionForActions.groupMembers.firstOrNull {
+                        it.agentId.equals(msg.senderId, ignoreCase = true) ||
+                            it.displayName.equals(speaker.name, ignoreCase = true)
+                    }
+                    if (matchedMember != null) {
+                        MintHaptics.tap(view)
+                        insertMention(matchedMember)
+                    } else if (speaker.seed.isNotBlank()) {
+                        MintHaptics.tap(view)
+                        insertMentionHandle(speaker.seed)
+                    }
+                }
+            } else {
+                null
+            },
+            onOpenOutboxMenu = { msgId ->
+                MintHaptics.tap(view)
+                activeOutboxMenuMessageId = msgId
+            },
+            onDismissOutboxMenu = { msgId ->
+                if (activeOutboxMenuMessageId == msgId) {
+                    activeOutboxMenuMessageId = null
+                }
+            },
+            onRetryOutbox = { msgId ->
+                activeOutboxMenuMessageId = null
+                latestOnRetryOutbox(msgId)
+            },
+            onEditOutbox = { msgId ->
+                activeOutboxMenuMessageId = null
+                val recovered = latestOnEditOutbox(msgId)
+                if (recovered.isNotBlank()) {
+                    composerController.setTextAtEnd(recovered, markReported = true)
+                    latestOnDraftChanged(recovered)
+                }
+            },
+            onCancelOutbox = { msgId ->
+                activeOutboxMenuMessageId = null
+                latestOnCancelOutbox(msgId)
+            },
+            onJumpToQuotedText = { msg, msgIndex, quotedSnippet ->
+                val curSession = latestSessionForActions
+                val curDerived = latestDerivedMessagesForActions
+                val normQuote = normalizeForQuoteMatch(quotedSnippet)
+                val normReply = normalizeForQuoteMatch(
+                    parseLeadingQuote(msg.text)?.second.orEmpty(),
+                )
+                val directTargetId = quoteTargetByKey["$normQuote|$normReply"]
+                    ?: quoteTargetByKey[normQuote]
+                val directTargetMsg = directTargetId?.let { id ->
+                    curDerived.messageIndexById[id]?.let { curSession.messages.getOrNull(it) }
+                }
+                val targetMsg = directTargetMsg ?: run {
+                    val targetIdx = findQuotedMessageIndex(
+                        messages = curSession.messages,
+                        sourceIndex = msgIndex,
+                        sourceMessageId = msg.id,
+                        quotedSnippet = quotedSnippet,
+                    )
+                    if (targetIdx >= 0) curSession.messages[targetIdx] else null
+                }
+                if (targetMsg != null) {
+                    MintHaptics.tick(view)
+                    quoteReturnAnchorMessageId = msg.id
+                    scope.launch {
+                        val jumped = smoothCenterScrollToMessage(
+                            targetMessageId = targetMsg.id,
+                            pulseAfterArrival = true,
+                        )
+                        if (!jumped) {
+                            quoteReturnAnchorMessageId = null
+                            quoteFeedbackMessage = resources.getString(R.string.chat_quoted_not_loaded)
+                            quoteFeedbackTick++
+                        }
+                    }
+                } else {
+                    MintHaptics.tap(view)
+                    quoteFeedbackMessage = resources.getString(R.string.chat_quoted_not_loaded)
+                    quoteFeedbackTick++
+                }
+            },
+            onOpenActionMenu = { msgId ->
+                MintHaptics.longPress(view)
+                activeActionMessageId = msgId
+            },
+            onDismissActionMenu = { msgId ->
+                if (activeActionMessageId == msgId) {
+                    activeActionMessageId = null
+                }
+            },
+            onCopyLink = { url ->
+                MintHaptics.confirm(view)
+                clipboardManager.setText(AnnotatedString(url))
+                activeActionMessageId = null
+                copiedFeedbackTick++
+            },
+            onCopyMessage = { copyableText ->
+                MintHaptics.confirm(view)
+                clipboardManager.setText(AnnotatedString(copyableText))
+                activeActionMessageId = null
+                copiedFeedbackTick++
+            },
+            onSelectMessage = { msg, copyableText ->
+                MintHaptics.tap(view)
+                activeActionMessageId = null
+                selectOverlayMessage = msg.copy(text = copyableText)
+            },
+            onQuoteMessage = { msg, copyableText ->
+                MintHaptics.tap(view)
+                val quoteText = parseLeadingQuote(copyableText)?.second?.ifBlank { copyableText } ?: copyableText
+                quotedMessage = msg.copy(text = quoteText)
+                activeActionMessageId = null
+            },
+            onShareMessage = { copyableText ->
+                MintHaptics.tap(view)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, copyableText)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(sendIntent, null))
+                }
+                activeActionMessageId = null
+            },
+            onImageClick = { model ->
+                MintHaptics.tap(view)
+                fullscreenImageModel = model
+            },
+            onToggleVoiceNotePlay = { id, path -> latestOnToggleVoiceNotePlay(id, path) },
+            onSeekVoiceNote = { id, path, frac -> latestOnSeekVoiceNote(id, path, frac) },
+            onCycleVoiceNoteSpeed = { latestOnCycleVoiceNoteSpeed() },
+            onOpenKanbanTask = { pid, tid -> latestOnOpenKanbanTask?.invoke(pid, tid) },
+        )
+    }
+
+    val stableMentionCandidates = remember(mentionCandidateMembers) {
+        ImmutableGroupMemberList(mentionCandidateMembers)
+    }
+    val stableActiveGroupMembers = remember(activeGroupMembers) {
+        ImmutableGroupMemberList(activeGroupMembers)
+    }
+
     CompositionLocalProvider(
         LocalMentionAccents provides mentionAccents,
         LocalMentionAgentIds provides mentionAgentIds,
@@ -1532,14 +1883,18 @@ fun ChatScreen(
         LocalSearchHighlightQuery provides activeHighlightQuery,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
-        containerColor = colors.bg,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
-        topBar = {
+    // Plain Column instead of Material3 Scaffold so 120Hz IME animations and composer line-wraps
+    // resize the middle weight(1f) viewport purely in the layout phase with ZERO LazyColumn recomposition!
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg),
+    ) {
+            // Option 3 header: subtle elevated surface over bg (zero border/hairline, clean in Dark & Light Tinta)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.bg)
+                    .background(colors.surface)
                     .windowInsetsPadding(
                         WindowInsets.statusBars.union(
                             WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -1899,286 +2254,7 @@ fun ChatScreen(
                     }
                 }
             }
-        },
-        bottomBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .windowInsetsPadding(
-                        WindowInsets.navigationBars
-                            .union(WindowInsets.ime)
-                            .only(WindowInsetsSides.Bottom),
-                    ),
-            ) {
-                // Minimal flat Queue button right above composer when queued follow-ups or unread steers exist
-                AnimatedVisibility(
-                    visible = totalQueuedCount > 0,
-                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
-                ) {
-                    val queueInteraction = remember { MutableInteractionSource() }
-                    val queueLabel = when {
-                        queuedFollowUps.isNotEmpty() && queuedSteers.isEmpty() -> {
-                            if (queuedFollowUps.size == 1) {
-                                stringResource(R.string.chat_queue_one)
-                            } else {
-                                stringResource(R.string.chat_queue_many, queuedFollowUps.size)
-                            }
-                        }
-                        queuedSteers.isNotEmpty() && queuedFollowUps.isEmpty() -> {
-                            if (queuedSteers.size == 1) {
-                                stringResource(R.string.chat_steer_queue_one)
-                            } else {
-                                stringResource(R.string.chat_steer_queue_many, queuedSteers.size)
-                            }
-                        }
-                        else -> stringResource(R.string.chat_queue_many, totalQueuedCount)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.Start,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 36.dp)
-                                .tactilePress(queueInteraction, 0.96f)
-                                .clip(CircleShape)
-                                .background(colors.surface)
-                                .clickable(interactionSource = queueInteraction, indication = null) {
-                                    MintHaptics.tap(view)
-                                    showSteerQueueSheet = true
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                                .testTag("steer_queue_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (queuedFollowUps.isNotEmpty()) {
-                                    Icons.Rounded.Schedule
-                                } else {
-                                    Icons.Rounded.SubdirectoryArrowRight
-                                },
-                                contentDescription = null,
-                                tint = colors.inkMuted,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = queueLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.ink,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
 
-                // Quoted message reply bar above composer
-                AnimatedVisibility(
-                    visible = quotedMessage != null,
-                    enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
-                ) {
-                    val quoted = renderedQuotedMessage
-                    if (quoted != null) {
-                        val quotedPreview = remember(quoted.text, quoted.voiceNote?.transcript) {
-                            val raw = quoted.text.ifBlank { quoted.voiceNote?.transcript.orEmpty() }
-                            val body = parseLeadingQuote(raw)?.second?.ifBlank { raw } ?: raw
-                            PreviewTextFormatter.stripMarkdown(body)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .clip(RoundedCornerShape(MintShapes.md))
-                                .background(colors.surface)
-                                .clickable(onClickLabel = stringResource(R.string.chat_jump_to_quoted)) {
-                                    MintHaptics.tick(view)
-                                    scope.launch {
-                                        smoothCenterScrollToMessage(quoted.id, pulseAfterArrival = true)
-                                    }
-                                }
-                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
-                                .testTag("quote_reply_bar"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(2.5.dp)
-                                    .height(26.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.accent),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (quoted.author == MessageAuthor.USER) {
-                                        stringResource(R.string.chat_replying_to_self)
-                                    } else {
-                                        stringResource(R.string.chat_replying_to, quoted.senderName.ifBlank { session.title })
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = quotedPreview.ifBlank { stringResource(R.string.chat_voice_note) },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    MintHaptics.tap(view)
-                                    quotedMessage = null
-                                },
-                                modifier = Modifier.tintaMinTouchTarget(MintTouch.icon),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.chat_clear_quote),
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                val cancelDragPx = with(density) { 92.dp.toPx() }
-                val lockDragPx = with(density) { 58.dp.toPx() }
-                val isHoldingVoice = isDictating && !isVoiceLocked
-                val cancelProgress = (-voiceDragX / cancelDragPx).coerceIn(0f, 1f)
-                val lockProgress = (-voiceDragY / lockDragPx).coerceIn(0f, 1f)
-
-                // Floating Lock pill right above the mic while holding (slides & fills as thumb moves up)
-                AnimatedVisibility(
-                    visible = isHoldingVoice,
-                    enter = fadeIn(tween(120)) + slideInVertically(tween(150)) { it / 2 },
-                    exit = fadeOut(tween(100)) + slideOutVertically(tween(120)) { it / 2 },
-                ) {
-                    val lockTint = if (lockProgress > 0.55f) colors.accent else colors.ink
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .offset { IntOffset(0, (voiceDragY * 0.35f).roundToInt()) }
-                                .clip(CircleShape)
-                                .background(colors.surfaceElevated)
-                                .border(
-                                    0.75.dp,
-                                    if (lockProgress > 0.55f) colors.accent else colors.hairlineStrong,
-                                    CircleShape,
-                                )
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                                .testTag("voice_lock_indicator"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = stringResource(R.string.chat_dictate_slide_lock),
-                                tint = lockTint,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowUpward,
-                                contentDescription = null,
-                                tint = lockTint.copy(alpha = 0.7f),
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                    }
-                }
-
-                // Isolated Composer Capsule: owns keystroke draftField state so typing NEVER
-                // recomposes ChatScreen, TopAppBar, LazyColumn, or historical message bubbles.
-                ChatComposerSection(
-                    session = session,
-                    controller = composerController,
-                    initialDraft = initialDraft,
-                    allAgents = allAgents,
-                    mentionCandidateMembers = mentionCandidateMembers,
-                    mentionVisualTransformation = mentionVisualTransformation,
-                    stagedKanbanTasks = stagedKanbanTasks,
-                    showKanbanInAttachMenu = showKanbanInAttachMenu,
-                    busySendBehavior = busySendBehavior,
-                    isDictating = isDictating,
-                    isVoiceLocked = isVoiceLocked,
-                    voiceState = voiceState,
-                    voiceMeterState = voiceMeterState,
-                    voiceDragXProvider = { voiceDragX },
-                    cancelProgressProvider = { cancelProgress },
-                    showAttachSheet = showAttachSheet,
-                    onShowAttachSheetChange = { showAttachSheet = it },
-                    onDraftChanged = onDraftChanged,
-                    onRemoveStagedAttachment = onRemoveStagedAttachment,
-                    onRemoveStagedKanbanTask = onRemoveStagedKanbanTask,
-                    onOpenKanbanPicker = onOpenKanbanPicker,
-                    onLaunchCamera = {
-                        runCatching {
-                            val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
-                            val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
-                            val photoUri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                photoFile,
-                            )
-                            pendingCameraFilePath = photoFile.absolutePath
-                            pendingCameraUriString = photoUri.toString()
-                            cameraCaptureLauncher.launch(photoUri)
-                        }
-                    },
-                    onLaunchPhotos = {
-                        imagePickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onLaunchFiles = {
-                        filePickerLauncher.launch(arrayOf("*/*"))
-                    },
-                    onSubmitComposerAction = ::submitComposerAction,
-                    onSubmitAsSteer = ::submitAsSteer,
-                    onSubmitAsQueue = ::submitAsQueue,
-                    onStop = onStop,
-                    onSendVoiceNoteAvailable = onSendVoiceNote != null,
-                    onFinishOrSendVoice = ::finishOrSendVoice,
-                    onCancelDictation = {
-                        MintHaptics.reject(view)
-                        isDictating = false
-                        isVoiceLocked = true
-                        voiceDragX = 0f
-                        voiceDragY = 0f
-                        onCancelDictation()
-                    },
-                    onStartDictation = onStartDictation,
-                    onRequestMicPermission = {
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    },
-                    onVoiceGestureStateChange = { dictating, locked, dx, dy ->
-                        isDictating = dictating
-                        isVoiceLocked = locked
-                        voiceDragX = dx
-                        voiceDragY = dy
-                    },
-                    cancelDragPx = cancelDragPx,
-                    lockDragPx = lockDragPx,
-                )
-            }
-        },
-    ) { innerPadding ->
         val chatElasticState = rememberTintaElasticOverscrollState(
             allowTop = true,
             allowBottom = true,
@@ -2187,562 +2263,52 @@ fun ChatScreen(
         )
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.systemBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Horizontal),
+                ),
         ) {
             TintaElasticOverscrollContainer(
                 state = chatElasticState,
                 modifier = Modifier.fillMaxSize(),
             ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .nestedScroll(dismissKeyboardConnection)
-                    .testTag("chat_message_list"),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                if (session.messages.isEmpty() && session.pendingApproval == null && session.pendingClarify == null) {
-                    item(key = "empty-chat") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 64.dp, horizontal = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier.testTag("empty_chat_buddy"),
-                            ) {
-                                when (session.kind) {
-                                    HomeItemKind.AGENT -> AgentAvatar(
-                                        mood = BuddyMood.IDLE,
-                                        size = 112.dp,
-                                        accentColor = agentAccent,
-                                        visorColor = activeAgentVisor,
-                                        avatarDataUrl = activeAgent?.avatarDataUrl,
-                                        buddyShape = activeAgentShape,
-                                        animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                        showDisc = false,
-                                        interactiveBoop = true,
-                                    )
-                                    HomeItemKind.GROUP -> {
-                                        val duo = remember(session.title, session.groupMembers, allAgents, session.groupId, session.targetId) {
-                                            dev.hermes.android.core.model.resolveGroupDuo(
-                                                groupTitle = session.title,
-                                                memberIds = session.groupMembers.map { it.agentId },
-                                                memberStatuses = session.groupMembers,
-                                                allAgents = allAgents,
-                                                seedId = session.groupId ?: session.targetId,
-                                            )
-                                        }
-                                        GroupDuoBuddy(
-                                            primaryAccent = Color(duo.primaryAccentHex),
-                                            secondaryAccent = Color(duo.secondaryAccentHex),
-                                            primaryVisorColor = Color(duo.primaryVisorHex),
-                                            secondaryVisorColor = Color(duo.secondaryVisorHex),
-                                            size = 104.dp,
-                                            primaryShape = duo.primaryShape,
-                                            secondaryShape = duo.secondaryShape,
-                                            animationSeed = session.groupId ?: session.targetId,
-                                        )
-                                    }
-                                    HomeItemKind.PROJECT -> ProjectBuddyBadge(
-                                        accentColor = agentAccent,
-                                        size = 88.dp,
-                                        buddyShape = activeAgentShape,
-                                        animationSeed = session.projectId ?: session.targetId,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = session.title,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = colors.ink,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = stringResource(R.string.chat_empty_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.inkMuted,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                }
-
-                itemsIndexed(
-                    items = timelineItems,
-                    key = { _, item -> item.itemKey },
-                    contentType = { _, item ->
-                        when (item) {
-                            is ChatTimelineItem.SilentReceiptGroup -> "silent_group"
-                            is ChatTimelineItem.MessageItem -> if (item.message.author == MessageAuthor.USER) "user_msg" else "agent_msg"
-                        }
-                    },
-                ) { _, timelineItem ->
-                    when (timelineItem) {
-                        is ChatTimelineItem.SilentReceiptGroup -> {
-                            val firstMsg = timelineItem.messages.first()
-                            val prev = session.messages.getOrNull(timelineItem.firstMessageIndex - 1)
-                            val currentDay = extractDayDividerLabel(firstMsg.timestampLabel, todayDateLabel, yesterdayDateLabel)
-                            val prevDay = prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
-                            val showDayDivider = currentDay != null && (prev == null || (prevDay != null && prevDay != currentDay))
-
-                            val resolvedEntries = remember(
-                                timelineItem.messages,
-                                session.groupMembers,
-                                allAgents,
-                                activeAgent,
-                                activeAgentShape,
-                                session.title,
-                                session.agentProfileId,
-                                session.kind,
-                            ) {
-                                val grouped = LinkedHashMap<String, SilentAgentEntry>()
-                                timelineItem.messages.forEach { silentMsg ->
-                                    val speaker = resolveMessageSpeaker(
-                                        msg = silentMsg,
-                                        session = session,
-                                        allAgents = allAgents,
-                                        activeAgent = activeAgent,
-                                        activeAgentShape = activeAgentShape,
-                                    )
-                                    val dedupeKey = speaker.seed.lowercase().ifBlank { speaker.name.lowercase() }
-                                    val existing = grouped[dedupeKey]
-                                    if (existing == null) {
-                                        grouped[dedupeKey] = SilentAgentEntry(
-                                            displayName = speaker.name,
-                                            accentColor = speaker.color,
-                                            buddyShape = speaker.shape,
-                                            avatarDataUrl = speaker.avatarDataUrl,
-                                            animationSeed = speaker.seed,
-                                            toolCount = silentMsg.toolSteps.size,
-                                        )
-                                    } else {
-                                        grouped[dedupeKey] = existing.copy(
-                                            toolCount = existing.toolCount + silentMsg.toolSteps.size,
-                                        )
-                                    }
-                                }
-                                grouped.values.toList()
-                            }
-
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                if (showDayDivider && currentDay != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = currentDay,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                letterSpacing = 0.3.sp,
-                                            ),
-                                            color = colors.inkMuted,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.surface)
-                                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-
-                                timelineItem.messages
-                                    .filter { it.toolSteps.isNotEmpty() || !it.thinkingText.isNullOrBlank() }
-                                    .forEach { activityMsg ->
-                                        C1QuietActivityRow(
-                                            messageId = activityMsg.id,
-                                            thinkingText = activityMsg.thinkingText,
-                                            toolSteps = activityMsg.toolSteps,
-                                            isActive = false,
-                                        )
-                                    }
-
-                                if (showSilentAcknowledgements) {
-                                    SilentReceiptRow(
-                                        agents = resolvedEntries,
-                                        isGroupChat = session.kind == HomeItemKind.GROUP,
-                                        isDimmed = activeActionMessageId != null,
-                                    )
-                                }
-                            }
-                        }
-
-                        is ChatTimelineItem.MessageItem -> {
-                            val index = timelineItem.messageIndex
-                            val msg = timelineItem.message
-                            val prev = session.messages.getOrNull(index - 1)
-                            val currentDay = remember(msg.timestampLabel, todayDateLabel, yesterdayDateLabel) {
-                                extractDayDividerLabel(msg.timestampLabel, todayDateLabel, yesterdayDateLabel)
-                            }
-                            val prevDay = remember(prev?.timestampLabel, todayDateLabel, yesterdayDateLabel) {
-                                prev?.let { extractDayDividerLabel(it.timestampLabel, todayDateLabel, yesterdayDateLabel) }
-                            }
-                            val showDayDivider = currentDay != null && (prev == null || (prevDay != null && prevDay != currentDay))
-
-                            val currentSpeakerKey = msg.senderId.ifBlank { msg.senderName.ifBlank { session.agentProfileId } }
-                            val prevSpeakerKey = prev?.let { it.senderId.ifBlank { it.senderName.ifBlank { session.agentProfileId } } }
-                            val isFirstInAgentRun = msg.author == MessageAuthor.AGENT && (
-                                prev == null ||
-                                    prev.author != MessageAuthor.AGENT ||
-                                    isSilentReply(prev) ||
-                                    showDayDivider ||
-                                    (session.kind == HomeItemKind.GROUP && currentSpeakerKey != prevSpeakerKey)
-                            )
-
-                            val speaker = remember(
-                                msg.senderId,
-                                msg.senderName,
-                                session.groupMembers,
-                                allAgents,
-                                activeAgent,
-                                activeAgentShape,
-                                session.title,
-                                session.agentProfileId,
-                                session.kind,
-                            ) {
-                                resolveMessageSpeaker(
-                                    msg = msg,
-                                    session = session,
-                                    allAgents = allAgents,
-                                    activeAgent = activeAgent,
-                                    activeAgentShape = activeAgentShape,
-                                )
-                            }
-
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                if (showDayDivider && currentDay != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = currentDay,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                letterSpacing = 0.3.sp,
-                                            ),
-                                            color = colors.inkMuted,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.surface)
-                                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-
-                                val copyableText = msg.voiceNote?.transcript?.takeIf { it.isNotBlank() } ?: msg.text
-                                val isMsgSpotlighted = activeActionMessageId == msg.id
-                                val isMsgDimmed = activeActionMessageId != null && !isMsgSpotlighted
-                                val shouldAnimateSendEntrance = msg.author == MessageAuthor.USER &&
-                                    (msg.id in animatingSentUserIds || (sendAnimArmed && msg.id !in seenUserMessageIds))
-                                ChatMessageRow(
-                                    message = msg,
-                                    sessionId = session.id,
-                                    liveStreams = if (msg.isStreaming) liveStreams else null,
-                                    animateSendEntrance = shouldAnimateSendEntrance,
-                                    onSendEntranceFinished = { animatingSentUserIds.remove(msg.id) },
-                                    showTurnHeader = isFirstInAgentRun,
-                                    isGroupChat = session.kind == HomeItemKind.GROUP,
-                                    speakerName = speaker.name,
-                                    speakerColor = speaker.color,
-                                    speakerVisorColor = speaker.visorColor,
-                                    speakerShape = speaker.shape,
-                                    speakerAvatarDataUrl = speaker.avatarDataUrl,
-                                    speakerAnimationSeed = speaker.seed,
-                                    activeToolLabel = if (msg.isStreaming) session.activeToolLabel else null,
-                                    voicePlaybackState = voicePlaybackState,
-                                    onToggleVoiceNotePlay = onToggleVoiceNotePlay,
-                                    onSeekVoiceNote = onSeekVoiceNote,
-                                    onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
-                                    isActionMenuOpen = isMsgSpotlighted,
-                                    isOutboxMenuOpen = activeOutboxMenuMessageId == msg.id,
-                                    isSpotlighted = isMsgSpotlighted,
-                                    isDimmed = isMsgDimmed,
-                                    isJumpHighlighted = highlightedMessageId == msg.id || searchFocusedMessageId == msg.id,
-                                    onSpeakerHeaderClick = if (session.kind == HomeItemKind.GROUP) {
-                                        {
-                                            val matchedMember = session.groupMembers.firstOrNull {
-                                                it.agentId.equals(msg.senderId, ignoreCase = true) ||
-                                                    it.displayName.equals(speaker.name, ignoreCase = true)
-                                            }
-                                            if (matchedMember != null) {
-                                                MintHaptics.tap(view)
-                                                insertMention(matchedMember)
-                                            } else if (speaker.seed.isNotBlank()) {
-                                                MintHaptics.tap(view)
-                                                insertMentionHandle(speaker.seed)
-                                            }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onOpenOutboxMenu = {
-                                        MintHaptics.tap(view)
-                                        activeOutboxMenuMessageId = msg.id
-                                    },
-                                    onDismissOutboxMenu = {
-                                        if (activeOutboxMenuMessageId == msg.id) {
-                                            activeOutboxMenuMessageId = null
-                                        }
-                                    },
-                                    onRetryOutbox = {
-                                        activeOutboxMenuMessageId = null
-                                        onRetryOutbox(msg.id)
-                                    },
-                                    onEditOutbox = {
-                                        activeOutboxMenuMessageId = null
-                                        val recovered = onEditOutbox(msg.id)
-                                        if (recovered.isNotBlank()) {
-                                            composerController.setTextAtEnd(recovered, markReported = true)
-                                            onDraftChanged(recovered)
-                                        }
-                                    },
-                                    onCancelOutbox = {
-                                        activeOutboxMenuMessageId = null
-                                        onCancelOutbox(msg.id)
-                                    },
-                                    showUsageMetrics = showUsageMetrics,
-                                    streamRepliesLive = streamRepliesLive,
-                                    allAgents = allAgents,
-                                    onOpenKanbanTask = onOpenKanbanTask,
-                                    onJumpToQuotedText = { quotedSnippet ->
-                                        val normQuote = normalizeForQuoteMatch(quotedSnippet)
-                                        val normReply = normalizeForQuoteMatch(
-                                            parseLeadingQuote(msg.text)?.second.orEmpty(),
-                                        )
-                                        val directTargetId = quoteTargetByKey["$normQuote|$normReply"]
-                                            ?: quoteTargetByKey[normQuote]
-                                        val directTargetMsg = directTargetId?.let { id ->
-                                            session.messages.firstOrNull { it.id == id }
-                                        }
-                                        val targetMsg = directTargetMsg ?: run {
-                                            val targetIdx = findQuotedMessageIndex(
-                                                messages = session.messages,
-                                                sourceIndex = index,
-                                                sourceMessageId = msg.id,
-                                                quotedSnippet = quotedSnippet,
-                                            )
-                                            if (targetIdx >= 0) session.messages[targetIdx] else null
-                                        }
-                                        if (targetMsg != null) {
-                                            MintHaptics.tick(view)
-                                            quoteReturnAnchorMessageId = msg.id
-                                            scope.launch {
-                                                val jumped = smoothCenterScrollToMessage(
-                                                    targetMessageId = targetMsg.id,
-                                                    pulseAfterArrival = true,
-                                                )
-                                                if (!jumped) {
-                                                    quoteReturnAnchorMessageId = null
-                                                    quoteFeedbackMessage = resources.getString(R.string.chat_quoted_not_loaded)
-                                                    quoteFeedbackTick++
-                                                }
-                                            }
-                                        } else {
-                                            MintHaptics.tap(view)
-                                            quoteFeedbackMessage = resources.getString(R.string.chat_quoted_not_loaded)
-                                            quoteFeedbackTick++
-                                        }
-                                    },
-                                    onOpenActionMenu = {
-                                        MintHaptics.longPress(view)
-                                        activeActionMessageId = msg.id
-                                    },
-                                    onDismissActionMenu = {
-                                        if (activeActionMessageId == msg.id) {
-                                            activeActionMessageId = null
-                                        }
-                                    },
-                                    onCopyLink = { url ->
-                                        MintHaptics.confirm(view)
-                                        clipboardManager.setText(AnnotatedString(url))
-                                        activeActionMessageId = null
-                                        copiedFeedbackTick++
-                                    },
-                                    onCopyMessage = {
-                                        MintHaptics.confirm(view)
-                                        clipboardManager.setText(AnnotatedString(copyableText))
-                                        activeActionMessageId = null
-                                        copiedFeedbackTick++
-                                    },
-                                    onSelectMessage = {
-                                        MintHaptics.tap(view)
-                                        activeActionMessageId = null
-                                        selectOverlayMessage = msg.copy(text = copyableText)
-                                    },
-                                    onQuoteMessage = {
-                                        MintHaptics.tap(view)
-                                        val quoteText = parseLeadingQuote(copyableText)?.second?.ifBlank { copyableText } ?: copyableText
-                                        quotedMessage = msg.copy(text = quoteText)
-                                        activeActionMessageId = null
-                                    },
-                                    onShareMessage = {
-                                        MintHaptics.tap(view)
-                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, copyableText)
-                                        }
-                                        runCatching {
-                                            context.startActivity(Intent.createChooser(sendIntent, null))
-                                        }
-                                        activeActionMessageId = null
-                                    },
-                                    onImageClick = { model ->
-                                        MintHaptics.tap(view)
-                                        fullscreenImageModel = model
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (showGroupLiveChorus) {
-                    item(key = "group-live-chorus") {
-                        GroupLiveChorusIndicator(
-                            activeMembers = activeGroupMembers,
-                            allAgents = allAgents,
-                            fallbackToolLabel = session.activeToolLabel,
-                        )
-                    }
-                } else if (showStandaloneThinking) {
-                    item(key = "streaming-thinking") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("streaming_thinking_indicator"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AgentAvatar(
-                                    mood = BuddyMood.THINKING,
-                                    size = 24.dp,
-                                    accentColor = agentAccent,
-                                    visorColor = activeAgentVisor,
-                                    avatarDataUrl = activeAgent?.avatarDataUrl,
-                                    buddyShape = activeAgentShape,
-                                    animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                    showDisc = false,
-                                )
-                                Text(
-                                    text = session.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.inkSecondary,
-                                )
-                            }
-                            C1ThinkingInline(
-                                label = session.activeToolLabel?.let {
-                                    stringResource(R.string.chat_status_using_tool, it)
-                                } ?: stringResource(R.string.chat_status_thinking),
-                            )
-                        }
-                    }
-                }
-
-                session.pendingApproval?.let { approval ->
-                    item(key = "approval-${approval.requestId}") {
-                        val approvalAgent = approval.memberId?.let { mid ->
-                            allAgents.firstOrNull { it.id == mid }
-                        } ?: activeAgent
-                        val approvalAgentName = approval.memberId?.let { mid ->
-                            session.groupMembers.firstOrNull { it.agentId == mid }?.displayName
-                                ?: approvalAgent?.displayName
-                        } ?: session.title
-                        SmoothCardEntrance(key = approval.requestId) {
-                            ApprovalCard(
-                                approval = approval,
-                                agentName = approvalAgentName,
-                                agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF60A5FA),
-                                agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
-                                agentAvatarDataUrl = approvalAgent?.avatarDataUrl,
-                                animationSeed = approvalAgent?.id ?: session.agentProfileId,
-                                onChoose = { choice ->
-                                    if (choice == ApprovalChoice.DENY) {
-                                        MintHaptics.reject(view)
-                                    } else {
-                                        MintHaptics.confirm(view)
-                                    }
-                                    onRespondApproval(choice)
-                                },
-                            )
-                        }
-                    }
-                }
-
-                session.pendingClarify?.let { clarify ->
-                    item(key = "clarify-${clarify.requestId}") {
-                        SmoothCardEntrance(key = clarify.requestId) {
-                            ClarifyCard(
-                                clarify = clarify,
-                                agentName = session.title,
-                                agentAccent = agentAccent,
-                                agentShape = activeAgentShape,
-                                agentAvatarDataUrl = activeAgent?.avatarDataUrl,
-                                animationSeed = activeAgent?.id ?: session.agentProfileId,
-                                onLockAnswer = { questionId, answer ->
-                                    MintHaptics.tap(view)
-                                    onLockClarifyAnswer(clarify.requestId, questionId, answer)
-                                },
-                                onSubmitAnswers = { answers ->
-                                    MintHaptics.confirm(view)
-                                    onRespondClarify(clarify.requestId, answers)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            }
-
-            // Subtle top edge dissolve right below header — softens messages & headers beneath top bar / floating date pill (VIS-05 / REM-04)
-            AnimatedVisibility(
-                visible = session.messages.isNotEmpty() && canScrollBackward,
-                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
-                exit = fadeOut(tween(160)),
-                modifier = Modifier.align(Alignment.TopCenter),
-            ) {
-                EdgeFadeOverlay(
-                    color = colors.bg,
-                    fromBottom = false,
-                    height = 40.dp,
-                    modifier = Modifier.testTag("chat_top_edge_fade"),
+                ChatMessageListPane(
+                    listState = listState,
+                    dismissKeyboardConnection = dismissKeyboardConnection,
+                    session = session,
+                    derivedMessages = derivedMessages,
+                    allAgents = stableAllAgents,
+                    activeAgent = activeAgent,
+                    agentAccent = agentAccent,
+                    activeAgentVisor = activeAgentVisor,
+                    activeAgentShape = activeAgentShape,
+                    activeGroupMembers = stableActiveGroupMembers,
+                    showGroupLiveChorus = showGroupLiveChorus,
+                    showStandaloneThinking = showStandaloneThinking,
+                    showSilentAcknowledgements = showSilentAcknowledgements,
+                    liveStreams = liveStreams,
+                    voicePlaybackState = voicePlaybackState,
+                    activeActionMessageId = activeActionMessageId,
+                    activeOutboxMenuMessageId = activeOutboxMenuMessageId,
+                    highlightedMessageId = highlightedMessageId,
+                    searchFocusedMessageId = searchFocusedMessageId,
+                    animatingSentUserIds = animatingSentUserIds,
+                    sendAnimArmed = sendAnimArmed,
+                    seenUserMessageIds = seenUserMessageIds,
+                    showUsageMetrics = showUsageMetrics,
+                    streamRepliesLive = streamRepliesLive,
+                    rowActions = rowActions,
+                    onRespondApproval = onRespondApproval,
+                    onLockClarifyAnswer = onLockClarifyAnswer,
+                    onRespondClarify = onRespondClarify,
                 )
             }
 
-            // Subtle bottom edge dissolve right above composer — softens text behind composer & Jump-to-latest FAB (REM-04)
-            AnimatedVisibility(
-                visible = session.messages.isNotEmpty() && canScrollForward,
-                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
-                exit = fadeOut(tween(160)),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                EdgeFadeOverlay(
-                    color = colors.bg,
-                    fromBottom = true,
-                    height = 42.dp,
-                    modifier = Modifier.testTag("chat_bottom_edge_fade"),
-                )
-            }
-
-            // Discreet sticky floating date pill while actively scrolling long conversations (REM-04: borderless Tinta, sits inside softened top fade zone)
-            AnimatedVisibility(
+            // Discreet sticky floating date pill while actively scrolling long conversations
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showFloatingDatePill && canShowFloatingDate && !floatingDateLabel.isNullOrBlank() && !showCopiedFeedback,
                 enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
                     slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { -it / 2 },
@@ -2775,7 +2341,7 @@ fun ChatScreen(
             }
 
             // Subtle top-center "Copied" confirmation pill
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showCopiedFeedback,
                 enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 2 },
                 exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 },
@@ -2809,7 +2375,7 @@ fun ChatScreen(
             }
 
             // Subtle floating quote-jump feedback toast when original message is outside loaded history
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = quoteFeedbackMessage != null,
                 enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 3 },
                 exit = fadeOut(tween(180)) + slideOutVertically(tween(160)) { it / 3 },
@@ -2842,7 +2408,7 @@ fun ChatScreen(
 
             // Floating Return-to-Quote pill after jumping upward to read a quoted message
             val activeReturnAnchorId = quoteReturnAnchorMessageId
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = activeReturnAnchorId != null && !isAtBottom && !clarifyVisible,
                 enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
                 exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { it / 2 },
@@ -2885,7 +2451,7 @@ fun ChatScreen(
             }
 
             // Floating Jump-to-Bottom arrow button whenever user isn't at the absolute bottom (REM-04: sits cleanly in bottom scrim with soft radial halo)
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = !isAtBottom && !clarifyVisible && hasAnyListItems,
                 enter = fadeIn(tween(190, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
                     scaleIn(tween(210, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.88f),
@@ -2986,6 +2552,290 @@ fun ChatScreen(
                 }
             }
         }
+
+        // Bottom composer container: layout-phase-only IME & navigation bar padding so opening/closing
+        // the keyboard or wrapping text lines NEVER recomposes ChatScreen or LazyColumn!
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.bg)
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.ime)
+                        .only(WindowInsetsSides.Bottom),
+                ),
+        ) {
+            // Minimal flat Queue button right above composer when queued follow-ups or unread steers exist
+            AnimatedVisibility(
+                visible = totalQueuedCount > 0,
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+            ) {
+                val queueInteraction = remember { MutableInteractionSource() }
+                val queueLabel = when {
+                    queuedFollowUps.isNotEmpty() && queuedSteers.isEmpty() -> {
+                        if (queuedFollowUps.size == 1) {
+                            stringResource(R.string.chat_queue_one)
+                        } else {
+                            stringResource(R.string.chat_queue_many, queuedFollowUps.size)
+                        }
+                    }
+                    queuedSteers.isNotEmpty() && queuedFollowUps.isEmpty() -> {
+                        if (queuedSteers.size == 1) {
+                            stringResource(R.string.chat_steer_queue_one)
+                        } else {
+                            stringResource(R.string.chat_steer_queue_many, queuedSteers.size)
+                        }
+                    }
+                    else -> stringResource(R.string.chat_queue_many, totalQueuedCount)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .tactilePress(queueInteraction, 0.96f)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .clickable(interactionSource = queueInteraction, indication = null) {
+                                MintHaptics.tap(view)
+                                showSteerQueueSheet = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("steer_queue_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (queuedFollowUps.isNotEmpty()) {
+                                Icons.Rounded.Schedule
+                            } else {
+                                Icons.Rounded.SubdirectoryArrowRight
+                            },
+                            contentDescription = null,
+                            tint = colors.inkMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = queueLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // Quoted message reply bar above composer
+            AnimatedVisibility(
+                visible = quotedMessage != null,
+                enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+            ) {
+                val quoted = renderedQuotedMessage
+                if (quoted != null) {
+                    val quotedPreview = remember(quoted.text, quoted.voiceNote?.transcript) {
+                        val raw = quoted.text.ifBlank { quoted.voiceNote?.transcript.orEmpty() }
+                        val body = parseLeadingQuote(raw)?.second?.ifBlank { raw } ?: raw
+                        PreviewTextFormatter.stripMarkdown(body)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(MintShapes.md))
+                            .background(colors.surface)
+                            .clickable(onClickLabel = stringResource(R.string.chat_jump_to_quoted)) {
+                                MintHaptics.tick(view)
+                                scope.launch {
+                                    smoothCenterScrollToMessage(quoted.id, pulseAfterArrival = true)
+                                }
+                            }
+                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                            .testTag("quote_reply_bar"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .height(26.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (quoted.author == MessageAuthor.USER) {
+                                    stringResource(R.string.chat_replying_to_self)
+                                } else {
+                                    stringResource(R.string.chat_replying_to, quoted.senderName.ifBlank { session.title })
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = quotedPreview.ifBlank { stringResource(R.string.chat_voice_note) },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                MintHaptics.tap(view)
+                                quotedMessage = null
+                            },
+                            modifier = Modifier.tintaMinTouchTarget(MintTouch.icon),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.chat_clear_quote),
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val cancelDragPx = remember(density) { with(density) { 92.dp.toPx() } }
+            val lockDragPx = remember(density) { with(density) { 58.dp.toPx() } }
+            val isHoldingVoice = isDictating && !isVoiceLocked
+            val cancelProgress = (-voiceDragX / cancelDragPx).coerceIn(0f, 1f)
+            val lockProgress = (-voiceDragY / lockDragPx).coerceIn(0f, 1f)
+
+            // Floating Lock pill right above the mic while holding (slides & fills as thumb moves up)
+            AnimatedVisibility(
+                visible = isHoldingVoice,
+                enter = fadeIn(tween(120)) + slideInVertically(tween(150)) { it / 2 },
+                exit = fadeOut(tween(100)) + slideOutVertically(tween(120)) { it / 2 },
+            ) {
+                val lockTint = if (lockProgress > 0.55f) colors.accent else colors.ink
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .offset { IntOffset(0, (voiceDragY * 0.35f).roundToInt()) }
+                            .clip(CircleShape)
+                            .background(colors.surfaceElevated)
+                            .border(
+                                0.75.dp,
+                                if (lockProgress > 0.55f) colors.accent else colors.hairlineStrong,
+                                CircleShape,
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("voice_lock_indicator"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = stringResource(R.string.chat_dictate_slide_lock),
+                            tint = lockTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = null,
+                            tint = lockTint.copy(alpha = 0.7f),
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                }
+            }
+
+            // Isolated Composer Capsule: owns keystroke draftField state so typing NEVER
+            // recomposes ChatScreen, TopAppBar, LazyColumn, or historical message bubbles.
+            ChatComposerSection(
+                sessionId = session.id,
+                sessionTitle = session.title,
+                sessionKind = session.kind,
+                isStreaming = session.isStreaming,
+                stagedAttachments = stableStagedAttachments,
+                groupMembers = stableGroupMembers,
+                controller = composerController,
+                initialDraft = initialDraft,
+                allAgents = stableAllAgents,
+                mentionCandidateMembers = stableMentionCandidates,
+                mentionVisualTransformation = mentionVisualTransformation,
+                stagedKanbanTasks = stableStagedKanbanTasks,
+                showKanbanInAttachMenu = showKanbanInAttachMenu,
+                busySendBehavior = busySendBehavior,
+                isDictating = isDictating,
+                isVoiceLocked = isVoiceLocked,
+                voiceState = voiceState,
+                voiceMeterState = voiceMeterState,
+                voiceDragXProvider = { voiceDragX },
+                cancelProgressProvider = { cancelProgress },
+                showAttachSheet = showAttachSheet,
+                onShowAttachSheetChange = { showAttachSheet = it },
+                onDraftChanged = onDraftChanged,
+                onRemoveStagedAttachment = onRemoveStagedAttachment,
+                onRemoveStagedKanbanTask = onRemoveStagedKanbanTask,
+                onOpenKanbanPicker = onOpenKanbanPicker,
+                onLaunchCamera = {
+                    runCatching {
+                        val dir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+                        val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
+                        val photoUri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            photoFile,
+                        )
+                        pendingCameraFilePath = photoFile.absolutePath
+                        pendingCameraUriString = photoUri.toString()
+                        cameraCaptureLauncher.launch(photoUri)
+                    }
+                },
+                onLaunchPhotos = {
+                    imagePickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onLaunchFiles = {
+                    filePickerLauncher.launch(arrayOf("*/*"))
+                },
+                onSubmitComposerAction = ::submitComposerAction,
+                onSubmitAsSteer = ::submitAsSteer,
+                onSubmitAsQueue = ::submitAsQueue,
+                onStop = onStop,
+                onSendVoiceNoteAvailable = onSendVoiceNote != null,
+                onFinishOrSendVoice = ::finishOrSendVoice,
+                onCancelDictation = {
+                    MintHaptics.reject(view)
+                    isDictating = false
+                    isVoiceLocked = true
+                    voiceDragX = 0f
+                    voiceDragY = 0f
+                    onCancelDictation()
+                },
+                onStartDictation = onStartDictation,
+                onRequestMicPermission = {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onVoiceGestureStateChange = { dictating, locked, dx, dy ->
+                    isDictating = dictating
+                    isVoiceLocked = locked
+                    voiceDragX = dx
+                    voiceDragY = dy
+                },
+                cancelDragPx = cancelDragPx,
+                lockDragPx = lockDragPx,
+            )
+        }
     }
 
     // Editorial Flat Text-Selection overlay with smooth enter/exit transition
@@ -3013,21 +2863,22 @@ fun ChatScreen(
         }
     }
 
-    // Full-screen WhatsApp-style horizontal chat image gallery with pinch-to-zoom, bottom caption overlay, Save & Share
+    // Full-screen WhatsApp-style horizontal chat image gallery: strictly lazy so long conversations
+    // NEVER scan all 300-1000+ messages or parse Markdown unless the user actually opens an image!
     val galleryYouLabel = stringResource(R.string.chat_gallery_you)
-    val sessionGalleryItems = remember(session.messages, galleryYouLabel, session.title) {
-        collectSessionGalleryItems(
-            messages = session.messages,
-            userSenderLabel = galleryYouLabel,
-            defaultAgentLabel = session.title,
-        )
-    }
     AnimatedVisibility(
         visible = fullscreenImageModel != null,
         enter = fadeIn(tween(200)) + scaleIn(tween(220), initialScale = 0.95f),
         exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.96f),
     ) {
         renderedFullscreenImageModel?.let { imageModel ->
+            val sessionGalleryItems = remember(session.messages, galleryYouLabel, session.title) {
+                collectSessionGalleryItems(
+                    messages = session.messages,
+                    userSenderLabel = galleryYouLabel,
+                    defaultAgentLabel = session.title,
+                )
+            }
             val viewerItems = remember(sessionGalleryItems, imageModel) {
                 if (sessionGalleryItems.any { it.imageSource == imageModel }) {
                     sessionGalleryItems
@@ -3468,7 +3319,9 @@ private fun ManageGroupFullScreen(
 
     Scaffold(
         containerColor = colors.bg,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+        contentWindowInsets = WindowInsets.systemBars
+            .union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         topBar = {
             Column(
                 modifier = Modifier
@@ -4185,52 +4038,435 @@ private fun AttachIconButton(
 }
 
 @Composable
+private fun ChatMessageListPane(
+    listState: LazyListState,
+    dismissKeyboardConnection: NestedScrollConnection,
+    session: ChatSession,
+    derivedMessages: ChatMessagesDerivedState,
+    allAgents: ImmutableAgentList,
+    activeAgent: AgentProfile?,
+    agentAccent: Color,
+    activeAgentVisor: Color,
+    activeAgentShape: BuddyShape,
+    activeGroupMembers: ImmutableGroupMemberList,
+    showGroupLiveChorus: Boolean,
+    showStandaloneThinking: Boolean,
+    showSilentAcknowledgements: Boolean,
+    liveStreams: StateFlow<Map<String, LiveStreamSnapshot>>?,
+    voicePlaybackState: VoiceNotePlaybackState,
+    activeActionMessageId: String?,
+    activeOutboxMenuMessageId: String?,
+    highlightedMessageId: String?,
+    searchFocusedMessageId: String?,
+    animatingSentUserIds: List<String>,
+    sendAnimArmed: Boolean,
+    seenUserMessageIds: Set<String>,
+    showUsageMetrics: Boolean,
+    streamRepliesLive: Boolean,
+    rowActions: ChatMessageRowActions,
+    onRespondApproval: (ApprovalChoice) -> Unit,
+    onLockClarifyAnswer: (requestId: String, questionId: String, answer: String) -> Unit,
+    onRespondClarify: (requestId: String, answers: Map<String, String>) -> Unit,
+) {
+    val colors = Tinta.colors
+    val view = LocalView.current
+    val timelineItems = derivedMessages.timeline.items
+    val dayLabels = derivedMessages.dayLabels
+    val showDayDividerAt = derivedMessages.showDayDividerAt
+    val isFirstInAgentRunAt = derivedMessages.isFirstInAgentRunAt
+    val agentsList = allAgents.agents
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(dismissKeyboardConnection)
+            .testTag("chat_message_list"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (session.messages.isEmpty() && session.pendingApproval == null && session.pendingClarify == null) {
+            item(key = "empty-chat", contentType = "empty_chat") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 64.dp, horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.testTag("empty_chat_buddy"),
+                    ) {
+                        when (session.kind) {
+                            HomeItemKind.AGENT -> AgentAvatar(
+                                mood = BuddyMood.IDLE,
+                                size = 112.dp,
+                                accentColor = agentAccent,
+                                visorColor = activeAgentVisor,
+                                avatarDataUrl = activeAgent?.avatarDataUrl,
+                                buddyShape = activeAgentShape,
+                                animationSeed = activeAgent?.id ?: session.agentProfileId,
+                                showDisc = false,
+                                interactiveBoop = true,
+                            )
+                            HomeItemKind.GROUP -> {
+                                val duo = remember(session.title, session.groupMembers, agentsList, session.groupId, session.targetId) {
+                                    dev.hermes.android.core.model.resolveGroupDuo(
+                                        groupTitle = session.title,
+                                        memberIds = session.groupMembers.map { it.agentId },
+                                        memberStatuses = session.groupMembers,
+                                        allAgents = agentsList,
+                                        seedId = session.groupId ?: session.targetId,
+                                    )
+                                }
+                                GroupDuoBuddy(
+                                    primaryAccent = Color(duo.primaryAccentHex),
+                                    secondaryAccent = Color(duo.secondaryAccentHex),
+                                    primaryVisorColor = Color(duo.primaryVisorHex),
+                                    secondaryVisorColor = Color(duo.secondaryVisorHex),
+                                    size = 104.dp,
+                                    primaryShape = duo.primaryShape,
+                                    secondaryShape = duo.secondaryShape,
+                                    animationSeed = session.groupId ?: session.targetId,
+                                )
+                            }
+                            HomeItemKind.PROJECT -> ProjectBuddyBadge(
+                                accentColor = agentAccent,
+                                size = 88.dp,
+                                buddyShape = activeAgentShape,
+                                animationSeed = session.projectId ?: session.targetId,
+                            )
+                        }
+                    }
+                    Text(
+                        text = session.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = stringResource(R.string.chat_empty_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+
+        itemsIndexed(
+            items = timelineItems,
+            key = { _, item -> item.itemKey },
+            contentType = { _, item ->
+                when (item) {
+                    is ChatTimelineItem.SilentReceiptGroup -> "silent_group"
+                    is ChatTimelineItem.MessageItem -> when (item.message.author) {
+                        MessageAuthor.USER -> "user_msg"
+                        MessageAuthor.AGENT -> "agent_msg"
+                        MessageAuthor.SYSTEM -> "system_msg"
+                    }
+                }
+            },
+        ) { timelineIdx, timelineItem ->
+            val currentDay = dayLabels.getOrNull(timelineIdx)
+            val showDayDivider = showDayDividerAt.getOrNull(timelineIdx) == true
+            when (timelineItem) {
+                is ChatTimelineItem.SilentReceiptGroup -> {
+                    val resolvedEntries = remember(
+                        timelineItem.messages,
+                        session.groupMembers,
+                        agentsList,
+                        activeAgent,
+                        activeAgentShape,
+                        session.title,
+                        session.agentProfileId,
+                        session.kind,
+                    ) {
+                        val grouped = LinkedHashMap<String, SilentAgentEntry>()
+                        timelineItem.messages.forEach { silentMsg ->
+                            val speaker = resolveMessageSpeaker(
+                                msg = silentMsg,
+                                session = session,
+                                allAgents = agentsList,
+                                activeAgent = activeAgent,
+                                activeAgentShape = activeAgentShape,
+                            )
+                            val dedupeKey = speaker.seed.lowercase().ifBlank { speaker.name.lowercase() }
+                            val existing = grouped[dedupeKey]
+                            if (existing == null) {
+                                grouped[dedupeKey] = SilentAgentEntry(
+                                    displayName = speaker.name,
+                                    accentColor = speaker.color,
+                                    buddyShape = speaker.shape,
+                                    avatarDataUrl = speaker.avatarDataUrl,
+                                    animationSeed = speaker.seed,
+                                    toolCount = silentMsg.toolSteps.size,
+                                )
+                            } else {
+                                grouped[dedupeKey] = existing.copy(
+                                    toolCount = existing.toolCount + silentMsg.toolSteps.size,
+                                )
+                            }
+                        }
+                        ImmutableSilentAgentEntries(grouped.values.toList())
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (showDayDivider && currentDay != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = currentDay,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.3.sp,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        timelineItem.messages
+                            .filter { it.toolSteps.isNotEmpty() || !it.thinkingText.isNullOrBlank() }
+                            .forEach { activityMsg ->
+                                C1QuietActivityRow(
+                                    messageId = activityMsg.id,
+                                    thinkingText = activityMsg.thinkingText,
+                                    toolSteps = activityMsg.toolSteps,
+                                    isActive = false,
+                                )
+                            }
+
+                        if (showSilentAcknowledgements) {
+                            SilentReceiptRow(
+                                agents = resolvedEntries.entries,
+                                isGroupChat = session.kind == HomeItemKind.GROUP,
+                                isDimmed = activeActionMessageId != null,
+                            )
+                        }
+                    }
+                }
+
+                is ChatTimelineItem.MessageItem -> {
+                    val index = timelineItem.messageIndex
+                    val msg = timelineItem.message
+                    val isFirstInAgentRun = isFirstInAgentRunAt.getOrNull(timelineIdx) == true
+                    val speaker = remember(
+                        msg.senderId,
+                        msg.senderName,
+                        session.groupMembers,
+                        agentsList,
+                        activeAgent,
+                        activeAgentShape,
+                        session.title,
+                        session.agentProfileId,
+                        session.kind,
+                    ) {
+                        resolveMessageSpeaker(
+                            msg = msg,
+                            session = session,
+                            allAgents = agentsList,
+                            activeAgent = activeAgent,
+                            activeAgentShape = activeAgentShape,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (showDayDivider && currentDay != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = currentDay,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.3.sp,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        val isMsgSpotlighted = activeActionMessageId == msg.id
+                        val isMsgDimmed = activeActionMessageId != null && !isMsgSpotlighted
+                        val shouldAnimateSendEntrance = msg.author == MessageAuthor.USER &&
+                            (msg.id in animatingSentUserIds || (sendAnimArmed && msg.id !in seenUserMessageIds))
+                        ChatMessageRow(
+                            message = msg,
+                            messageIndex = index,
+                            sessionId = session.id,
+                            liveStreams = if (msg.isStreaming) liveStreams else null,
+                            animateSendEntrance = shouldAnimateSendEntrance,
+                            showTurnHeader = isFirstInAgentRun,
+                            isGroupChat = session.kind == HomeItemKind.GROUP,
+                            speaker = speaker,
+                            activeToolLabel = if (msg.isStreaming) session.activeToolLabel else null,
+                            voicePlaybackState = voicePlaybackState,
+                            isActionMenuOpen = isMsgSpotlighted,
+                            isOutboxMenuOpen = activeOutboxMenuMessageId == msg.id,
+                            isSpotlighted = isMsgSpotlighted,
+                            isDimmed = isMsgDimmed,
+                            isJumpHighlighted = highlightedMessageId == msg.id || searchFocusedMessageId == msg.id,
+                            showUsageMetrics = showUsageMetrics,
+                            streamRepliesLive = streamRepliesLive,
+                            allAgents = allAgents,
+                            actions = rowActions,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showGroupLiveChorus) {
+            item(key = "group-live-chorus", contentType = "group_live_chorus") {
+                GroupLiveChorusIndicator(
+                    activeMembers = activeGroupMembers.members,
+                    allAgents = agentsList,
+                    fallbackToolLabel = session.activeToolLabel,
+                )
+            }
+        } else if (showStandaloneThinking) {
+            item(key = "streaming-thinking", contentType = "streaming_thinking") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("streaming_thinking_indicator"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AgentAvatar(
+                            mood = BuddyMood.THINKING,
+                            size = 24.dp,
+                            accentColor = agentAccent,
+                            visorColor = activeAgentVisor,
+                            avatarDataUrl = activeAgent?.avatarDataUrl,
+                            buddyShape = activeAgentShape,
+                            animationSeed = activeAgent?.id ?: session.agentProfileId,
+                            showDisc = false,
+                        )
+                        Text(
+                            text = session.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    C1ThinkingInline(
+                        label = session.activeToolLabel?.let {
+                            stringResource(R.string.chat_status_using_tool, it)
+                        } ?: stringResource(R.string.chat_status_thinking),
+                    )
+                }
+            }
+        }
+
+        session.pendingApproval?.let { approval ->
+            item(key = "approval-${approval.requestId}", contentType = "approval") {
+                val approvalAgent = approval.memberId?.let { mid ->
+                    agentsList.firstOrNull { it.id == mid }
+                } ?: activeAgent
+                val approvalAgentName = approval.memberId?.let { mid ->
+                    session.groupMembers.firstOrNull { it.agentId == mid }?.displayName
+                        ?: approvalAgent?.displayName
+                } ?: session.title
+                SmoothCardEntrance(key = approval.requestId) {
+                    ApprovalCard(
+                        approval = approval,
+                        agentName = approvalAgentName,
+                        agentAccent = Color(approvalAgent?.accentHex ?: activeAgent?.accentHex ?: 0xFF60A5FA),
+                        agentShape = approvalAgent?.buddyShape ?: activeAgentShape,
+                        agentAvatarDataUrl = approvalAgent?.avatarDataUrl,
+                        animationSeed = approvalAgent?.id ?: session.agentProfileId,
+                        onChoose = { choice ->
+                            if (choice == ApprovalChoice.DENY) {
+                                MintHaptics.reject(view)
+                            } else {
+                                MintHaptics.confirm(view)
+                            }
+                            onRespondApproval(choice)
+                        },
+                    )
+                }
+            }
+        }
+
+        session.pendingClarify?.let { clarify ->
+            item(key = "clarify-${clarify.requestId}", contentType = "clarify") {
+                SmoothCardEntrance(key = clarify.requestId) {
+                    ClarifyCard(
+                        clarify = clarify,
+                        agentName = session.title,
+                        agentAccent = agentAccent,
+                        agentShape = activeAgentShape,
+                        agentAvatarDataUrl = activeAgent?.avatarDataUrl,
+                        animationSeed = activeAgent?.id ?: session.agentProfileId,
+                        onLockAnswer = { questionId, answer ->
+                            MintHaptics.tap(view)
+                            onLockClarifyAnswer(clarify.requestId, questionId, answer)
+                        },
+                        onSubmitAnswers = { answers ->
+                            MintHaptics.confirm(view)
+                            onRespondClarify(clarify.requestId, answers)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatMessageRow(
     message: ChatMessage,
+    messageIndex: Int,
     sessionId: String = "",
     liveStreams: StateFlow<Map<String, LiveStreamSnapshot>>? = null,
     animateSendEntrance: Boolean = false,
-    onSendEntranceFinished: () -> Unit = {},
     showTurnHeader: Boolean,
     isGroupChat: Boolean,
-    speakerName: String,
-    speakerColor: Color,
-    speakerVisorColor: Color = Color(dev.hermes.android.core.model.DEFAULT_BUDDY_VISOR_HEX),
-    speakerShape: BuddyShape = BuddyShape.CLASSIC,
-    speakerAvatarDataUrl: String? = null,
-    speakerAnimationSeed: String = "",
+    speaker: ResolvedSpeaker,
     activeToolLabel: String? = null,
     voicePlaybackState: VoiceNotePlaybackState = VoiceNotePlaybackState(),
-    onToggleVoiceNotePlay: (messageId: String, audioPath: String) -> Unit = { _, _ -> },
-    onSeekVoiceNote: (messageId: String, audioPath: String, fraction: Float) -> Unit = { _, _, _ -> },
-    onCycleVoiceNoteSpeed: () -> Unit = {},
     isActionMenuOpen: Boolean = false,
     isOutboxMenuOpen: Boolean = false,
     isSpotlighted: Boolean = false,
     isDimmed: Boolean = false,
     isJumpHighlighted: Boolean = false,
-    onSpeakerHeaderClick: (() -> Unit)? = null,
-    onOpenOutboxMenu: () -> Unit = {},
-    onDismissOutboxMenu: () -> Unit = {},
-    onRetryOutbox: () -> Unit = {},
-    onEditOutbox: () -> Unit = {},
-    onCancelOutbox: () -> Unit = {},
-    onJumpToQuotedText: (String) -> Unit = {},
-    onOpenActionMenu: () -> Unit = {},
-    onDismissActionMenu: () -> Unit = {},
-    onCopyLink: (String) -> Unit = {},
-    onCopyMessage: () -> Unit = {},
-    onSelectMessage: () -> Unit = {},
-    onQuoteMessage: () -> Unit = {},
-    onShareMessage: () -> Unit = {},
-    onImageClick: (String) -> Unit = {},
     showUsageMetrics: Boolean = false,
     streamRepliesLive: Boolean = true,
-    allAgents: List<AgentProfile> = emptyList(),
-    onOpenKanbanTask: ((projectId: String, taskId: String) -> Unit)? = null,
+    allAgents: ImmutableAgentList,
+    actions: ChatMessageRowActions,
 ) {
+    val speakerName = speaker.name
+    val speakerColor = speaker.color
+    val speakerVisorColor = speaker.visorColor
+    val speakerShape = speaker.shape
+    val speakerAvatarDataUrl = speaker.avatarDataUrl
+    val speakerAnimationSeed = speaker.seed
     val colors = Tinta.colors
-    val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
     val swipeScope = rememberCoroutineScope()
@@ -4254,7 +4490,20 @@ private fun ChatMessageRow(
         interAgentRelay == null &&
         !message.isStreaming &&
         copyableText.isNotBlank()
-    val latestOnOpenActionMenu by rememberUpdatedState(onOpenActionMenu)
+    val latestActions by rememberUpdatedState(actions)
+    val latestMessage by rememberUpdatedState(message)
+    val latestCopyableText by rememberUpdatedState(copyableText)
+    val onOpenActionMenuStable = remember(message.id) { { latestActions.onOpenActionMenu(message.id) } }
+    val onDismissActionMenuStable = remember(message.id) { { latestActions.onDismissActionMenu(message.id) } }
+    val onCopyLinkStable = remember(message.id) { { url: String -> latestActions.onCopyLink(url) } }
+    val onCopyMessageStable = remember(message.id) { { latestActions.onCopyMessage(latestCopyableText) } }
+    val onSelectMessageStable = remember(message.id) { { latestActions.onSelectMessage(latestMessage, latestCopyableText) } }
+    val onQuoteMessageStable = remember(message.id) { { latestActions.onQuoteMessage(latestMessage, latestCopyableText) } }
+    val onShareMessageStable = remember(message.id) { { latestActions.onShareMessage(latestCopyableText) } }
+    val onImageClickStable = remember(actions) { actions.onImageClick }
+    val onSpeakerHeaderClickStable = remember(actions.onSpeakerHeaderClick, message.id, speaker) {
+        actions.onSpeakerHeaderClick?.let { cb -> { cb(latestMessage, speaker) } }
+    }
     val detectedLink = remember(copyableText, hasCopyableContent) {
         if (hasCopyableContent) extractPrimaryLink(copyableText) else null
     }
@@ -4326,7 +4575,7 @@ private fun ChatMessageRow(
                         )
                     }
                     if (triggerQuote) {
-                        onQuoteMessage()
+                        onQuoteMessageStable()
                     }
                 },
                 onDragCancel = {
@@ -4374,19 +4623,19 @@ private fun ChatMessageRow(
                 if (hasCopyableContent) {
                     customActions = listOf(
                         CustomAccessibilityAction(copyActionLabel) {
-                            onCopyMessage()
+                            onCopyMessageStable()
                             true
                         },
                         CustomAccessibilityAction(quoteActionLabel) {
-                            onQuoteMessage()
+                            onQuoteMessageStable()
                             true
                         },
                         CustomAccessibilityAction(selectActionLabel) {
-                            onSelectMessage()
+                            onSelectMessageStable()
                             true
                         },
                         CustomAccessibilityAction(shareActionLabel) {
-                            onShareMessage()
+                            onShareMessageStable()
                             true
                         },
                     )
@@ -4497,8 +4746,8 @@ private fun ChatMessageRow(
             messageId = message.id,
             relay = interAgentRelay,
             exactTimeLabel = exactTimeLabel,
-            allAgents = allAgents,
-            onImageClick = onImageClick,
+            allAgents = allAgents.agents,
+            onImageClick = onImageClickStable,
         )
     } else if (message.author == MessageAuthor.USER) {
         val effectiveOutboxStatus = message.outboxStatus ?: if (message.isPendingSend && !message.isSteer) OutboxStatus.PENDING else null
@@ -4518,13 +4767,13 @@ private fun ChatMessageRow(
                         ),
                     )
                 } finally {
-                    onSendEntranceFinished()
+                    latestActions.onSendEntranceFinished(message.id)
                 }
             }
             anim.value
         } else {
             if (animateSendEntrance) {
-                SideEffect { onSendEntranceFinished() }
+                SideEffect { latestActions.onSendEntranceFinished(message.id) }
             }
             1f
         }
@@ -4566,7 +4815,7 @@ private fun ChatMessageRow(
                                 onClickLabel = stringResource(
                                     if (isOutboxFailed) R.string.outbox_failed else R.string.outbox_queued,
                                 ),
-                                onClick = onOpenOutboxMenu,
+                                onClick = { latestActions.onOpenOutboxMenu(message.id) },
                             )
                             .testTag("outbox_status_${message.id}"),
                         contentAlignment = Alignment.Center,
@@ -4599,10 +4848,10 @@ private fun ChatMessageRow(
                         OutboxActionsPopover(
                             expanded = isOutboxMenuOpen,
                             isFailed = isOutboxFailed,
-                            onDismiss = onDismissOutboxMenu,
-                            onRetry = onRetryOutbox,
-                            onEdit = onEditOutbox,
-                            onCancel = onCancelOutbox,
+                            onDismiss = { latestActions.onDismissOutboxMenu(message.id) },
+                            onRetry = { latestActions.onRetryOutbox(message.id) },
+                            onEdit = { latestActions.onEditOutbox(message.id) },
+                            onCancel = { latestActions.onCancelOutbox(message.id) },
                         )
                     }
                 }
@@ -4614,10 +4863,10 @@ private fun ChatMessageRow(
                     Modifier
                 },
             ) {
-                var bubbleCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
-                var quotePillCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
+                val bubbleCoords = remember(message.id) { CoordRef() }
+                val quotePillCoords = remember(message.id) { CoordRef() }
                 fun openBubbleActionMenuFromChild(childCoords: LayoutCoordinates?, childOffset: Offset) {
-                    val bCoords = bubbleCoords
+                    val bCoords = bubbleCoords.value
                     pressPositionPx = if (
                         bCoords != null &&
                         childCoords != null &&
@@ -4628,20 +4877,20 @@ private fun ChatMessageRow(
                     } else {
                         childOffset
                     }
-                    latestOnOpenActionMenu()
+                    onOpenActionMenuStable()
                 }
                 Column(
                     modifier = Modifier
                         .widthIn(max = 310.dp)
                         .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
                         .background(colors.userBubble)
-                        .onGloballyPositioned { bubbleCoords = it }
+                        .onGloballyPositioned { bubbleCoords.value = it }
                         .pointerInput(message.id, hasCopyableContent) {
                             if (hasCopyableContent) {
                                 detectTapGestures(
                                     onLongPress = { offset ->
-                                        val bCoords = bubbleCoords
-                                        val pCoords = quotePillCoords
+                                        val bCoords = bubbleCoords.value
+                                        val pCoords = quotePillCoords.value
                                         val insideQuotePill = bCoords != null &&
                                             pCoords != null &&
                                             bCoords.isAttached &&
@@ -4649,7 +4898,7 @@ private fun ChatMessageRow(
                                             bCoords.localBoundingBoxOf(pCoords, clipBounds = false).contains(offset)
                                         if (!insideQuotePill) {
                                             pressPositionPx = offset
-                                            latestOnOpenActionMenu()
+                                            onOpenActionMenuStable()
                                         }
                                     },
                                 )
@@ -4667,7 +4916,7 @@ private fun ChatMessageRow(
                     if (message.attachments.isNotEmpty()) {
                         MessageAttachmentsView(
                             attachments = message.attachments,
-                            onImageClick = onImageClick,
+                            onImageClick = onImageClickStable,
                             onUserBubble = true,
                             showIndexBadges = hasInlineAttachmentRefs,
                         )
@@ -4675,7 +4924,7 @@ private fun ChatMessageRow(
                     if (parsedKanban.cards.isNotEmpty()) {
                         SentKanbanCardsColumn(
                             cards = parsedKanban.cards,
-                            onOpenKanbanTask = onOpenKanbanTask,
+                            onOpenKanbanTask = actions.onOpenKanbanTask,
                         )
                     }
                     val vn = message.voiceNote
@@ -4685,9 +4934,9 @@ private fun ChatMessageRow(
                             voiceNote = vn,
                             fallbackText = displayUserText,
                             playbackState = voicePlaybackState,
-                            onTogglePlay = { onToggleVoiceNotePlay(message.id, vn.localAudioPath) },
-                            onSeek = { frac -> onSeekVoiceNote(message.id, vn.localAudioPath, frac) },
-                            onCycleSpeed = onCycleVoiceNoteSpeed,
+                            onTogglePlay = { latestActions.onToggleVoiceNotePlay(message.id, vn.localAudioPath) },
+                            onSeek = { frac -> latestActions.onSeekVoiceNote(message.id, vn.localAudioPath, frac) },
+                            onCycleSpeed = actions.onCycleVoiceNoteSpeed,
                             canLongPress = hasCopyableContent,
                             onLongPress = ::openBubbleActionMenuFromChild,
                         )
@@ -4705,9 +4954,9 @@ private fun ChatMessageRow(
                                     .height(IntrinsicSize.Min)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(colors.onUserBubble.copy(alpha = 0.08f))
-                                    .onGloballyPositioned { quotePillCoords = it }
+                                    .onGloballyPositioned { quotePillCoords.value = it }
                                     .clickable(onClickLabel = stringResource(R.string.chat_jump_to_quoted)) {
-                                        onJumpToQuotedText(parsedQuote.first)
+                                        latestActions.onJumpToQuotedText(latestMessage, messageIndex, parsedQuote.first)
                                     }
                                     .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
                                     .testTag("quoted_message_pill"),
@@ -4741,7 +4990,8 @@ private fun ChatMessageRow(
                                     text = parsedQuote.second,
                                     attachments = message.attachments,
                                     userBubbleLinkColor = userBubbleLinkColor,
-                                    onImageClick = onImageClick,
+                                    onImageClick = onImageClickStable,
+                                    messageId = "${message.id}:quoted",
                                 )
                             }
                         } else {
@@ -4749,7 +4999,8 @@ private fun ChatMessageRow(
                                 text = displayUserText,
                                 attachments = message.attachments,
                                 userBubbleLinkColor = userBubbleLinkColor,
-                                onImageClick = onImageClick,
+                                onImageClick = onImageClickStable,
+                                messageId = message.id,
                             )
                         }
                     }
@@ -4760,12 +5011,12 @@ private fun ChatMessageRow(
                         expanded = isActionMenuOpen && hasCopyableContent,
                         pressPositionPx = pressPositionPx,
                         detectedLink = detectedLink,
-                        onDismiss = onDismissActionMenu,
-                        onCopyLink = onCopyLink,
-                        onCopy = onCopyMessage,
-                        onSelect = onSelectMessage,
-                        onQuote = onQuoteMessage,
-                        onShare = onShareMessage,
+                        onDismiss = onDismissActionMenuStable,
+                        onCopyLink = onCopyLinkStable,
+                        onCopy = onCopyMessageStable,
+                        onSelect = onSelectMessageStable,
+                        onQuote = onQuoteMessageStable,
+                        onShare = onShareMessageStable,
                     )
                 }
             }
@@ -4821,7 +5072,7 @@ private fun ChatMessageRow(
                             detectTapGestures(
                                 onLongPress = { offset ->
                                     pressPositionPx = offset
-                                    onOpenActionMenu()
+                                    onOpenActionMenuStable()
                                 },
                             )
                         }
@@ -4846,8 +5097,8 @@ private fun ChatMessageRow(
                         streamRepliesLive = streamRepliesLive,
                         showUsageMetrics = showUsageMetrics,
                         exactTimeLabel = exactTimeLabel,
-                        onSpeakerHeaderClick = onSpeakerHeaderClick,
-                        onImageClick = onImageClick,
+                        onSpeakerHeaderClick = onSpeakerHeaderClickStable,
+                        onImageClick = onImageClickStable,
                     )
                 } else {
                     AgentTurnContent(
@@ -4866,8 +5117,8 @@ private fun ChatMessageRow(
                         streamRepliesLive = streamRepliesLive,
                         showUsageMetrics = showUsageMetrics,
                         exactTimeLabel = exactTimeLabel,
-                        onSpeakerHeaderClick = onSpeakerHeaderClick,
-                        onImageClick = onImageClick,
+                        onSpeakerHeaderClick = onSpeakerHeaderClickStable,
+                        onImageClick = onImageClickStable,
                     )
                 }
             }
@@ -4877,12 +5128,12 @@ private fun ChatMessageRow(
                     expanded = isActionMenuOpen && hasCopyableContent,
                     pressPositionPx = pressPositionPx,
                     detectedLink = detectedLink,
-                    onDismiss = onDismissActionMenu,
-                    onCopyLink = onCopyLink,
-                    onCopy = onCopyMessage,
-                    onSelect = onSelectMessage,
-                    onQuote = onQuoteMessage,
-                    onShare = onShareMessage,
+                    onDismiss = onDismissActionMenuStable,
+                    onCopyLink = onCopyLinkStable,
+                    onCopy = onCopyMessageStable,
+                    onSelect = onSelectMessageStable,
+                    onQuote = onQuoteMessageStable,
+                    onShare = onShareMessageStable,
                 )
             }
         }
@@ -5201,6 +5452,7 @@ private fun AgentTurnContent(
                 textColor = colors.ink,
                 onImageClick = onImageClick,
                 isStreaming = message.isStreaming,
+                cacheMessageId = message.id,
             )
         }
     }
@@ -5932,13 +6184,13 @@ private fun VoiceNoteBubbleContent(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 var waveformWidthPx by remember { mutableIntStateOf(1) }
-                var waveformCoords by remember(messageId) { mutableStateOf<LayoutCoordinates?>(null) }
+                val waveformCoords = remember(messageId) { CoordRef() }
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp)
                         .onSizeChanged { waveformWidthPx = it.width.coerceAtLeast(1) }
-                        .onGloballyPositioned { waveformCoords = it }
+                        .onGloballyPositioned { waveformCoords.value = it }
                         .pointerInput(messageId, canLongPress) {
                             detectTapGestures(
                                 onTap = { offset ->
@@ -5947,7 +6199,7 @@ private fun VoiceNoteBubbleContent(
                                     latestOnSeek(frac)
                                 },
                                 onLongPress = if (canLongPress) {
-                                    { offset -> latestOnLongPress(waveformCoords, offset) }
+                                    { offset -> latestOnLongPress(waveformCoords.value, offset) }
                                 } else {
                                     null
                                 },
@@ -6035,7 +6287,7 @@ private fun VoiceNoteBubbleContent(
                     isDark = colors.isDark,
                 )
             }
-            var transcriptCoords by remember(messageId) { mutableStateOf<LayoutCoordinates?>(null) }
+            val transcriptCoords = remember(messageId) { CoordRef() }
             val toggleTranscriptLabel = stringResource(
                 if (showFullTranscript) R.string.chat_voice_collapse_transcript else R.string.chat_voice_expand_transcript,
             )
@@ -6051,12 +6303,12 @@ private fun VoiceNoteBubbleContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .onGloballyPositioned { transcriptCoords = it }
+                    .onGloballyPositioned { transcriptCoords.value = it }
                     .pointerInput(messageId, canLongPress) {
                         detectTapGestures(
                             onTap = { showFullTranscript = !showFullTranscript },
                             onLongPress = if (canLongPress) {
-                                { offset -> latestOnLongPress(transcriptCoords, offset) }
+                                { offset -> latestOnLongPress(transcriptCoords.value, offset) }
                             } else {
                                 null
                             },
@@ -6489,6 +6741,7 @@ private fun InterAgentRelayRow(
                         modifier = Modifier.fillMaxWidth(),
                         textColor = colors.inkSecondary,
                         onImageClick = onImageClick,
+                        cacheMessageId = "$messageId:relay",
                     )
                     val footerMeta = buildList {
                         if (relay.noReplyNeeded) add(stringResource(R.string.chat_inter_agent_no_reply))
@@ -8010,13 +8263,18 @@ internal class ChatComposerController(initialText: String) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatComposerSection(
-    session: ChatSession,
+    sessionId: String,
+    sessionTitle: String,
+    sessionKind: HomeItemKind,
+    isStreaming: Boolean,
+    stagedAttachments: ImmutableAttachmentList,
+    groupMembers: ImmutableGroupMemberList,
     controller: ChatComposerController,
     initialDraft: String,
-    allAgents: List<AgentProfile>,
-    mentionCandidateMembers: List<GroupMemberStatus>,
+    allAgents: ImmutableAgentList,
+    mentionCandidateMembers: ImmutableGroupMemberList,
     mentionVisualTransformation: MentionHighlightTransformation,
-    stagedKanbanTasks: List<StagedKanbanTask>,
+    stagedKanbanTasks: ImmutableKanbanTaskList,
     showKanbanInAttachMenu: Boolean,
     busySendBehavior: BusySendBehavior,
     isDictating: Boolean,
@@ -8052,14 +8310,21 @@ private fun ChatComposerSection(
     val view = LocalView.current
     val density = LocalDensity.current
 
+    val attachmentsList = stagedAttachments.attachments
+    val groupMembersList = groupMembers.members
+    val agentsList = allAgents.agents
+    val mentionCandidatesList = mentionCandidateMembers.members
+    val kanbanTasksList = stagedKanbanTasks.tasks
+
     val draftField = controller.draftField
     val draft = draftField.text
-    val latestStagedAttachments by rememberUpdatedState(session.stagedAttachments)
-    var composerTextLayout by remember(session.id) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    var showSendOptionsMenu by remember(session.id) { mutableStateOf(false) }
+    val latestStagedAttachments by rememberUpdatedState(attachmentsList)
+    val latestOnDraftChanged by rememberUpdatedState(onDraftChanged)
+    var composerTextLayout by remember(sessionId) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    var showSendOptionsMenu by remember(sessionId) { mutableStateOf(false) }
 
     // Sync incoming external initialDraft changes (while blocking stale DataStore echoes right after Send)
-    LaunchedEffect(session.id, initialDraft) {
+    LaunchedEffect(sessionId, initialDraft) {
         val currentText = controller.draftField.text
         val draftHasLiveAttachmentTokens = latestStagedAttachments.isNotEmpty() &&
             InlineAttachmentMarkers.findTokens(currentText).isNotEmpty() &&
@@ -8075,21 +8340,26 @@ private fun ChatComposerSection(
         }
     }
 
-    // Debounced draft persistence (400ms) off the main keystroke path
-    LaunchedEffect(session.id, draft) {
-        delay(400L)
-        if (controller.lastReportedDraft != draft) {
-            controller.lastReportedDraft = draft
-            onDraftChanged(draft)
-        }
+    // Single long-lived debounced draft observer (no LaunchedEffect slot churn per keystroke)
+    LaunchedEffect(sessionId, controller) {
+        snapshotFlow { controller.draftField.text }
+            .distinctUntilChanged()
+            .drop(1)
+            .collectLatest { text ->
+                delay(400L)
+                if (controller.lastReportedDraft != text) {
+                    controller.lastReportedDraft = text
+                    latestOnDraftChanged(text)
+                }
+            }
     }
 
     // Auto-insert A3 inline micro-thumbnail token ⟦N⟧ at the cursor whenever a new attachment is staged
-    var knownStagedAttachmentIds by remember(session.id) {
-        mutableStateOf(session.stagedAttachments.map { it.id })
+    var knownStagedAttachmentIds by remember(sessionId) {
+        mutableStateOf(attachmentsList.map { it.id })
     }
-    LaunchedEffect(session.id, session.stagedAttachments) {
-        val currentIds = session.stagedAttachments.map { it.id }
+    LaunchedEffect(sessionId, attachmentsList) {
+        val currentIds = attachmentsList.map { it.id }
         val newlyAdded = currentIds.filter { it !in knownStagedAttachmentIds }
         knownStagedAttachmentIds = currentIds
         if (newlyAdded.isNotEmpty()) {
@@ -8144,21 +8414,21 @@ private fun ChatComposerSection(
     val mentionQuery = remember(draftField) {
         extractActiveMentionQuery(draftField.text, draftField.selection.end)
     }
-    val matchingMentionMembers = remember(mentionQuery, mentionCandidateMembers) {
+    val matchingMentionMembers = remember(mentionQuery, mentionCandidatesList) {
         if (mentionQuery == null) {
             emptyList()
         } else {
-            mentionCandidateMembers.filter {
+            mentionCandidatesList.filter {
                 mentionQuery.isEmpty() ||
                     it.displayName.contains(mentionQuery, ignoreCase = true) ||
                     it.agentId.contains(mentionQuery, ignoreCase = true)
             }
         }
     }
-    val showMentionAll = remember(mentionQuery, session.kind, session.groupMembers) {
-        session.kind == HomeItemKind.GROUP &&
+    val showMentionAll = remember(mentionQuery, sessionKind, groupMembersList) {
+        sessionKind == HomeItemKind.GROUP &&
             mentionQuery != null &&
-            session.groupMembers.isNotEmpty() &&
+            groupMembersList.isNotEmpty() &&
             (mentionQuery.isEmpty() ||
                 "all".startsWith(mentionQuery, ignoreCase = true) ||
                 "everyone".startsWith(mentionQuery, ignoreCase = true))
@@ -8182,7 +8452,7 @@ private fun ChatComposerSection(
     val isLockedDictating = isDictating && isVoiceLocked
     val isTranscribing = voiceState.phase == VoicePhase.TRANSCRIBING
     val hasText = draft.isNotBlank()
-    val hasContent = hasText || session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty()
+    val hasContent = hasText || attachmentsList.isNotEmpty() || kanbanTasksList.isNotEmpty()
     val showMentionExtension = !isDictating &&
         (matchingMentionMembers.isNotEmpty() || showMentionAll)
     val showKanbanSlashExtension = !isDictating &&
@@ -8190,7 +8460,7 @@ private fun ChatComposerSection(
         activeKanbanSlashStart != null &&
         onOpenKanbanPicker != null
     val hasShelfItems = !isDictating &&
-        (session.stagedAttachments.isNotEmpty() || stagedKanbanTasks.isNotEmpty())
+        (attachmentsList.isNotEmpty() || kanbanTasksList.isNotEmpty())
 
     Box(
         modifier = Modifier
@@ -8267,7 +8537,7 @@ private fun ChatComposerSection(
                         }
                     }
                     matchingMentionMembers.forEach { member ->
-                        val mentionAgent = allAgents.firstOrNull { it.id == member.agentId }
+                        val mentionAgent = agentsList.firstOrNull { it.id == member.agentId }
                         val memberAccent = Color(mentionAgent?.accentHex ?: member.accentHex)
                         val rowInteraction = remember { MutableInteractionSource() }
                         Row(
@@ -8364,8 +8634,8 @@ private fun ChatComposerSection(
                 exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
             ) {
                 ComposerAttachmentShelf(
-                    attachments = session.stagedAttachments,
-                    stagedKanbanTasks = stagedKanbanTasks,
+                    attachments = attachmentsList,
+                    stagedKanbanTasks = kanbanTasksList,
                     onTapAttachmentIndex = { oneBasedIdx ->
                         val tok = InlineAttachmentMarkers.tokenFor(oneBasedIdx)
                         if (!controller.draftField.text.contains(tok)) {
@@ -8532,7 +8802,7 @@ private fun ChatComposerSection(
                         }
 
                         val composerScrollState = rememberScrollState()
-                        val hasStagedAttachments = session.stagedAttachments.isNotEmpty()
+                        val hasStagedAttachments = attachmentsList.isNotEmpty()
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -8550,10 +8820,10 @@ private fun ChatComposerSection(
                             ) {
                                 if (draft.isEmpty()) {
                                     Text(
-                                        text = if (session.isStreaming) {
+                                        text = if (isStreaming) {
                                             stringResource(R.string.chat_composer_steer_hint)
                                         } else {
-                                            stringResource(R.string.chat_composer_hint, session.title)
+                                            stringResource(R.string.chat_composer_hint, sessionTitle)
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.inkMuted,
@@ -8609,7 +8879,7 @@ private fun ChatComposerSection(
                                     if (!isDictating && hasStagedAttachments && '⟦' in draft) {
                                         DraggableInlineAttachmentOverlay(
                                             text = draft,
-                                            attachments = session.stagedAttachments,
+                                            attachments = attachmentsList,
                                             textLayoutResult = composerTextLayout,
                                             onMoveToken = { oneBasedIdx, targetOffset ->
                                                 val moved = InlineAttachmentMarkers.moveTokenToOffset(
@@ -8647,7 +8917,7 @@ private fun ChatComposerSection(
 
                 // V1 Companion Stop (Monochrome Tinta) sits cleanly to the left of Mic/Steer while streaming
                 AnimatedVisibility(
-                    visible = session.isStreaming && !isHoldingVoice && !isLockedDictating,
+                    visible = isStreaming && !isHoldingVoice && !isLockedDictating,
                     enter = fadeIn(tween(150)) + scaleIn(tween(160), initialScale = 0.85f),
                     exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.85f),
                 ) {
@@ -8707,7 +8977,7 @@ private fun ChatComposerSection(
                     }
 
                     !isHoldingVoice && hasContent -> {
-                        val isBusyNow = session.isStreaming
+                        val isBusyNow = isStreaming
                         val sendInteraction = remember { MutableInteractionSource() }
                         Box(contentAlignment = Alignment.Center) {
                             Box(
@@ -9592,6 +9862,7 @@ private suspend fun shareImageModel(
     }
 }
 
+@Immutable
 internal data class ChatGalleryItem(
     val imageSource: String,
     val senderLabel: String,
@@ -9625,12 +9896,18 @@ internal fun collectSessionGalleryItems(
     val seenSources = HashSet<String>()
     return buildList {
         messages.forEach { msg ->
+            val hasImageAttachment = msg.attachments.any { it.isImage }
+            val hasToolImage = msg.toolSteps.any { !it.imagePath.isNullOrBlank() }
+            val mayHaveTextImage = msg.text.isNotBlank() &&
+                (msg.text.contains("![") || msg.text.contains("MEDIA:"))
+            if (!hasImageAttachment && !hasToolImage && !mayHaveTextImage) return@forEach
+
             val sender = when (msg.author) {
                 MessageAuthor.USER -> userSenderLabel
                 MessageAuthor.AGENT, MessageAuthor.SYSTEM -> msg.senderName.takeIf { it.isNotBlank() } ?: defaultAgentLabel
             }
             val time = formatExactTimeHHmm(msg.timestampLabel).ifBlank { msg.timestampLabel.trim() }
-            val caption = buildCleanGalleryCaption(msg.text)
+            val caption by lazy(LazyThreadSafetyMode.NONE) { buildCleanGalleryCaption(msg.text) }
 
             fun addIfNew(source: String?) {
                 val clean = source?.trim().orEmpty()
@@ -9646,16 +9923,20 @@ internal fun collectSessionGalleryItems(
                 }
             }
 
-            msg.attachments.forEach { att ->
-                if (att.isImage) {
-                    addIfNew(att.previewUri ?: att.stagedServerPath)
+            if (hasImageAttachment) {
+                msg.attachments.forEach { att ->
+                    if (att.isImage) {
+                        addIfNew(att.previewUri ?: att.stagedServerPath)
+                    }
                 }
             }
-            msg.toolSteps.forEach { step ->
-                addIfNew(step.imagePath)
+            if (hasToolImage) {
+                msg.toolSteps.forEach { step ->
+                    addIfNew(step.imagePath)
+                }
             }
-            if (msg.text.isNotBlank()) {
-                val parsedBlocks = dev.hermes.android.data.MarkdownParser.parse(msg.text)
+            if (mayHaveTextImage) {
+                val parsedBlocks = dev.hermes.android.data.MarkdownParser.parse(msg.text, msg.id)
                 parsedBlocks.forEach { block ->
                     when (block) {
                         is dev.hermes.android.data.MarkdownBlock.ImageBlock -> addIfNew(block.url)
@@ -9903,8 +10184,9 @@ private fun resolveLazyColumnIndexForMessage(
     timelineItems: List<ChatTimelineItem>,
     targetMessageId: String,
     hasEmptyHeaderItem: Boolean,
+    timelineIndexByMessageId: Map<String, Int>? = null,
 ): Int {
-    val timelineIndex = timelineItems.indexOfFirst { item ->
+    val timelineIndex = timelineIndexByMessageId?.get(targetMessageId) ?: timelineItems.indexOfFirst { item ->
         when (item) {
             is ChatTimelineItem.MessageItem -> item.message.id == targetMessageId
             is ChatTimelineItem.SilentReceiptGroup -> item.messages.any { it.id == targetMessageId }
@@ -9916,7 +10198,8 @@ private fun resolveLazyColumnIndexForMessage(
     visibleItems.firstOrNull { it.key == targetKey }?.let { return it.index }
     for (item in visibleItems) {
         val key = item.key as? String ?: continue
-        val knownTimelineIdx = timelineItems.indexOfFirst { it.itemKey == key }
+        val knownTimelineIdx = timelineIndexByMessageId?.get(key)
+            ?: timelineItems.indexOfFirst { it.itemKey == key }
         if (knownTimelineIdx >= 0) {
             val baseOffset = item.index - knownTimelineIdx
             val total = listState.layoutInfo.totalItemsCount
@@ -9936,6 +10219,7 @@ private fun resolveLazyColumnIndexForMessage(
     }
 }
 
+@Immutable
 internal data class ResolvedSpeaker(
     val name: String,
     val color: Color,
@@ -9996,10 +10280,12 @@ internal fun resolveMessageSpeaker(
     )
 }
 
+@Immutable
 internal sealed interface ChatTimelineItem {
     val itemKey: String
     val primaryTimestampLabel: String
 
+    @Immutable
     data class MessageItem(
         val message: ChatMessage,
         val messageIndex: Int,
@@ -10008,6 +10294,7 @@ internal sealed interface ChatTimelineItem {
         override val primaryTimestampLabel: String get() = message.timestampLabel
     }
 
+    @Immutable
     data class SilentReceiptGroup(
         val messages: List<ChatMessage>,
         val firstMessageIndex: Int,
@@ -10076,6 +10363,7 @@ internal fun formatSilentReceiptLabel(
     }
 }
 
+@Immutable
 private data class SilentAgentEntry(
     val displayName: String,
     val accentColor: Color,

@@ -41,7 +41,9 @@ import dev.hermes.android.data.HermesRepository
 import dev.hermes.android.ui.HermesApp
 import dev.hermes.android.widget.DoomieDeepLinks
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 data class PendingSharePayload(
@@ -132,19 +134,25 @@ class MainActivity : ComponentActivity() {
         extractDeepLink(intent)?.let { deepLinkState.value = it }
 
         setContent {
-            val state by viewModel.repository.state.collectAsState()
+            val themeAndHydration by remember(viewModel.repository) {
+                viewModel.repository.state
+                    .map { it.isHydrated to it.settings.themeMode }
+                    .distinctUntilChanged()
+            }.collectAsState(initial = false to ThemeMode.SYSTEM)
+            val isHydrated = themeAndHydration.first
+            val themeMode = themeAndHydration.second
             val systemDark = isSystemInDarkTheme()
-            val useDark = when (state.settings.themeMode) {
+            val useDark = when (themeMode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> systemDark
             }
             val view = LocalView.current
             var appliedInitialNightMode by remember { mutableStateOf(false) }
-            LaunchedEffect(state.settings.themeMode, state.isHydrated) {
-                if (state.isHydrated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            LaunchedEffect(themeMode, isHydrated) {
+                if (isHydrated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-                    val nightMode = when (state.settings.themeMode) {
+                    val nightMode = when (themeMode) {
                         ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
                         ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
                         ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
@@ -164,26 +172,16 @@ class MainActivity : ComponentActivity() {
                 window.setBackgroundDrawable(
                     ColorDrawable(if (useDark) 0xFF09090B.toInt() else 0xFFFFFFFF.toInt()),
                 )
-                if (useDark) {
-                    enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-                    )
-                } else {
-                    enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                    )
-                }
                 WindowCompat.getInsetsController(window, view).apply {
                     isAppearanceLightStatusBars = !useDark
                     isAppearanceLightNavigationBars = !useDark
                 }
             }
+            val consumeDeepLink = remember { { deepLinkState.value = null } }
             HermesApp(
                 repository = viewModel.repository,
                 deepLinkTarget = deepLinkState.value,
-                onConsumeDeepLink = { deepLinkState.value = null },
+                onConsumeDeepLink = consumeDeepLink,
             )
         }
 

@@ -553,6 +553,9 @@ class HermesRepository(
     private val stagedAttachmentBytes = ConcurrentHashMap<String, ByteArray>()
     private val outboxFlushMutex = Mutex()
     private val chatScrollPositionsMap = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val liveSessionDrafts = ConcurrentHashMap<String, String>()
+    private val _sessionDrafts = MutableStateFlow<Map<String, String>>(emptyMap())
+    val sessionDrafts: StateFlow<Map<String, String>> = _sessionDrafts.asStateFlow()
     private val pendingDraftWrites = ConcurrentHashMap<String, Pair<Long, String>>()
     private val draftPersistJobs = ConcurrentHashMap<String, Job>()
     private val draftWriteGeneration = java.util.concurrent.atomic.AtomicLong(0L)
@@ -617,6 +620,7 @@ class HermesRepository(
         )
 
         scope.launch {
+            var hydratedSettingsOnce = false
             prefs.settingsFlow.collect { stored ->
                 dev.hermes.android.core.model.TimestampFormat.use24HourClock =
                     stored.timeFormatMode == dev.hermes.android.core.model.TimeFormatMode.TWENTY_FOUR_HOUR
@@ -624,34 +628,67 @@ class HermesRepository(
                 stored.lastNotifiedSignatures.forEach { (k, v) ->
                     lastNotifiedSignatures.putIfAbsent(k, v)
                 }
-                val effectiveStored = if (pendingDraftWrites.isEmpty()) {
-                    stored
-                } else {
-                    val mergedDrafts = stored.sessionDrafts.toMutableMap()
-                    pendingDraftWrites.forEach { (key, entry) ->
-                        val pendingText = entry.second
-                        if (pendingText.isBlank()) {
-                            mergedDrafts.remove(key)
-                        } else {
-                            mergedDrafts[key] = pendingText
-                        }
-                    }
-                    stored.copy(sessionDrafts = mergedDrafts)
-                }
-                _state.update {
-                    if (it.settings == effectiveStored && it.savedServers == effectiveStored.savedServers) {
-                        it
+                val mergedDrafts = stored.sessionDrafts.toMutableMap()
+                // Preserve in-memory live drafts and pending off-thread writes so DataStore echoes
+                // never overwrite newer keystrokes or trigger redundant AppUiState updates.
+                liveSessionDrafts.forEach { (key, liveText) ->
+                    if (liveText.isBlank()) {
+                        mergedDrafts.remove(key)
                     } else {
-                        it.copy(
+                        mergedDrafts[key] = liveText
+                    }
+                }
+                pendingDraftWrites.forEach { (key, entry) ->
+                    val pendingText = entry.second
+                    if (pendingText.isBlank()) {
+                        mergedDrafts.remove(key)
+                    } else {
+                        mergedDrafts[key] = pendingText
+                    }
+                }
+                stored.sessionDrafts.forEach { (key, text) ->
+                    if (!pendingDraftWrites.containsKey(key) && !liveSessionDrafts.containsKey(key) && text.isNotBlank()) {
+                        liveSessionDrafts[key] = text
+                    }
+                }
+                _sessionDrafts.value = mergedDrafts.toMap()
+
+                var nonDraftSettingsChanged = !hydratedSettingsOnce
+                _state.update { current ->
+                    val activeKey = activeChatSessionKey
+                    val uiDrafts = if (hydratedSettingsOnce && !activeKey.isNullOrBlank()) {
+                        val existingActive = current.settings.sessionDrafts[activeKey]
+                        if (existingActive == null) {
+                            mergedDrafts - activeKey
+                        } else {
+                            mergedDrafts + (activeKey to existingActive)
+                        }
+                    } else {
+                        mergedDrafts.toMap()
+                    }
+                    val effectiveStored = stored.copy(sessionDrafts = uiDrafts)
+                    if (current.settings == effectiveStored && current.savedServers == effectiveStored.savedServers) {
+                        current
+                    } else {
+                        if (current.settings.copy(sessionDrafts = emptyMap()) !=
+                            effectiveStored.copy(sessionDrafts = emptyMap()) ||
+                            current.savedServers != effectiveStored.savedServers
+                        ) {
+                            nonDraftSettingsChanged = true
+                        }
+                        current.copy(
                             settings = effectiveStored,
                             savedServers = effectiveStored.savedServers,
                         )
                     }
                 }
-                syncBackgroundServiceState()
-                if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(effectiveStored.pushRelayUrl)) {
+                hydratedSettingsOnce = true
+                if (nonDraftSettingsChanged) {
+                    syncBackgroundServiceState()
+                }
+                if (pendingPushPairAfterUnifiedPush.get() && isValidPushRelayUrl(stored.pushRelayUrl)) {
                     if (pendingPushPairAfterUnifiedPush.compareAndSet(true, false)) {
-                        togglePrivateNotifications(enabled = true, relayUrl = effectiveStored.pushRelayUrl)
+                        togglePrivateNotifications(enabled = true, relayUrl = stored.pushRelayUrl)
                     }
                 }
             }
@@ -2505,7 +2542,8 @@ class HermesRepository(
         var draftToPersist: String? = null
         _state.update { st ->
             val nextSettings = if (cleanShared != null) {
-                val existingDraft = st.settings.sessionDrafts[sessionKey].orEmpty()
+                val existingDraft = liveSessionDrafts[sessionKey]
+                    ?: st.settings.sessionDrafts[sessionKey].orEmpty()
                 val merged = if (existingDraft.isBlank()) {
                     cleanShared
                 } else {
@@ -2531,7 +2569,9 @@ class HermesRepository(
             st.copy(settings = nextSettings, sessions = nextSessions)
         }
         draftToPersist?.let { draft ->
-            persistSessionDraftSerialized(sessionKey, draft)
+            liveSessionDrafts[sessionKey] = draft
+            _sessionDrafts.update { it + (sessionKey to draft) }
+            persistSessionDraftSerialized(sessionKey, draft, debounceMs = 0L)
         }
     }
 
@@ -2611,6 +2651,8 @@ class HermesRepository(
         val sentNowIso = java.time.Instant.ofEpochMilli(sentNowMs).toString()
         val sentNowClock = dev.hermes.android.core.model.TimestampFormat.formatClockTime(sentNowMs)
         chatScrollPositionsMap.remove(sessionKey)
+        liveSessionDrafts.remove(sessionKey)
+        _sessionDrafts.update { it - sessionKey }
         _state.update { st ->
             val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
                 st.settings.copy(sessionDrafts = st.settings.sessionDrafts - sessionKey)
@@ -2744,6 +2786,14 @@ class HermesRepository(
         val targetMsg = currentSession.messages.firstOrNull { it.id == messageId } ?: return ""
         val recoveredText = targetMsg.text
         val attachmentsToRestore = targetMsg.attachments
+        val cleanRecovered = recoveredText.take(4000)
+        if (cleanRecovered.isBlank()) {
+            liveSessionDrafts.remove(sessionKey)
+            _sessionDrafts.update { it - sessionKey }
+        } else {
+            liveSessionDrafts[sessionKey] = cleanRecovered
+            _sessionDrafts.update { it + (sessionKey to cleanRecovered) }
+        }
 
         _state.update { st ->
             val cur = st.sessions[sessionKey] ?: return@update st
@@ -3316,6 +3366,8 @@ class HermesRepository(
             messages = session.messages + steerMsg,
             stagedAttachments = emptyList(),
         )
+        liveSessionDrafts.remove(sessionKey)
+        _sessionDrafts.update { it - sessionKey }
         _state.update { st ->
             val nextSettings = if (sessionKey in st.settings.sessionDrafts) {
                 st.settings.copy(sessionDrafts = st.settings.sessionDrafts - sessionKey)
@@ -3329,7 +3381,7 @@ class HermesRepository(
             )
         }
         persistSessionAsync(sessionKey, updated)
-        persistSessionDraftSerialized(sessionKey, "")
+        persistSessionDraftSerialized(sessionKey, "", debounceMs = 0L)
 
         val baseUrl = _state.value.settings.serverUrl
         scope.launch(ioDispatcher) {
@@ -3483,8 +3535,10 @@ class HermesRepository(
                 stagedKanbanTasksBySession = st.stagedKanbanTasksBySession - sessionKey,
             )
         }
+        liveSessionDrafts.remove(sessionKey)
+        _sessionDrafts.update { it - sessionKey }
         updatedSession?.let { persistSessionAsync(sessionKey, it) }
-        persistSessionDraftSerialized(sessionKey, "")
+        persistSessionDraftSerialized(sessionKey, "", debounceMs = 0L)
     }
 
     fun editQueuedFollowUp(sessionKey: String, followUpId: String): String {
@@ -5962,7 +6016,11 @@ class HermesRepository(
         }
     }
 
-    private fun persistSessionDraftSerialized(sessionKey: String, text: String) {
+    private fun persistSessionDraftSerialized(
+        sessionKey: String,
+        text: String,
+        debounceMs: Long = 0L,
+    ) {
         val cleanKey = sessionKey.trim()
         if (cleanKey.isBlank()) return
         val clean = text.take(4000)
@@ -5971,6 +6029,9 @@ class HermesRepository(
         draftPersistJobs.remove(cleanKey)?.cancel()
         val job = scope.launch(ioDispatcher) {
             try {
+                if (debounceMs > 0L) {
+                    delay(debounceMs)
+                }
                 runCatching { prefs.saveSessionDraft(cleanKey, clean) }
             } finally {
                 pendingDraftWrites.compute(cleanKey) { _, existing ->
@@ -5981,20 +6042,54 @@ class HermesRepository(
         draftPersistJobs[cleanKey] = job
     }
 
-    fun saveDraft(sessionKey: String, text: String) {
-        val clean = text.take(4000)
-        val currentDraft = _state.value.settings.sessionDrafts[sessionKey].orEmpty()
-        val pendingDraft = pendingDraftWrites[sessionKey.trim()]?.second
-        if (currentDraft == clean && (pendingDraft == null || pendingDraft == clean)) return
+    fun getSessionDraft(sessionKey: String): String {
+        val cleanKey = sessionKey.trim()
+        if (cleanKey.isBlank()) return ""
+        return liveSessionDrafts[cleanKey]
+            ?: _state.value.settings.sessionDrafts[cleanKey].orEmpty()
+    }
+
+    private fun syncLiveDraftToUiState(sessionKey: String) {
+        val cleanKey = sessionKey.trim()
+        if (cleanKey.isBlank()) return
+        val liveText = liveSessionDrafts[cleanKey].orEmpty()
         _state.update { st ->
-            val nextDrafts = if (clean.isBlank()) {
-                st.settings.sessionDrafts - sessionKey
+            val currentUiDraft = st.settings.sessionDrafts[cleanKey].orEmpty()
+            if (currentUiDraft == liveText) return@update st
+            val nextDrafts = if (liveText.isBlank()) {
+                st.settings.sessionDrafts - cleanKey
             } else {
-                st.settings.sessionDrafts + (sessionKey to clean)
+                st.settings.sessionDrafts + (cleanKey to liveText)
             }
             st.copy(settings = st.settings.copy(sessionDrafts = nextDrafts))
         }
-        persistSessionDraftSerialized(sessionKey, clean)
+    }
+
+    /**
+     * Records a chat composer draft in-memory and schedules a debounced off-main-thread
+     * DataStore write WITHOUT emitting a new [AppUiState] copy while the user is typing.
+     */
+    fun saveDraft(sessionKey: String, text: String) {
+        val cleanKey = sessionKey.trim()
+        if (cleanKey.isBlank()) return
+        val clean = text.take(4000)
+        val currentLive = liveSessionDrafts[cleanKey]
+            ?: _state.value.settings.sessionDrafts[cleanKey].orEmpty()
+        val pendingDraft = pendingDraftWrites[cleanKey]?.second
+        if (currentLive == clean && (pendingDraft == null || pendingDraft == clean)) return
+        if (clean.isBlank()) {
+            liveSessionDrafts.remove(cleanKey)
+        } else {
+            liveSessionDrafts[cleanKey] = clean
+        }
+        _sessionDrafts.update { cur ->
+            if (clean.isBlank()) cur - cleanKey else cur + (cleanKey to clean)
+        }
+        persistSessionDraftSerialized(
+            sessionKey = cleanKey,
+            text = clean,
+            debounceMs = if (clean.isBlank()) 0L else DRAFT_PERSIST_DEBOUNCE_MS,
+        )
     }
 
     fun getChatScrollPosition(sessionKey: String): Pair<Int, Int>? =
@@ -6350,6 +6445,7 @@ class HermesRepository(
         val previousKey = activeChatSessionKey
         activeChatSessionKey = sessionKey
         if (!previousKey.isNullOrBlank() && previousKey != sessionKey) {
+            syncLiveDraftToUiState(previousKey)
             markAsRead(previousKey)
         }
         if (!sessionKey.isNullOrBlank()) {
@@ -8750,6 +8846,7 @@ class HermesRepository(
         const val STREAM_COALESCE_INTERVAL_MS = 40L
         const val STREAM_STATE_SYNC_DEBOUNCE_MS = 120L
         const val STREAM_STATE_SYNC_MAX_INTERVAL_MS = 1_500L
+        internal const val DRAFT_PERSIST_DEBOUNCE_MS = 350L
 
         fun projectSessionKey(projectId: String, sessionId: String): String =
             "project:$projectId:$sessionId"

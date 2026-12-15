@@ -691,7 +691,7 @@ class StartupNavigationAndDemoRemovalTest {
         // Type an existing draft into the composer and wait for debounced persistence
         composeRule.onNodeWithTag("chat_composer_input").performTextInput("my note")
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            repo.state.value.settings.sessionDrafts["agent:doomie"] == "my note"
+            repo.getSessionDraft("agent:doomie") == "my note"
         }
 
         // Dispatch inbound ACTION_SEND while already on the target ChatScreen

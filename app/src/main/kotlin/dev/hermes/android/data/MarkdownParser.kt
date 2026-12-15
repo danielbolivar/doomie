@@ -131,26 +131,80 @@ object MarkdownParser {
         return parsePreviewDirective(rawLine) != null || extractStandaloneMediaDirectives(rawLine) != null
     }
 
+    private data class CachedMarkdownEntry(
+        val source: String,
+        val parsed: ImmutableMarkdownBlocks,
+    )
+
+    private const val PARSE_CACHE_MAX_ENTRIES = 512
+    private const val PARSE_CACHE_MAX_CHARS = 64_000
+
     private val parseCacheLock = Any()
-    private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
-            size > 160
+    private val parseCache = object : LinkedHashMap<String, CachedMarkdownEntry>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedMarkdownEntry>?): Boolean =
+            size > PARSE_CACHE_MAX_ENTRIES
     }
 
-    fun parse(markdown: String): List<MarkdownBlock> {
-        if (markdown.isBlank()) return emptyList()
-        if (markdown.length <= 24_000) {
+    @Volatile
+    internal var cacheHitCount: Int = 0
+        private set
+
+    @Volatile
+    internal var cacheMissCount: Int = 0
+        private set
+
+    @Volatile
+    internal var parseExecutionCount: Int = 0
+        private set
+
+    internal fun clearCacheForTesting() {
+        synchronized(parseCacheLock) {
+            parseCache.clear()
+        }
+        cacheHitCount = 0
+        cacheMissCount = 0
+        parseExecutionCount = 0
+    }
+
+    internal fun cacheKeyFor(messageId: String?, markdown: String): String {
+        val prefix = messageId?.takeIf { it.isNotBlank() } ?: "anon"
+        return "$prefix:${markdown.length}:${markdown.hashCode()}"
+    }
+
+    /**
+     * Parses [markdown] into an `@Immutable` [ImmutableMarkdownBlocks] wrapper backed by a
+     * 512-entry LRU cache keyed by `"${messageId}:${markdown.length}:${markdown.hashCode()}"`.
+     * Viewport resizes (IME open/close) and LazyColumn recycling hit this cache in O(1) with
+     * zero re-parsing and return an identical object reference so Compose skips recomposition.
+     */
+    fun parseImmutable(markdown: String, messageId: String? = null): ImmutableMarkdownBlocks {
+        if (markdown.isBlank()) return EMPTY_IMMUTABLE_BLOCKS
+        val cacheable = markdown.length <= PARSE_CACHE_MAX_CHARS
+        val key = if (cacheable) cacheKeyFor(messageId, markdown) else null
+        if (key != null) {
             synchronized(parseCacheLock) {
-                parseCache[markdown]?.let { return it }
+                val entry = parseCache[key]
+                if (entry != null && (entry.source === markdown || entry.source == markdown)) {
+                    cacheHitCount++
+                    return entry.parsed
+                }
             }
         }
-        val parsed = parseUncached(markdown)
-        if (markdown.length <= 24_000) {
+        cacheMissCount++
+        parseExecutionCount++
+        val parsed = ImmutableMarkdownBlocks(parseUncached(markdown))
+        if (key != null) {
             synchronized(parseCacheLock) {
-                parseCache[markdown] = parsed
+                parseCache[key] = CachedMarkdownEntry(source = markdown, parsed = parsed)
             }
         }
         return parsed
+    }
+
+    private val EMPTY_IMMUTABLE_BLOCKS = ImmutableMarkdownBlocks(emptyList())
+
+    fun parse(markdown: String, messageId: String? = null): List<MarkdownBlock> {
+        return parseImmutable(markdown = markdown, messageId = messageId).blocks
     }
 
     /**
